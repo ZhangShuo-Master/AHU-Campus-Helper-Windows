@@ -115,7 +115,9 @@ try {
     Assert-Equal 'tray status SystemRejected chinese' $true $ui.statusSystemRejected
     Assert-Equal 'tray status AirplaneModeOn chinese' $true $ui.statusAirplaneMode
     Assert-Equal 'refresh button reads real state' $true $ui.refreshReadsState
-    Assert-Equal 'closeToTray false window reopens' $true $ui.closeReopen
+    Assert-Equal 'single left click reopens a closed status window' $true $ui.closeReopen
+    Assert-Equal 'single left click restores the same minimized window' $true $ui.trayLeftClickRestores
+    Assert-Equal 'right click leaves the status window closed' $true $ui.trayRightClickKeepsStatusClosed
     Assert-Equal 'stopped worker not restarted' $true $ui.stoppedNoRestart
     Assert-Equal 'wake grace prevents restart' $true $ui.wakeGraceNoRestart
     Assert-Equal 'UI self-test PSModulePath clean' $true $ui.psModulePathClean

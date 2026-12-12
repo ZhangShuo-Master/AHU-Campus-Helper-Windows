@@ -816,8 +816,18 @@ namespace AHU.CampusNetwork.Tray
                     status.TechnicalDetailsText.Text.Contains("允许提交") &&
                     status.WifiValue.Text.Contains("连续失败 2 次");
 
-                status.Close(); status = new StatusWindow(root); status.Show();
-                results["closeReopen"] = status.IsVisible;
+                statusWindow = status;
+                status.Close();
+                OnTrayMouseClick(null, new WinForms.MouseEventArgs(WinForms.MouseButtons.Right, 1, 0, 0, 0));
+                results["trayRightClickKeepsStatusClosed"] = statusWindow == null;
+                var leftClick = new WinForms.MouseEventArgs(WinForms.MouseButtons.Left, 1, 0, 0, 0);
+                OnTrayMouseClick(null, leftClick);
+                results["closeReopen"] = statusWindow != null && statusWindow.IsVisible;
+                var reopened = statusWindow;
+                reopened.WindowState = WindowState.Minimized;
+                OnTrayMouseClick(null, leftClick);
+                results["trayLeftClickRestores"] = ReferenceEquals(statusWindow, reopened) &&
+                    reopened.IsVisible && reopened.WindowState == WindowState.Normal;
                 var uiState = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
                 results["stoppedNoRestart"] = !Program.ShouldRestartWorker(uiState, DateTime.MinValue, DateTime.UtcNow);
                 var wakeState = new Dictionary<string, object>(uiState);
@@ -1063,7 +1073,7 @@ namespace AHU.CampusNetwork.Tray
             var menu = BuildTrayMenu();
             var appIcon = System.Drawing.Icon.ExtractAssociatedIcon(WinForms.Application.ExecutablePath);
             tray = new WinForms.NotifyIcon { Icon = appIcon, Text = "校园网助手", Visible = true, ContextMenuStrip = menu };
-            tray.DoubleClick += (s, e) => ShowStatus();
+            tray.MouseClick += OnTrayMouseClick;
             refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
             refreshTimer.Tick += (s, e) =>
             {
@@ -1102,6 +1112,11 @@ namespace AHU.CampusNetwork.Tray
         }
 
         internal static void OnStatusClosed(StatusWindow window) { if (ReferenceEquals(statusWindow, window)) statusWindow = null; }
+
+        private static void OnTrayMouseClick(object sender, WinForms.MouseEventArgs e)
+        {
+            if (e.Button == WinForms.MouseButtons.Left) ShowStatus();
+        }
 
         private static void ShowStatus()
         {
@@ -3162,7 +3177,7 @@ namespace AHU.CampusNetwork.Tray
             addBool(startupStack, "startWithWindows", "登录 Windows 时自动启动校园网助手托盘", "开机进入桌面后自动在右下角显示托盘图标。", app, false);
             addBool(startupStack, "loginScriptEnabled", "系统登录时运行一次校园网登录", "仅在登录 Windows 时尝试执行一次校园网登录，不常驻后台。", app, true);
             addBool(startupStack, "startWorkerOnLaunch", "打开托盘时自动启动后台持续自动连接", "在后台持续监测断网与唤醒，并按需自动登录校园网。", app, true);
-            addBool(startupStack, "closeToTray", "关闭状态窗口时收起到托盘", "点击窗口右上角关闭按钮时不退出程序，可双击托盘图标重新打开。", app, true);
+            addBool(startupStack, "closeToTray", "关闭状态窗口时收起到托盘", "关闭窗口后，左键单击托盘图标即可重新打开。", app, true);
             addBool(startupStack, "showNotifications", "重要状态变化或异常时显示桌面通知", "如登录成功、账号被拒绝或 Wi-Fi 自动开启受阻时发出提醒。", app, true);
             contentStack.Children.Add(UiTheme.CreateCard(startupStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
 

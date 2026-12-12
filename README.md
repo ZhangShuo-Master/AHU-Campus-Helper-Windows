@@ -4,7 +4,7 @@
 
 ## 下载安装
 
-从 [最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest) 下载 `AHU-Campus-Helper-Windows-v*.zip`，完整解压后双击 `安装.cmd`。安装完成后，右键系统托盘中的校园网助手图标，打开“账号管理”保存校园网账号和密码。
+从 [最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest) 下载 `AHU-Campus-Helper-Windows-v*.zip`，完整解压后双击 `安装.cmd`。左键单击系统托盘中的校园网助手图标打开主窗口，右键单击打开快捷菜单。首次使用时，在“账号管理”中保存校园网账号和密码。
 
 ## 构建
 
@@ -37,7 +37,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.7.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.8.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
 
 普通用户解压后直接双击 `安装.cmd` 即可完成安装，无需拉取源码、手动修改执行策略或手工编译：
 - 默认全新隔离安装到 `%LOCALAPPDATA%\AHUCampusHelper`（任务名 `AHUCampusHelper`，自启项 `AHUCampusHelperTray`），不改动旧版 `%LOCALAPPDATA%\CampusAutoLogin` 及旧任务。
