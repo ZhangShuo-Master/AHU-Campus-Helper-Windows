@@ -69,6 +69,9 @@ namespace AHU.CampusNetwork.Tray
             { "Connect.InvalidState", "无线网卡尚未就绪，连接失败" },
             { "Connect.ConnectFailed", "校园 Wi-Fi 连接请求失败" },
             { "WifiPolicy.TargetChanged", "已更改优先连接的校园 Wi-Fi" },
+            { "WifiTarget.Saved", "已为所选校园 Wi-Fi 保存加密连接配置" },
+            { "WifiTarget.Temporary", "Windows 已无此网络配置，使用助手保存的临时配置重连" },
+            { "WifiTarget.Unavailable", "暂时无法保存校园 Wi-Fi 配置，请在 Windows 中连接一次后重新保存设置" },
             { "WifiPolicy.Broadband", "检测到有线或拨号宽带连接，跳过 Wi-Fi 重连" },
             { "WifiPolicy.UnknownBroadband", "无法确认宽带状态，暂不切换 Wi-Fi" },
             { "WifiPolicy.OtherNetwork", "已有其他网络连接，不切换 Wi-Fi" },
@@ -109,7 +112,7 @@ namespace AHU.CampusNetwork.Tray
             { "AccessDenied", "Windows 未授予所需的 Wi-Fi 权限" },
             { "SystemRejected", "系统未允许自动打开 Wi-Fi" },
             { "RadioEnableFailed", "自动打开 Wi-Fi 失败，稍后再试" },
-            { "ProfileNotFound", "找不到已保存的校园 Wi-Fi，请重新选择" },
+            { "ProfileNotFound", "没有可用的校园 Wi-Fi 配置，请在 Windows 中连接一次后重新保存设置" },
             { "NoTargetProfile", "尚未选择校园 Wi-Fi" },
             { "NoWirelessInterface", "没有可用的无线网卡" },
             { "WlanServiceUnavailable", "无线网络服务不可用" },
@@ -140,7 +143,7 @@ namespace AHU.CampusNetwork.Tray
             switch (kind)
             {
                 case "Link": case "Detection": category = "网络检测"; break;
-                case "Radio": case "EnableRadio": case "Connect": case "WifiPolicy": category = "Wi-Fi"; break;
+                case "Radio": case "EnableRadio": case "Connect": case "WifiPolicy": case "WifiTarget": category = "Wi-Fi"; break;
                 case "Login": category = "校园网认证"; break;
                 case "Command": case "CommandResult": case "Service": case "Policy": case "Power": category = "助手"; break;
                 default: return null;

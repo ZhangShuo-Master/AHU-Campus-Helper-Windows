@@ -769,7 +769,9 @@ Start-CampusWorker -ConfigPath (Join-Path $RootDir 'config.json') `
     foreach ($oldScript in @('Setup.ps1', 'Install.ps1', 'ConfigureStartup.ps1', 'Uninstall.ps1', 'Setup.cmd', 'Uninstall.cmd')) {
         [IO.File]::WriteAllText((Join-Path $root $oldScript), 'synthetic old script')
     }
+    [IO.File]::WriteAllText((Join-Path $root 'wifi-target.bin'), 'synthetic')
     Uninstall-CampusAutoLogin -RootPath $root
+    Assert-Equal 'uninstall removes saved target' $false ([IO.File]::Exists((Join-Path $root 'wifi-target.bin')))
     Assert-Equal 'uninstall removes old Setup script' $false ([IO.File]::Exists((Join-Path $root 'Setup.ps1')))
     Assert-Equal 'uninstall removes old Install script' $false ([IO.File]::Exists((Join-Path $root 'Install.ps1')))
     Assert-Equal 'uninstall removes old ConfigureStartup script' $false ([IO.File]::Exists((Join-Path $root 'ConfigureStartup.ps1')))

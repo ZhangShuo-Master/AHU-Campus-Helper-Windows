@@ -350,7 +350,7 @@ function Uninstall-CampusAutoLogin {
         'CampusInstall.psm1', 'Login.ps1', 'Worker.ps1', 'Invoke-CampusAuthentication.ps1', 'Runtime.ps1',
         'Set-CampusCredential.ps1', 'Setup.ps1', 'Setup.cmd', 'Install.ps1', 'ConfigureStartup.ps1',
         'Uninstall.ps1', 'Uninstall.cmd', 'Uninstall-Release.ps1', '启动托盘.cmd', '卸载.cmd', '使用说明.txt',
-        'credential.xml', 'config.json', 'auth-record.json',
+        'credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json',
         'worker-state.json', 'worker-state.json.heartbeat.json', 'command.json',
         'Tray\CampusTray.exe', 'Tray\CampusNetwork.Core.dll', 'bin\CampusNetwork.Core.dll')
     foreach ($relative in $known) {

@@ -6,6 +6,14 @@
 
 从 [最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest) 下载 `AHU-Campus-Helper-Windows-v*.zip`，完整解压后双击 `安装.cmd`。左键单击系统托盘中的校园网助手图标打开主窗口，右键单击打开快捷菜单。首次使用时，在“账号管理”中保存校园网账号和密码。
 
+## Windows 忘记校园 Wi-Fi 后继续重连
+
+在“设置 → 校园 Wi-Fi”中选择已保存的目标网络，勾选“断网时自动尝试连接校园 Wi-Fi”，保存设置。开启后台自动登录并保持助手运行。助手仅为选中的网络保存一份加密连接配置。升级时，若已启用此功能且目标仍保存在 Windows 中，后台会自动保存该配置。
+
+Windows 忘记该网络后，助手会在没有其他有效连接时尝试使用临时配置，沿用原网络的名称和安全设置，不把它重新加入 Windows 已知网络列表。打开“连接记录”可查看临时配置使用情况。若还希望自动打开已关闭的 Wi-Fi 开关，请同时勾选“无宽带时自动开启 Wi-Fi”。
+
+若 Windows 和助手都没有该网络配置，请先在 Windows 中连接一次，然后重新保存助手设置。信号、系统权限及网络安全配置仍会影响连接。关闭自动重连或清空目标网络并保存可删除助手的当前副本。卸载时会清理该副本。副本使用当前 Windows 用户的 DPAPI 加密，存放在安装目录的 `wifi-target.bin`，不请求明文 Wi-Fi 密钥，不随安装包或诊断报告导出。
+
 ## 查看连接记录
 
 在主窗口的“运行概况”旁点击“连接记录”，也可以右键托盘图标选择“连接记录”。窗口按本地时间倒序显示最近 500 条记录。按网络检测、Wi-Fi、校园网认证或助手筛选，选中后可按 Ctrl+C 复制。
@@ -25,7 +33,7 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Build-
 输出：
 - `src\bin\CampusNetwork.Core.dll`：路由、限定源地址 HTTP、Windows 事件、WLAN 进程封装。
 - `src\Tray\CampusTray.exe`：Windows 原生风格 WPF 托盘与状态/账号/设置界面，常用托盘入口分组与日常中文反馈、折叠故障排查与日志导出、支持心跳宽限、PID/启动时间核验、限频重启和停止 ACK。
-- WLAN 使用原生 `wlanapi.dll` 与 `rasapi32.dll`，仅连接本机已保存配置；支持在用户显式开启“无宽带时自动开启 Wi-Fi”且未使用物理有线/Windows PPPoE 宽带、未开启飞行模式时通过 `WlanSetInterface` 开启软件无线电并等待确认后再连接；虚拟网卡/VPN 过滤与宽带保护位于共享核心。
+- WLAN 使用原生 `wlanapi.dll` 与 `rasapi32.dll`，优先使用 Windows 已保存配置，缺失时可使用助手为所选网络保存的临时连接配置。用户可开启“无宽带时自动开启 Wi-Fi”。虚拟网卡过滤、宽带和飞行模式保护仍然生效。
 
 托盘自检（隔离安装后可加 `-ReportPath` 输出根目录核对 JSON）：
 
@@ -47,7 +55,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.9.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.10.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
 
 普通用户解压后直接双击 `安装.cmd` 即可完成安装，无需拉取源码、手动修改执行策略或手工编译：
 - 默认全新隔离安装到 `%LOCALAPPDATA%\AHUCampusHelper`（任务名 `AHUCampusHelper`，自启项 `AHUCampusHelperTray`），不改动旧版 `%LOCALAPPDATA%\CampusAutoLogin` 及旧任务。

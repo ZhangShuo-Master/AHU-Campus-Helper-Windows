@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$Version = '1.0.9',
+    [string]$Version = '1.0.10',
     [string]$OutputDirectory = ''
 )
 
@@ -67,7 +67,7 @@ try {
     }
 
     # Privacy & cleanliness gate: forbid credentials, ledgers, states, commands, logs, or backups in release package
-    $forbiddenPattern = '(^|\\)(credential\.xml|auth-record\.json|worker-state\.json(\.heartbeat\.json)?|command\.json|.*\.log(\..*)?|campus-backup-.*)$'
+    $forbiddenPattern = '(^|\\)(credential\.xml|wifi-target\.bin.*|auth-record\.json|worker-state\.json(\.heartbeat\.json)?|command\.json|.*\.log(\..*)?|campus-backup-.*)$'
     $stagedFiles = @(Get-ChildItem -LiteralPath $stageRoot -Recurse -File)
     foreach ($file in $stagedFiles) {
         $relPath = $file.FullName.Substring($stageRoot.Length).TrimStart('\')

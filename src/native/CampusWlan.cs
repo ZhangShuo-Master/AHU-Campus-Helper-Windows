@@ -47,6 +47,7 @@ namespace AHU.CampusNetwork
 
     public sealed class CampusWlanAttemptResult
     {
+        public bool UsedTemporaryProfile { get; set; }
         public bool Accepted { get; set; }
         public CampusWlanRadioState RadioState { get; set; }
         public uint Win32Error { get; set; }
@@ -151,7 +152,7 @@ namespace AHU.CampusNetwork
         }
     }
 
-    public sealed class NativeCampusWlanReconnector : ICampusWlanReconnector, ICampusWlanDiagnosticsProvider, ICampusWlanRadioController
+    public sealed partial class NativeCampusWlanReconnector : ICampusWlanReconnector, ICampusWlanDiagnosticsProvider, ICampusWlanRadioController
     {
         private const int WlanIntfOpcodeRadioState = 4;
         private const int Dot11RadioStateUnknown = 0;
@@ -236,7 +237,7 @@ namespace AHU.CampusNetwork
                         if (listedOk)
                         {
                             anyListed = true;
-                            if (profiles.Exists(p => String.Equals(p, profileName, StringComparison.OrdinalIgnoreCase)))
+                            if (profiles.Contains(profileName))
                                 targetInterfaces.Add(id);
                         }
                     }
@@ -305,7 +306,7 @@ namespace AHU.CampusNetwork
                     InterfaceCount = interfaces.Count,
                     AnyInterfaceReady = anyReady,
                     TargetProfileChecked = checkProfile && anyListed,
-                    TargetProfileFound = checkProfile && targetInterfaces.Count > 0,
+                    TargetProfileFound = checkProfile && (targetInterfaces.Count > 0 || (anyListed && HasRememberedTarget(profileName))),
                     DetailCode = detailCode
                 };
             }
@@ -391,8 +392,9 @@ namespace AHU.CampusNetwork
                     };
                 }
 
-                // Prefer ONLY wireless interfaces that already hold the saved target campus profile.
+                // A temporary profile can use an adapter with a successful, empty profile lookup.
                 List<Guid> matchingInterfaces = new List<Guid>();
+                List<Guid> listedInterfaces = new List<Guid>();
                 bool anyListed = false;
                 uint lastListErr = 0;
                 foreach (Guid id in interfaces)
@@ -403,7 +405,8 @@ namespace AHU.CampusNetwork
                     if (listedOk)
                     {
                         anyListed = true;
-                        if (profiles.Exists(p => String.Equals(p, profileName, StringComparison.OrdinalIgnoreCase)))
+                        listedInterfaces.Add(id);
+                        if (profiles.Contains(profileName))
                             matchingInterfaces.Add(id);
                     }
                     else if (listErr != 0)
@@ -412,6 +415,8 @@ namespace AHU.CampusNetwork
                     }
                 }
 
+                if (matchingInterfaces.Count == 0 && anyListed && HasRememberedTarget(profileName))
+                    matchingInterfaces.AddRange(listedInterfaces);
                 if (matchingInterfaces.Count == 0)
                 {
                     if (!anyListed && lastListErr == ErrorAccessDenied)
@@ -639,6 +644,7 @@ namespace AHU.CampusNetwork
                 // Filter out interfaces whose radio is reliably known to be off.
                 // Prefer an interface that is Radio On and contains the saved profile.
                 List<Guid> readyWithProfile = new List<Guid>();
+                List<Guid> readyWithoutProfile = new List<Guid>();
                 List<Guid> readyUnverifiedProfile = new List<Guid>();
                 bool anyHardwareOff = false;
                 bool anySoftwareOff = false;
@@ -659,8 +665,10 @@ namespace AHU.CampusNetwork
                     if (listedOk)
                     {
                         anyProfileListChecked = true;
-                        if (ifaceProfiles.Exists(p => String.Equals(p, profileName, StringComparison.OrdinalIgnoreCase)))
+                        if (ifaceProfiles.Contains(profileName))
                             readyWithProfile.Add(id);
+                        else if (st == CampusWlanRadioState.On)
+                            readyWithoutProfile.Add(id);
                     }
                     else
                     {
@@ -669,6 +677,12 @@ namespace AHU.CampusNetwork
                 }
 
                 List<Guid> candidates = readyWithProfile.Count > 0 ? readyWithProfile : readyUnverifiedProfile;
+                string temporaryXml = null;
+                if (readyWithProfile.Count == 0 && readyWithoutProfile.Count > 0)
+                {
+                    temporaryXml = LoadTarget(profileName);
+                    if (temporaryXml != null) candidates = readyWithoutProfile;
+                }
                 if (candidates.Count == 0)
                 {
                     if (anyProfileListChecked && !anyHardwareOff && !anySoftwareOff)
@@ -710,13 +724,13 @@ namespace AHU.CampusNetwork
                     };
                 }
 
-                profilePtr = Marshal.StringToHGlobalUni(profileName);
+                profilePtr = Marshal.StringToHGlobalUni(temporaryXml ?? profileName);
                 uint lastConnectError = 0;
                 foreach (Guid candidate in candidates)
                 {
                     Guid targetGuid = candidate;
                     WLAN_CONNECTION_PARAMETERS parameters = new WLAN_CONNECTION_PARAMETERS();
-                    parameters.wlanConnectionMode = 0;
+                    parameters.wlanConnectionMode = temporaryXml == null ? 0u : TemporaryProfile;
                     parameters.strProfile = profilePtr;
                     parameters.pDot11Ssid = IntPtr.Zero;
                     parameters.pDesiredBssidList = IntPtr.Zero;
@@ -728,6 +742,7 @@ namespace AHU.CampusNetwork
                         return new CampusWlanAttemptResult
                         {
                             Accepted = true,
+                            UsedTemporaryProfile = temporaryXml != null,
                             RadioState = bestReadyRadio,
                             Win32Error = 0,
                             OutcomeCode = "RequestAccepted"
@@ -739,6 +754,7 @@ namespace AHU.CampusNetwork
                 return new CampusWlanAttemptResult
                 {
                     Accepted = false,
+                    UsedTemporaryProfile = temporaryXml != null,
                     RadioState = bestReadyRadio,
                     Win32Error = lastConnectError,
                     OutcomeCode = MapConnectError(lastConnectError)
@@ -753,7 +769,7 @@ namespace AHU.CampusNetwork
 
         public IList<string> GetSavedProfiles()
         {
-            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
             List<string> profiles = new List<string>();
             IntPtr handle = IntPtr.Zero;
             try
@@ -934,22 +950,7 @@ namespace AHU.CampusNetwork
             public uint dwFlags;
         }
 
-        [DllImport("wlanapi.dll")]
-        private static extern uint WlanOpenHandle(uint clientVersion, IntPtr context, out uint negotiatedVersion, out IntPtr clientHandle);
-        [DllImport("wlanapi.dll")]
-        private static extern uint WlanCloseHandle(IntPtr clientHandle, IntPtr context);
-        [DllImport("wlanapi.dll")]
-        private static extern uint WlanEnumInterfaces(IntPtr clientHandle, IntPtr reserved, out IntPtr list);
-        [DllImport("wlanapi.dll")]
-        private static extern uint WlanGetProfileList(IntPtr clientHandle, ref Guid interfaceGuid, IntPtr reserved, out IntPtr list);
-        [DllImport("wlanapi.dll")]
-        private static extern uint WlanQueryInterface(IntPtr clientHandle, ref Guid interfaceGuid, int opCode, IntPtr reserved, out uint dataSize, out IntPtr data, out int opcodeValueType);
-        [DllImport("wlanapi.dll")]
-        private static extern uint WlanSetInterface(IntPtr clientHandle, ref Guid interfaceGuid, int opCode, uint dataSize, IntPtr data, IntPtr reserved);
-        [DllImport("wlanapi.dll")]
-        private static extern uint WlanConnect(IntPtr clientHandle, ref Guid interfaceGuid, ref WLAN_CONNECTION_PARAMETERS parameters, IntPtr reserved);
-        [DllImport("wlanapi.dll")]
-        private static extern void WlanFreeMemory(IntPtr memory);
+
     }
 
     // Matches Win32 wlanapi.h WLAN_PHY_RADIO_STATE exact layout (12 bytes on x86/x64):

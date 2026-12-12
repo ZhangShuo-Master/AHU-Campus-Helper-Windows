@@ -2227,7 +2227,7 @@ namespace AHU.CampusNetwork.Tray
                             return new CommandFeedback { Title = title, Message = "访问 Windows 无线网络接口权限不足，无法发起 Wi-Fi 连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
                         case "ProfileNotFound":
                         {
-                            string msg = "本机未找到所选的校园 Wi-Fi 配置，未建立连接。\n请在“设置”中重新选择一个已保存的校园 Wi-Fi。";
+                            string msg = "Windows 和助手都没有可用的校园 Wi-Fi 配置。\n请在 Windows 中连接一次该网络，然后在助手中重新保存设置。";
                             if (result.WlanFailures > 0) msg += "\n当前连续失败：" + result.WlanFailures + " 次";
                             if (!String.IsNullOrEmpty(nextText)) msg += "；下次自动重试：" + nextText;
                             return new CommandFeedback { Title = title, Message = msg, Icon = MessageBoxImage.Warning, WaitResult = result };
@@ -3175,7 +3175,7 @@ namespace AHU.CampusNetwork.Tray
 
             wifiStack.Children.Add(new TextBlock
             {
-                Text = "目标校园 Wi-Fi（从本机已保存的 Wi-Fi 中选择）",
+                Text = "目标校园 Wi-Fi",
                 Foreground = UiTheme.TextPrimary,
                 Margin = new Thickness(0, 8, 0, 4)
             });
@@ -3187,6 +3187,17 @@ namespace AHU.CampusNetwork.Tray
             if (!String.IsNullOrEmpty(currentProfile) && !Profiles.Items.Contains(currentProfile)) Profiles.Items.Add(currentProfile);
             Profiles.SelectedItem = currentProfile;
             wifiStack.Children.Add(Profiles);
+            var targetHint = UiTheme.CreateHintText("");
+            Action refreshTargetHint = () =>
+            {
+                string selected = Profiles.SelectedItem as string;
+                bool stored = new AHU.CampusNetwork.NativeCampusWlanReconnector(root).HasRememberedTarget(selected);
+                targetHint.Text = (stored ? "助手已加密保存此网络的连接配置。" : "开启自动重连并保存设置后，助手会加密保留所选网络的连接配置。") +
+                    "即使在 Windows 中忘记此网络，助手仍会尝试重连。关闭自动重连或清空选择并保存，可删除助手的副本。";
+            };
+            Profiles.SelectionChanged += (s, e) => refreshTargetHint();
+            refreshTargetHint();
+            wifiStack.Children.Add(targetHint);
 
             addBool(wifiStack, "autoEnableWifiWhenNoBroadband", "无宽带时自动开启 Wi-Fi",
                 "仅在开启上方自动重连、已选目标校园 Wi-Fi、未使用有线/宽带拨号且未开飞行模式时尝试开启系统 Wi-Fi 开关。", worker, false);
@@ -3269,7 +3280,14 @@ namespace AHU.CampusNetwork.Tray
                 if (error == null)
                 {
                     ErrorText.Visibility = Visibility.Collapsed;
-                    MessageBox.Show(this, "设置已保存。", "设置", MessageBoxButton.OK, MessageBoxImage.Information);
+                    string selected = Profiles.SelectedItem as string;
+                    bool retain = ((CheckBox)Controls["reconnectWifi"]).IsChecked == true && !String.IsNullOrWhiteSpace(selected);
+                    bool stored = new AHU.CampusNetwork.NativeCampusWlanReconnector(root).HasRememberedTarget(selected);
+                    bool failed = retain ? !stored : File.Exists(Path.Combine(root, "wifi-target.bin"));
+                    string feedback = !failed ? (retain ? "设置已保存。助手已加密保留所选 Wi-Fi 的连接配置。" : "设置已保存。") :
+                        (retain ? "设置已保存，但暂时无法保留此 Wi-Fi 的连接配置。请先在 Windows 中连接一次，再保存设置。" :
+                        "设置已保存，但助手未能删除 Wi-Fi 配置副本，请稍后再试。");
+                    MessageBox.Show(this, feedback, "设置", MessageBoxButton.OK, failed ? MessageBoxImage.Warning : MessageBoxImage.Information);
                     Close();
                 }
                 else
@@ -3414,6 +3432,8 @@ namespace AHU.CampusNetwork.Tray
                     finally { rs.Dispose(); try { if (File.Exists(candidatePath)) File.Delete(candidatePath); } catch { } }
                 }
 
+                bool remember = worker.ContainsKey("reconnectWifi") && Convert.ToBoolean(worker["reconnectWifi"]);
+                new AHU.CampusNetwork.NativeCampusWlanReconnector(root).RememberTarget(remember ? profileName : "");
                 if (updateRegistry)
                 {
                     string runName = Program.ResolveRunValueName(root);

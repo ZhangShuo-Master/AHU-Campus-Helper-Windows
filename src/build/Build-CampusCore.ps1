@@ -21,7 +21,9 @@ $nativeRoot = Join-Path (Split-Path (Split-Path -Parent $scriptPath) -Parent) 'n
 $source = Join-Path $nativeRoot 'CampusNetwork.Core.cs'
 $eventSource = Join-Path $nativeRoot 'CampusWindowsEvents.cs'
 $wlanSource = Join-Path $nativeRoot 'CampusWlan.cs'
+$targetSource = Join-Path $nativeRoot 'CampusWifiTarget.cs'
+$apiSource = Join-Path $nativeRoot 'CampusWlanApi.cs'
 $output = Join-Path $OutputDirectory 'CampusNetwork.Core.dll'
-& $compiler /nologo /target:library /platform:anycpu /optimize+ /warn:4 /out:$output /r:System.Net.Http.dll /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll $source $eventSource $wlanSource
+& $compiler /nologo /target:library /platform:anycpu /optimize+ /warn:4 /out:$output /r:System.Net.Http.dll /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Security.dll $source $eventSource $wlanSource $targetSource $apiSource
 if ($LASTEXITCODE -ne 0) { throw "Campus core compilation failed with exit code $LASTEXITCODE." }
 Write-Output $output

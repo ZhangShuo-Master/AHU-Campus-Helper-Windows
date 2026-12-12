@@ -203,6 +203,7 @@ function Invoke-CampusWlanConnectAttempt {
             if ($null -ne $attempt) {
                 return [pscustomobject]@{
                     Accepted = [bool]$attempt.Accepted
+                    UsedTemporaryProfile = [bool]$attempt.UsedTemporaryProfile
                     RadioState = [string]$attempt.RadioState
                     Win32Error = [uint32]$attempt.Win32Error
                     OutcomeCode = if ($attempt.OutcomeCode) { [string]$attempt.OutcomeCode } elseif ($attempt.Accepted) { 'RequestAccepted' } else { 'ConnectFailed' }
@@ -211,6 +212,7 @@ function Invoke-CampusWlanConnectAttempt {
         } catch {
             return [pscustomobject]@{
                 Accepted = $false
+                UsedTemporaryProfile = $false
                 RadioState = 'Unknown'
                 Win32Error = [uint32]0
                 OutcomeCode = 'ConnectFailed'
@@ -221,6 +223,7 @@ function Invoke-CampusWlanConnectAttempt {
         $ok = [bool]$WlanReconnector.Connect($ProfileName)
         return [pscustomobject]@{
             Accepted = $ok
+            UsedTemporaryProfile = $false
             RadioState = 'Unknown'
             Win32Error = [uint32]0
             OutcomeCode = if ($ok) { 'RequestAccepted' } else { 'ConnectFailed' }
@@ -228,6 +231,7 @@ function Invoke-CampusWlanConnectAttempt {
     } catch {
         return [pscustomobject]@{
             Accepted = $false
+            UsedTemporaryProfile = $false
             RadioState = 'Unknown'
             Win32Error = [uint32]0
             OutcomeCode = 'ConnectFailed'
@@ -348,7 +352,7 @@ function Start-CampusWorker {
     )
 
     if ($null -eq $Now) { $Now = { [DateTime]::UtcNow } }
-    if ($null -eq $WlanReconnector) { $WlanReconnector = [AHU.CampusNetwork.NativeCampusWlanReconnector]::new() }
+    if ($null -eq $WlanReconnector) { $WlanReconnector = [AHU.CampusNetwork.NativeCampusWlanReconnector]::new((Split-Path -Parent $ConfigPath)) }
     $monotonic = [Diagnostics.Stopwatch]::StartNew()
     $elapsed = {
         if ($null -eq $ElapsedMilliseconds) { return $monotonic.ElapsedMilliseconds }
@@ -420,6 +424,8 @@ function Start-CampusWorker {
         $wlanFailures = 0
         $wlanCooldownUntilElapsed = 0
         $lastWlanTargetProfile = ''
+        $nextTargetRefresh = 0
+        $targetVersion = ''
         $lastAutoEnableOption = $false
         $lastKnownRadioState = 'Unknown'
         $radioEnablePending = $false
@@ -616,6 +622,18 @@ function Start-CampusWorker {
                 $radioOffStates = @('SoftwareOff', 'HardwareOff', 'NoInterface', 'ServiceUnavailable', 'AccessDenied')
 
                 $currentTargetProfile = if ($null -ne $effectiveConfig -and $null -ne $effectiveConfig.Worker) { [string]$effectiveConfig.Worker.targetWifiProfile } else { '' }
+                # Capture the user's existing selection on upgrade, including while online.
+                # Never refresh a profile as a side effect of a read-only Detect command.
+                if ($configReliable -and -not $readOnlyThisCheck -and
+                    $WlanReconnector -is [AHU.CampusNetwork.NativeCampusWlanReconnector] -and
+                    ($currentElapsed -ge $nextTargetRefresh -or $targetVersion -ne $read.Version)) {
+                    $targetVersion = $read.Version
+                    $targetToKeep = if ($effectiveConfig.Worker.reconnectWifi) { $currentTargetProfile } else { '' }
+                    $retention = $WlanReconnector.RememberTarget($targetToKeep)
+                    $nextTargetRefresh = $currentElapsed + $(if ($retention -eq 'Unavailable') { 30000 } else { 300000 })
+                    if ($retention -eq 'Saved') { Write-CampusActivity $journal WifiTarget Saved }
+                    elseif ($retention -eq 'Unavailable' -and $targetToKeep) { Write-CampusActivity $journal WifiTarget Unavailable -Changed }
+                }
                 $currentAutoEnable = if ($null -ne $effectiveConfig -and $null -ne $effectiveConfig.Worker -and $null -ne $effectiveConfig.Worker.PSObject.Properties['autoEnableWifiWhenNoBroadband']) { [bool]$effectiveConfig.Worker.autoEnableWifiWhenNoBroadband } else { $false }
                 if ($configReliable -and $currentTargetProfile -cne $lastWlanTargetProfile) {
                     $hadPreviousProfile = -not [string]::IsNullOrEmpty($lastWlanTargetProfile)
@@ -791,6 +809,7 @@ function Start-CampusWorker {
                         $state.wlanLastAttemptUtc = ConvertTo-UtcText $currentTime
                         Write-CampusActivity $journal Connect Requested Manual
                         $attempt = Invoke-CampusWlanConnectAttempt -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
+                        if ($attempt.UsedTemporaryProfile) { Write-CampusActivity $journal WifiTarget Temporary Manual }
                         if ($attempt.RadioState -ne 'Unknown') {
                             $lastKnownRadioState = $attempt.RadioState
                             $state.wlanRadioState = $attempt.RadioState
@@ -1039,6 +1058,7 @@ function Start-CampusWorker {
                             $state.wlanLastAttemptUtc = ConvertTo-UtcText $currentTime
                             Write-CampusActivity $journal Connect Requested
                             $attempt = Invoke-CampusWlanConnectAttempt -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
+                            if ($attempt.UsedTemporaryProfile) { Write-CampusActivity $journal WifiTarget Temporary }
                             if ($attempt.RadioState -ne 'Unknown') {
                                 $lastKnownRadioState = $attempt.RadioState
                                 $state.wlanRadioState = $attempt.RadioState
