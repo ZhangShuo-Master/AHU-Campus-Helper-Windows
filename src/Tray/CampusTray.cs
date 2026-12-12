@@ -277,6 +277,7 @@ namespace AHU.CampusNetwork.Tray
         private static string cleanPsModulePath;
         private static WinForms.NotifyIcon tray;
         private static StatusWindow statusWindow;
+        private static ActivityWindow activityWindow;
         private static DispatcherTimer refreshTimer;
         internal static bool exitRequested;
         private static int userInteractionDepth;
@@ -479,6 +480,7 @@ namespace AHU.CampusNetwork.Tray
                         topLabels[2] == "登录校园网" &&
                         topLabels[3] == "重试校园 Wi-Fi" &&
                         topLabels.Contains("账号管理") &&
+                        topLabels.Contains("连接记录") &&
                         topLabels.Contains("设置") &&
                         topLabels.Contains("自动连接") &&
                         topLabels.Any(t => t.Contains("仅关闭界面")) &&
@@ -700,6 +702,7 @@ namespace AHU.CampusNetwork.Tray
 
                 var status = new StatusWindow(root);
                 results["statusTroubleshootingCollapsedByDefault"] = status.TroubleshootingExpander != null && !status.TroubleshootingExpander.IsExpanded;
+                ActivityWindow.TestHistory(root, results);
                 results["statusScrollableAndResizable"] = status.MainScrollViewer != null && status.ResizeMode == ResizeMode.CanResize;
 
                 // 5a. ExternalAvailable -> must say 当前网络可上网 / 暂无需校园网登录, MUST NOT claim 校园网已登录
@@ -1049,6 +1052,7 @@ namespace AHU.CampusNetwork.Tray
             menu.Items.Add(new WinForms.ToolStripSeparator());
             menu.Items.Add("账号管理", null, (s, e) => OpenCredentialDialog());
             menu.Items.Add("设置", null, (s, e) => OpenSettingsDialog());
+            menu.Items.Add("连接记录", null, (s, e) => ShowActivity());
 
             menu.Items.Add(new WinForms.ToolStripSeparator());
             var autoMenu = new WinForms.ToolStripMenuItem("自动连接");
@@ -1125,6 +1129,18 @@ namespace AHU.CampusNetwork.Tray
             statusWindow.Show();
             if (statusWindow.WindowState == WindowState.Minimized) statusWindow.WindowState = WindowState.Normal;
             statusWindow.Activate();
+        }
+
+        internal static void ShowActivity()
+        {
+            if (activityWindow == null)
+            {
+                activityWindow = new ActivityWindow(root);
+                activityWindow.Closed += (s, e) => activityWindow = null;
+            }
+            activityWindow.Show();
+            if (activityWindow.WindowState == WindowState.Minimized) activityWindow.WindowState = WindowState.Normal;
+            activityWindow.Activate();
         }
 
         internal static void OpenSettingsDialog(Window owner = null)
@@ -2680,7 +2696,13 @@ namespace AHU.CampusNetwork.Tray
 
             // --- 2. Overview Info Card (Aligned 2x2 / Clean Rows) ---
             var overviewStack = new StackPanel();
-            overviewStack.Children.Add(UiTheme.CreateSectionTitle("运行概况"));
+            var overviewHeader = new DockPanel();
+            var history = UiTheme.CreateCompactButton("连接记录");
+            history.Click += (s, e) => Program.ShowActivity();
+            DockPanel.SetDock(history, Dock.Right);
+            overviewHeader.Children.Add(history);
+            overviewHeader.Children.Add(UiTheme.CreateSectionTitle("运行概况"));
+            overviewStack.Children.Add(overviewHeader);
 
             var infoGrid = new Grid();
             infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
@@ -2965,7 +2987,7 @@ namespace AHU.CampusNetwork.Tray
                 if (diagnosticsLogBox.SelectionLength > 0) return;
 
                 var lines = new List<string>();
-                foreach (string file in Directory.GetFiles(root, "campus-*.log").OrderByDescending(f => File.GetLastWriteTimeUtc(f)).Take(3))
+                foreach (string file in Directory.GetFiles(root, "campus-*.log").Where(f => Path.GetFileName(f) != "campus-activity.log").OrderByDescending(f => File.GetLastWriteTimeUtc(f)).Take(3))
                 {
                     string text = Program.ReadTextShared(file);
                     lines.Add("[" + Path.GetFileName(file) + "]");

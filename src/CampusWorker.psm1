@@ -257,7 +257,10 @@ function Invoke-CampusStartupLogin {
         return [long](& $ElapsedMilliseconds)
     }
     $configRead = Get-CampusConfig $ConfigPath
+    $journal = New-CampusActivity $ConfigPath $configRead.Logging.maxFileSizeMb
+    Write-CampusActivity $journal Service Started Startup
     if (-not $configRead.Reliable) {
+        Write-CampusActivity $journal Login ConfigUnreliable Startup
         $stopwatch.Stop()
         return [pscustomobject]@{
             Outcome = if ($configRead.State -eq 'Unreadable') { 'ConfigUnreadable' } else { 'ConfigUnreliable' }
@@ -274,6 +277,7 @@ function Invoke-CampusStartupLogin {
         $probeTimeout = [Math]::Max(1, [Math]::Min($requestMs, [int]($remaining / 2)))
         $lastDetection = Get-CampusNetworkDetection -RouteProvider $RouteProvider -HttpClient $HttpClient `
             -StatusTimeoutMs $probeTimeout -InternetTimeoutMs $probeTimeout -SkipInternetWhenOnline
+        Write-CampusActivity $journal Detection $lastDetection.Kind Startup -Changed
         if ($lastDetection.Kind -eq 'CandidateForRecheck' -or (Test-WorkerDetectionOnline $lastDetection)) { break }
         if ($lastDetection.Kind -ne 'NoUsableRoute' -and
             -not ($lastDetection.Kind -eq 'Unknown' -and $lastDetection.Reason -eq 'StatusProbeFailed')) { break }
@@ -287,6 +291,7 @@ function Invoke-CampusStartupLogin {
             -RouteProvider $RouteProvider -HttpClient $HttpClient -LockWaitSeconds $LockWaitSeconds -Clock $Now `
             -EntryPoint Startup -RequireCandidate -StatusTimeoutMs $requestMs -InternetTimeoutMs $requestMs `
             -RemainingBudgetMs { param($Budget = $budgetMs) return [long]($Budget - (& $elapsed)) }
+        Write-CampusLoginActivity $journal $auth Startup
         $stopwatch.Stop()
         return [pscustomobject]@{
             Outcome = $auth.Outcome; Submissions = $auth.Submissions; WaitedSeconds = ((& $elapsed) / 1000.0)
@@ -305,6 +310,7 @@ function Invoke-CampusStartupLogin {
 
     $stopwatch.Stop()
     $exhausted = (& $elapsed) -ge $budgetMs
+    if ($exhausted) { Write-CampusActivity $journal Login NetworkReadyTimeout Startup }
     return [pscustomobject]@{
         Outcome = if ($exhausted) { 'NetworkReadyTimeout' } else { 'DetectionSkipped' }
         Submissions = 0; WaitedSeconds = ((& $elapsed) / 1000.0)
@@ -479,7 +485,8 @@ function Start-CampusWorker {
         $forceManualWlanRetry = $false
         $suppressAuthThisCheck = $false
         $readOnlyCheck = $false
-        $logCleaned = $false
+        $nextLogCleanup = 0
+        $journal = New-CampusActivity $LogPath
         $pendingCommand = $null
         $lastSeenCommandId = $null
         $seenCommandIds = @{}
@@ -499,6 +506,7 @@ function Start-CampusWorker {
                     elseif ($command.targetInstanceId -ne $InstanceId) { $commandOutcome = 'IgnoredTarget' }
                     elseif ($seenCommandIds.ContainsKey([string]$command.commandId)) { $commandOutcome = 'Duplicate' }
                     else {
+                        Write-CampusActivity $journal Command $command.action Manual
                         switch ($command.action) {
                             'Pause' { $automaticPaused = $true; $state.automaticPaused = $true; $commandOutcome = 'Paused' }
                             'Resume' {
@@ -517,6 +525,9 @@ function Start-CampusWorker {
                     }
                 }
                 if ($command.commandId) { $seenCommandIds[[string]$command.commandId] = $true }
+                if ($commandOutcome -notin @('Running', 'Stopped')) {
+                    Write-CampusActivity $journal CommandResult $commandOutcome Manual
+                }
                 $state.lastCommandId = [string]$command.commandId
                 $state.lastCommandAction = [string]$command.action
                 $state.lastCommandOutcome = $commandOutcome
@@ -544,12 +555,17 @@ function Start-CampusWorker {
             $state.configState = $configState
             $state.configReliable = $configReliable
             $state.usingLastValidConfig = $usingLastValid
-            if ($configReliable -and -not $logCleaned) {
-                $logCleaned = $true
+            $journal.Limit = $effectiveConfig.Logging.maxFileSizeMb
+            if ($configReliable -and $currentElapsed -ge $nextLogCleanup) {
+                $nextLogCleanup = $currentElapsed + 3600000
                 $cutoff = $currentTime.AddDays(-$effectiveConfig.Logging.retentionDays)
                 Get-ChildItem -LiteralPath (Split-Path -Parent $LogPath) -Filter 'campus*.log*' -File -ErrorAction SilentlyContinue |
-                    Where-Object { $_.LastWriteTimeUtc -lt $cutoff } | Remove-Item -Force -Confirm:$false -ErrorAction SilentlyContinue
+                    Where-Object { $_.Name -match '^campus(-(worker|startup|activity|auth|tray|install))?\.log(\.([0-9]{8}|1))?$' -and $_.LastWriteTimeUtc -lt $cutoff } |
+                    Remove-Item -Force -Confirm:$false -ErrorAction SilentlyContinue
             }
+            Write-CampusActivity $journal Service Started -Changed
+            $mode = if (-not $configReliable) { 'ConfigUnreliable' } elseif ($effectiveConfig.Worker.enabled) { 'Enabled' } else { 'Disabled' }
+            Write-CampusActivity $journal Policy $mode -Changed
 
             if ($currentElapsed -ge $nextCheckElapsed) {
                 $iterations++
@@ -561,6 +577,15 @@ function Start-CampusWorker {
                 $snapshot = Get-CampusAuthenticationSnapshot -RecordPath $RecordPath
                 $detection = Get-CampusNetworkDetection -RouteProvider $RouteProvider -HttpClient $HttpClient `
                     -StatusTimeoutMs $timeoutMs -InternetTimeoutMs $timeoutMs -SkipInternetWhenOnline:$skipInternet
+                $source = if ($null -ne $pendingCommand) { 'Manual' } else { 'Auto' }
+                $link = if ($detection.Kind -eq 'NoUsableRoute') { 'Down' } elseif ($detection.InterfaceType -eq 71) { 'Wireless' } else { 'Ready' }
+                Write-CampusActivity $journal Link $link -Changed
+                # An online-only poll cannot establish recovery of internet connectivity.
+                $skippedAfterFailure = $detection.Reason -eq 'OnlineExternalProbeSkipped' -and $journal.Seen['Detection'] -eq 'OnlineExternalFailure'
+                if (-not $skippedAfterFailure -or $source -eq 'Manual') {
+                    Write-CampusActivity $journal Detection $detection.Kind $source -Changed:($source -eq 'Auto')
+                }
+                if ($detection.Kind -ne 'CandidateForRecheck') { $journal.Seen.Remove('Login') }
                 $lastState = $detection.State
                 if ($detection.State -eq 'Online' -and $null -ne $detection.ExternalConnectivity) {
                     $lastInternetElapsed = $currentElapsed
@@ -607,6 +632,7 @@ function Start-CampusWorker {
                     $state.wlanRadioEnableNextAttemptUtc = ''
                     $state.wlanAutoEnablePhase = 'Idle'
                     if ($hadPreviousProfile) {
+                        Write-CampusActivity $journal WifiPolicy TargetChanged
                         $state.wlanStatus = 'Idle'
                         $state.wlanReason = 'TargetProfileChanged'
                         $state.lastWlanOutcome = ''
@@ -632,6 +658,7 @@ function Start-CampusWorker {
                 if ($detection.Kind -eq 'NoUsableRoute' -or $manualWlanThisCheck) {
                     $radioProbe = Invoke-CampusWlanRadioProbe -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
                     if ($radioProbe.Supported) {
+                        Write-CampusActivity $journal Radio $radioProbe.RadioState -Changed
                         $state.wlanAirplaneMode = $radioProbe.AirplaneMode
                         if ($lastKnownRadioState -in $radioOffStates -and $radioProbe.RadioState -eq 'On') {
                             if (-not $readOnlyThisCheck) {
@@ -762,6 +789,7 @@ function Start-CampusWorker {
                         $wlanLastAttemptElapsed = $currentElapsed
                         $manualWlanRateLimitUntilElapsed = $currentElapsed + 5000
                         $state.wlanLastAttemptUtc = ConvertTo-UtcText $currentTime
+                        Write-CampusActivity $journal Connect Requested Manual
                         $attempt = Invoke-CampusWlanConnectAttempt -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
                         if ($attempt.RadioState -ne 'Unknown') {
                             $lastKnownRadioState = $attempt.RadioState
@@ -913,7 +941,9 @@ function Start-CampusWorker {
                             $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
                             try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'ProfileNotFound'; result = 'ProfileNotFound'; reason = 'ProfileNotFound'; attempts = $radioEnableFailures; errorType = 'SoftwareOff' } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
                         } else {
+                            Write-CampusActivity $journal EnableRadio Requested
                             $enableResult = Invoke-CampusWlanRadioEnable -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
+                            Write-CampusActivity $journal EnableRadio $enableResult.OutcomeCode
                             if (-not $enableResult.Supported) {
                                 $state.wlanStatus = 'RadioOff'
                                 $state.wlanReason = 'SoftwareRadioOff'
@@ -921,6 +951,7 @@ function Start-CampusWorker {
                                 $state.lastWlanOutcome = 'RadioOff'
                                 $state.wlanNextAttemptUtc = ''
                             } elseif ($enableResult.AlreadyOn) {
+                                Write-CampusActivity $journal Radio On -Changed
                                 $radioEnablePending = $false
                                 $lastKnownRadioState = 'On'
                                 $state.wlanRadioState = 'On'
@@ -1006,6 +1037,7 @@ function Start-CampusWorker {
                         } else {
                             $wlanLastAttemptElapsed = $currentElapsed
                             $state.wlanLastAttemptUtc = ConvertTo-UtcText $currentTime
+                            Write-CampusActivity $journal Connect Requested
                             $attempt = Invoke-CampusWlanConnectAttempt -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
                             if ($attempt.RadioState -ne 'Unknown') {
                                 $lastKnownRadioState = $attempt.RadioState
@@ -1041,8 +1073,33 @@ function Start-CampusWorker {
                                 $state.wlanNextAttemptUtc = ConvertTo-UtcText ($currentTime.AddMilliseconds($backoffMs))
                             }
                             try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanReconnect' -Fields @{ status = $state.wlanStatus; result = $attempt.OutcomeCode; reason = $state.wlanReason; attempts = $wlanFailures; errorType = $state.wlanRadioState } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                            Write-CampusActivity $journal Connect $attempt.OutcomeCode -Attempts $wlanFailures
                         }
                     }
+                }
+
+                if ($manualWlanThisCheck) {
+                    Write-CampusActivity $journal Connect $manualWlanOutcome Manual -Attempts $wlanFailures
+                } elseif ($detection.Kind -ne 'NoUsableRoute') {
+                    $journal.Seen.Remove('WifiPolicy')
+                    # Observe the switch even on wired connections. This observation is
+                    # deliberately separate from the state used by the reconnect policy.
+                    if ($WlanReconnector -isnot [AHU.CampusNetwork.NativeCampusWlanReconnector] -or
+                        $RouteProvider -is [AHU.CampusNetwork.WindowsCampusRouteProvider]) {
+                        $observed = Invoke-CampusWlanRadioProbe -WlanReconnector $WlanReconnector
+                        if ($observed.Supported) { Write-CampusActivity $journal Radio $observed.RadioState -Changed }
+                    }
+                } elseif (-not $readOnlyThisCheck) {
+                    $wifiPolicy = switch ($state.wlanStatus) {
+                        'SkippedBroadband' { 'Broadband' }
+                        'SkippedOtherNetwork' { if ($networkUsage.StatusUnknown) { 'UnknownBroadband' } else { 'OtherNetwork' } }
+                        'RadioEnableFailed' { $state.wlanReason }
+                        'RadioOff' { $state.wlanReason }
+                        'EnablingRadio' { 'WaitingRadioOn' }
+                        'Unavailable' { $state.wlanReason }
+                        default { $state.wlanStatus }
+                    }
+                    Write-CampusActivity $journal WifiPolicy $wifiPolicy -Changed -Attempts $radioEnableFailures
                 }
 
                 $auth = $null
@@ -1069,6 +1126,12 @@ function Start-CampusWorker {
                         CooldownUntilUtc = $snapshot.CooldownUntilUtc
                         Reason = if ($readOnlyThisCheck) { 'ReadOnlyCommand' } elseif ($suppressAuth) { 'WlanRetryCommand' } elseif ($configReliable) { 'NoCandidateForSubmission' } else { 'ConfigUnreliable' }
                     }
+                }
+                if ($authRan -or $auth.Outcome -eq 'ConfirmedOnline') {
+                    Write-CampusLoginActivity $journal $auth $source
+                } elseif ($detection.Kind -eq 'CandidateForRecheck') {
+                    $why = if ($readOnlyThisCheck -or $suppressAuth) { 'ReadOnly' } elseif ($automaticPaused) { 'PausedByUser' } else { $mode }
+                    Write-CampusActivity $journal Login $why $source -Changed:($source -eq 'Auto')
                 }
                 $state.lastAuthOutcome = $auth.Outcome
                 $state.lastReason = $auth.Reason
@@ -1160,6 +1223,7 @@ function Start-CampusWorker {
                     break
                 }
                 if ($signaled) {
+                    if ($signaled -in @('Suspend', 'Resume')) { Write-CampusActivity $journal Power $signaled }
                     if ($signaled -ne 'Suspend') {
                         if ($signaled -eq 'Resume') {
                             $state.lastWakeUtc = if ($null -ne $EventSource -and $EventSource.LastWakeTimeUtc -ne [DateTime]::MinValue) {
@@ -1188,6 +1252,7 @@ function Start-CampusWorker {
             }
         }
         $state.running = $false
+        Write-CampusActivity $journal Service Stopped
         $state.heartbeatUtc = ConvertTo-UtcText (& $Now)
         try { Write-WorkerState $StatePath $state } catch { $state.stateWriteFailed = $true }
         return [pscustomobject]@{ Outcome = 'Stopped'; InstanceId = $InstanceId; Iterations = $iterations; Submissions = $totalSubmissions }

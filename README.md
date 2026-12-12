@@ -6,6 +6,16 @@
 
 从 [最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest) 下载 `AHU-Campus-Helper-Windows-v*.zip`，完整解压后双击 `安装.cmd`。左键单击系统托盘中的校园网助手图标打开主窗口，右键单击打开快捷菜单。首次使用时，在“账号管理”中保存校园网账号和密码。
 
+## 查看连接记录
+
+在主窗口的“运行概况”旁点击“连接记录”，也可以右键托盘图标选择“连接记录”。窗口按本地时间倒序显示最近 500 条记录。按网络检测、Wi-Fi、校园网认证或助手筛选，选中后可按 Ctrl+C 复制。
+
+排查掉线时，可以先看何时检测到 Wi-Fi 关闭、助手何时请求打开及 Windows 何时确认开启。随后查看是否发起连接、取得网络地址、检测到校园网未认证、提交登录以及后续是否确认在线。Windows 受理连接请求时仍需等待网络就绪。遇到宽带占用、飞行模式、登录被拒绝或响应超时等情况，记录中也会显示跳过或等待的原因。
+
+记录区分自动、开机和手动操作。检测时间代表助手观察到变化的时间，与实际切换开关的时刻可能相差一个巡检周期。相同状态的例行检测会合并，实际重试逐次记录。升级后开始生成记录，不回填旧版历史。
+
+记录保存在安装目录下的 `campus-activity.log` 及其轮转文件中，时间以 UTC 存储。可在“设置”的高级选项调整保留天数和文件大小，默认 14 天、单文件 5 MB。记录不含账号、密码、Wi-Fi 名称、网络地址或请求内容。
+
 ## 构建
 
 ```powershell
@@ -37,7 +47,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.8.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.9.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
 
 普通用户解压后直接双击 `安装.cmd` 即可完成安装，无需拉取源码、手动修改执行策略或手工编译：
 - 默认全新隔离安装到 `%LOCALAPPDATA%\AHUCampusHelper`（任务名 `AHUCampusHelper`，自启项 `AHUCampusHelperTray`），不改动旧版 `%LOCALAPPDATA%\CampusAutoLogin` 及旧任务。

@@ -33,7 +33,7 @@ $references = @('WindowsBase', 'PresentationCore', 'PresentationFramework', 'Sys
     'System.Management.Automation') |
     ForEach-Object { '/r:' + (Resolve-GacAssembly $_) }
 & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /warn:4 /out:$output /main:AHU.CampusNetwork.Tray.Program `
-    /win32icon:$icon @references /r:$core (Join-Path $sourceRoot 'Tray\CampusTray.cs')
+    /win32icon:$icon @references /r:$core (Join-Path $sourceRoot 'Tray\CampusTray.cs') (Join-Path $sourceRoot 'Tray\ActivityWindow.cs')
 if ($LASTEXITCODE -ne 0) { throw "Tray compilation failed with exit code $LASTEXITCODE." }
 Copy-Item -LiteralPath $core -Destination (Join-Path $sourceRoot 'Tray\CampusNetwork.Core.dll') -Force
 Write-Output $output

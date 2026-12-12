@@ -78,6 +78,15 @@ function Start-TestWorker {
         -ElapsedMilliseconds { $script:elapsedMs } -Jitter { 1 } -InstanceId $InstanceId
 }
 
+function Read-ActivityEvents {
+    param($State)
+    foreach ($line in [IO.File]::ReadAllLines((Join-Path $State.Directory 'campus-activity.log'))) {
+        $item = $line | ConvertFrom-Json
+        if (-not $item.timeUtc -or $item.component -ne 'Activity') { throw 'Invalid activity entry' }
+        $item.event + '/' + $item.fields.status + '/' + $item.fields.result
+    }
+}
+
 function Read-WorkerState {
     param($State)
     return Get-Content -LiteralPath $State.StatePath -Raw | ConvertFrom-Json
@@ -423,6 +432,9 @@ $m.Dispose()
     $result = Start-TestWorker $state 2
     $workerState = Read-WorkerState $state
     Assert-Equal 'worker rejection one login' ($before + 1) $script:server.LoginRequestCount
+    $events = @(Read-ActivityEvents $state)
+    Assert-Equal 'rejection journaled once' 1 @($events -eq 'Login/Rejected/Auto').Count
+    Assert-Equal 'automatic submission journaled once' 1 @($events -eq 'Login/Submitted/Auto').Count
     Assert-Equal 'worker rejection paused state' $true $workerState.paused
     Assert-Equal 'worker rejection second outcome' 'Paused' $workerState.lastAuthOutcome
     Assert-Equal 'worker continues detection while paused' $true ($workerState.lastCheckUtc -ne '')
@@ -666,6 +678,7 @@ $m.Dispose()
     $workerState = Read-WorkerState $state
     Assert-Equal 'manual command acknowledged' 'Accepted' $workerState.lastCommandOutcome
     Assert-Equal 'manual command uses admission and submits once' ($before + 1) $script:server.LoginRequestCount
+    Assert-Equal 'manual submission marked' $true (@(Read-ActivityEvents $state) -contains 'Login/Submitted/Manual')
 
     $state = New-WorkerState 'command-pause-resume'
     $script:activeStatePath = $state.StatePath
@@ -1322,7 +1335,7 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
     }
     $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
         -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutRoute -HttpClient $script:client `
-        -WlanReconnector $diagWlan -NetworkUsageInspector { $evVpnVirtual } -MutexName $state.MutexName -MaxIterations 5 `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evVpnVirtual } -MutexName $state.MutexName -MaxIterations 6 `
         -RadioEnablePollIntervalMs 2000 -RadioEnableWaitTimeoutMs 15000 `
         -WaitForSignal {
             param($Ms)
@@ -1372,6 +1385,21 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
     Assert-Equal '3stage total radio enable calls' 1 $diagWlan.RadioEnableCount
     Assert-Equal '3stage total logins exactly once' ($before + 1) $script:server.LoginRequestCount
     Assert-Equal '3stage startup coexistence zero extra logins' 0 $startupAfter.Submissions
+    $events = @(Read-ActivityEvents $state)
+    $prior = -1
+    foreach ($expected in @('Radio/SoftwareOff/Auto', 'EnableRadio/Requested/Auto', 'EnableRadio/RadioEnableRequested/Auto',
+        'Radio/On/Auto', 'Connect/Requested/Auto', 'Connect/RequestAccepted/Auto', 'Link/Ready/Auto',
+        'Detection/CandidateForRecheck/Auto', 'Login/Submitted/Auto', 'Login/Accepted/Auto', 'Detection/OnlineExternalFailure/Auto',
+        'Detection/AlreadyOnline/Startup')) {
+        $index = [array]::IndexOf($events, $expected)
+        Assert-Equal ('activity sequence ' + $expected) $true ($index -gt $prior)
+        $prior = $index
+    }
+    Assert-Equal 'no repeated radio-off events' 1 @($events -eq 'Radio/SoftwareOff/Auto').Count
+    Assert-Equal 'no false online recovery' 0 @($events -eq 'Detection/AlreadyOnline/Auto').Count
+    Assert-Equal 'no repeated offline polls' 1 @($events -eq 'Detection/NoUsableRoute/Auto').Count
+    $activity = [IO.File]::ReadAllText((Join-Path $state.Directory 'campus-activity.log'))
+    Assert-Equal 'no activity secrets' $false ($activity -match 'synthetic|127\.0\.0\.1|AABBCCDDEEFF|http:|password|v46ip')
 
     # G. Broadband recovers mid-wait (after RadioEnableRequested, before connect) => cancels subsequent connect & login
     $state = New-WorkerState 'v103-broadband-midwait-cancel'

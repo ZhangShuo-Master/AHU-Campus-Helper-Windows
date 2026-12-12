@@ -101,6 +101,8 @@ try {
     Assert-Equal 'credential replace updates immediately' $true $ui.credReplaceUpdatesImmediately
     Assert-Equal 'credential unreadable file detected' $true $ui.credUnreadableDetected
     Assert-Equal 'status troubleshooting collapsed by default' $true $ui.statusTroubleshootingCollapsedByDefault
+    Assert-Equal 'local activity timeline and truncated row handling' $true $ui.activityTimeline
+    Assert-Equal 'filter includes archived radio events' $true $ui.activityFilter
     Assert-Equal 'status scrollable and resizable' $true $ui.statusScrollableAndResizable
     Assert-Equal 'status ExternalAvailable honest and never claims campus logged in' $true $ui.statusExternalAvailableHonest
     Assert-Equal 'status OnlineExternalFailure clearly states external failure' $true $ui.statusOnlineExternalFailureClear

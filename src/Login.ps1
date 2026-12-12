@@ -16,6 +16,7 @@ $code = 5
 try {
     $config = Get-CampusConfig (Join-Path $root 'config.json')
     if ($config.Reliable -and -not $config.App.loginScriptEnabled) {
+        Write-CampusActivity (New-CampusActivity (Join-Path $root 'campus.log') $config.Logging.maxFileSizeMb) Service Disabled Startup
         Write-CampusLog -Path (Join-Path $root 'campus.log') -Component Startup -Event 'LoginSkipped' -Fields @{ status = 'StartupDisabled' }
         [pscustomobject]@{ Outcome = 'StartupDisabled'; Submissions = 0; Reason = 'LoginScriptDisabled' }
         exit 0

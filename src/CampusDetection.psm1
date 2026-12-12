@@ -42,6 +42,7 @@ function Get-CampusNetworkDetection {
         ClientMac            = ''
         SourceIPv4           = ''
         InterfaceIndex       = 0
+        InterfaceType        = 0
         InterfaceName        = ''
         Reason               = ''
     }
@@ -66,6 +67,7 @@ function Get-CampusNetworkDetection {
         }
         $result.SourceIPv4 = $source.ToString()
         $result.InterfaceIndex = $initialRoute.InterfaceIndex
+        $result.InterfaceType = $initialRoute.InterfaceType
         $result.InterfaceName = $initialRoute.InterfaceName
     } catch {
         $result.Kind = 'NoUsableRoute'

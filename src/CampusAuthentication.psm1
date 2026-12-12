@@ -144,6 +144,7 @@ function New-AuthResult {
     return [pscustomobject]@{
         Outcome = $Outcome
         Submissions = $Submissions
+        SubmittedUtc = $null
         RecordState = 'Unknown'
         Pending = $false
         Paused = $false
@@ -505,6 +506,7 @@ function Invoke-CampusAuthentication {
             }
             $loginTimeoutMs = [Math]::Max(1, [Math]::Min([int]($config.requestTimeoutSeconds * 1000), $remainingBeforeSend))
             $result.Submissions = 1
+            $result.SubmittedUtc = [DateTime]::UtcNow
             $replyBytes = $HttpClient.GetBytes([uri]$url, [TimeSpan]::FromMilliseconds($loginTimeoutMs), [Net.IPAddress]::Parse($detection.SourceIPv4))
             $loginResult = Get-PortalLoginResult -Text ([Text.Encoding]::GetEncoding(936).GetString($replyBytes))
         } catch {

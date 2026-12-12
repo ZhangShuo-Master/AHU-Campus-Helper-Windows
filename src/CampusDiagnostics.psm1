@@ -6,11 +6,12 @@ function Write-CampusLog {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Path,
-        [Parameter(Mandatory)][ValidateSet('Worker', 'Startup', 'Auth', 'Tray', 'Install')][string]$Component,
+        [Parameter(Mandatory)][ValidateSet('Worker', 'Startup', 'Auth', 'Tray', 'Install', 'Activity')][string]$Component,
         [ValidateSet('Info', 'Warn', 'Error')][string]$Level = 'Info',
         [Parameter(Mandatory)][string]$Event,
         [hashtable]$Fields = @{},
-        [ValidateRange(1, 100)][int]$MaxFileSizeMb = 5
+        [ValidateRange(1, 100)][int]$MaxFileSizeMb = 5,
+        [DateTime]$TimeUtc = [DateTime]::UtcNow
     )
 
     if ($Event -notmatch '^[A-Za-z0-9_-]{1,48}$') { throw 'Invalid log event.' }
@@ -26,7 +27,7 @@ function Write-CampusLog {
         }
     }
     $entry = [ordered]@{
-        timeUtc = [DateTime]::UtcNow.ToString('o')
+        timeUtc = $TimeUtc.ToUniversalTime().ToString('o')
         component = $Component
         level = $Level
         event = $Event
@@ -49,6 +50,44 @@ function Write-CampusLog {
         [IO.File]::Move($Path, $archive)
     }
     [IO.File]::AppendAllText($Path, $entry + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+}
+
+# Only event codes and counters cross this boundary. Never pass profile names,
+# credentials, exception messages or response bodies to the activity journal.
+function New-CampusActivity {
+    param([string]$Path, [int]$Limit = 5)
+    return @{ Path = $Path; Limit = $Limit; Seen = @{} }
+}
+
+function Write-CampusActivity {
+    param($Journal, [string]$Event, [string]$Status, [string]$Source = 'Auto',
+        [switch]$Changed, [int]$Attempts = 0, [DateTime]$TimeUtc = [DateTime]::UtcNow)
+    $guard = $null
+    $held = $false
+    try {
+        if ($Changed -and $Journal.Seen[$Event] -eq $Status) { return }
+        # Serialize rotation and append across the worker and the logon task.
+        $guard = [Threading.Mutex]::new($false, 'Local\AHUCampusHelper-ActivityLog')
+        try { $held = $guard.WaitOne(100) } catch [Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) { return }
+        $fields = @{ status = $Status; result = $Source }
+        if ($Attempts -gt 0) { $fields.attempts = $Attempts }
+        Write-CampusLog -Path $Journal.Path -Component Activity -Event $Event -Fields $fields -MaxFileSizeMb $Journal.Limit -TimeUtc $TimeUtc
+        $Journal.Seen[$Event] = $Status
+    } catch {
+        # Diagnostics must not interrupt a connection or cause an authentication retry.
+    } finally {
+        if ($held) { $guard.ReleaseMutex() }
+        if ($null -ne $guard) { $guard.Dispose() }
+    }
+}
+
+function Write-CampusLoginActivity {
+    param($Journal, $Result, [string]$Source)
+    if ($Result.Submissions -gt 0) {
+        Write-CampusActivity $Journal Login Submitted $Source -TimeUtc $Result.SubmittedUtc
+    }
+    Write-CampusActivity $Journal Login $Result.Outcome $Source -Changed:($Source -eq 'Auto' -and $Result.Submissions -eq 0)
 }
 
 function Export-CampusDiagnostics {
@@ -76,4 +115,4 @@ function Export-CampusDiagnostics {
     Write-CampusAtomicJson $OutputPath $diagnostic
 }
 
-Export-ModuleMember -Function Write-CampusLog,Export-CampusDiagnostics
+Export-ModuleMember -Function Write-CampusLog,Export-CampusDiagnostics,New-CampusActivity,Write-CampusActivity,Write-CampusLoginActivity
