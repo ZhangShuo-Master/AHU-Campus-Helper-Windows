@@ -1,0 +1,101 @@
+﻿[CmdletBinding()]
+param(
+    [string]$Version = '1.0.6',
+    [string]$OutputDirectory = ''
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repoRoot 'dist' }
+
+# 1. Cleanly rebuild Core DLL & WPF Tray EXE using Windows PowerShell 5.1 / csc.exe
+$ps51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+& $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'Build-All.ps1')
+if ($LASTEXITCODE -ne 0) { throw "Build-All.ps1 failed with exit code $LASTEXITCODE." }
+
+if (-not [IO.Directory]::Exists($OutputDirectory)) {
+    New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+}
+
+$packageName = 'AHU-Campus-Helper-Windows-v' + $Version
+$zipPath = Join-Path $OutputDirectory ($packageName + '.zip')
+$shaPath = $zipPath + '.sha256'
+$stageBase = Join-Path ([IO.Path]::GetTempPath()) ('AHU-ReleaseStage-' + [Guid]::NewGuid().ToString('N'))
+$stageRoot = Join-Path $stageBase $packageName
+
+$utf8Bom = [Text.UTF8Encoding]::new($true)
+function Copy-ScriptWithBom {
+    param([string]$Source, [string]$Destination)
+    $parent = Split-Path -Parent $Destination
+    if (-not [IO.Directory]::Exists($parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $content = [IO.File]::ReadAllText($Source, [Text.Encoding]::UTF8)
+    [IO.File]::WriteAllText($Destination, $content, $utf8Bom)
+}
+
+try {
+    New-Item -ItemType Directory -Path (Join-Path $stageRoot 'scripts') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $stageRoot 'payload\bin') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $stageRoot 'payload\Tray') -Force | Out-Null
+
+    # Copy top-level user entrypoints
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'release\安装.cmd') -Destination (Join-Path $stageRoot '安装.cmd') -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'release\卸载.cmd') -Destination (Join-Path $stageRoot '卸载.cmd') -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'release\使用说明.txt') -Destination (Join-Path $stageRoot '使用说明.txt') -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'release\启动托盘.cmd') -Destination (Join-Path $stageRoot 'scripts\启动托盘.cmd') -Force
+    # Write PS1 installer/uninstaller with UTF-8 BOM so Windows PowerShell 5.1 renders Chinese text cleanly.
+    Copy-ScriptWithBom -Source (Join-Path $repoRoot 'release\scripts\Install-Release.ps1') -Destination (Join-Path $stageRoot 'scripts\Install-Release.ps1')
+    Copy-ScriptWithBom -Source (Join-Path $repoRoot 'release\scripts\Uninstall-Release.ps1') -Destination (Join-Path $stageRoot 'scripts\Uninstall-Release.ps1')
+
+    # Strict whitelist of clean payload files
+    $payloadFiles = @(
+        'CampusNetwork.psm1', 'CampusStorage.psm1', 'CampusConfig.psm1', 'CampusDetection.psm1',
+        'CampusAuthentication.psm1', 'CampusCommands.psm1', 'CampusWorker.psm1', 'CampusDiagnostics.psm1',
+        'CampusInstall.psm1', 'Login.ps1', 'Worker.ps1', 'Invoke-CampusAuthentication.ps1',
+        'Runtime.ps1', 'Set-CampusCredential.ps1',
+        'bin\CampusNetwork.Core.dll', 'Tray\CampusTray.exe', 'Tray\CampusNetwork.Core.dll'
+    )
+    $srcRoot = Join-Path $repoRoot 'src'
+    foreach ($rel in $payloadFiles) {
+        $src = Join-Path $srcRoot $rel
+        if (-not [IO.File]::Exists($src)) { throw ('Missing required release payload file: ' + $rel) }
+        $dst = Join-Path (Join-Path $stageRoot 'payload') $rel
+        $dstDir = Split-Path -Parent $dst
+        if (-not [IO.Directory]::Exists($dstDir)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+    }
+
+    # Privacy & cleanliness gate: forbid credentials, ledgers, states, commands, logs, or backups in release package
+    $forbiddenPattern = '(^|\\)(credential\.xml|auth-record\.json|worker-state\.json(\.heartbeat\.json)?|command\.json|.*\.log(\..*)?|campus-backup-.*)$'
+    $stagedFiles = @(Get-ChildItem -LiteralPath $stageRoot -Recurse -File)
+    foreach ($file in $stagedFiles) {
+        $relPath = $file.FullName.Substring($stageRoot.Length).TrimStart('\')
+        if ($relPath -imatch $forbiddenPattern) {
+            throw ('Forbidden private/runtime artifact detected in release staging: ' + $relPath)
+        }
+    }
+
+    if ([IO.File]::Exists($zipPath)) { [IO.File]::Delete($zipPath) }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($stageRoot, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+
+    $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText($shaPath, ($hash + '  ' + [IO.Path]::GetFileName($zipPath) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+
+    $zipInfo = New-Object IO.FileInfo($zipPath)
+    $output = [pscustomobject]@{
+        Version = $Version
+        FileName = $zipInfo.Name
+        ZipPath = $zipInfo.FullName
+        Sha256Path = $shaPath
+        Sha256 = $hash
+        SizeBytes = $zipInfo.Length
+        FileCount = $stagedFiles.Count
+    }
+    Write-Output ("PACKAGED: {0} ({1} bytes, {2} files)" -f $output.ZipPath, $output.SizeBytes, $output.FileCount)
+    Write-Output ("SHA256:   {0}" -f $output.Sha256)
+    return $output
+} finally {
+    Remove-Item -LiteralPath $stageBase -Recurse -Force -ErrorAction SilentlyContinue
+}

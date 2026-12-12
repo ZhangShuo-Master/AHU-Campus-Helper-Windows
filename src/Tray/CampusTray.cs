@@ -1,0 +1,3714 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Management.Automation;
+using System.Management.Automation.Runspaces;
+using System.Security;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using WinForms = System.Windows.Forms;
+
+namespace AHU.CampusNetwork.Tray
+{
+    internal enum StatusTone
+    {
+        Success,
+        Info,
+        Warning,
+        Danger,
+        Neutral
+    }
+
+    internal enum CredentialReadStatus
+    {
+        Missing,
+        Saved,
+        Unreadable
+    }
+
+    internal sealed class CredentialSummary
+    {
+        public CredentialReadStatus Status { get; set; }
+        public string UserName { get; set; }
+    }
+
+    internal sealed class StatusViewModel
+    {
+        public StatusTone Tone { get; set; }
+        public string Headline { get; set; }
+        public string BadgeText { get; set; }
+        public string SummaryGuidance { get; set; }
+        public bool HighlightLoginPrimary { get; set; }
+        public string AutoConnectText { get; set; }
+        public StatusTone AutoConnectTone { get; set; }
+        public string AutoConnectActionLabel { get; set; }
+        public string AutoConnectActionKind { get; set; }
+        public string AccountStatusText { get; set; }
+        public StatusTone AccountTone { get; set; }
+        public string LastCheckLocalText { get; set; }
+        public string WifiStatusText { get; set; }
+        public string TrayTooltipText { get; set; }
+        public string TechnicalDetailsText { get; set; }
+    }
+
+    internal static class UiTheme
+    {
+        internal static readonly FontFamily UiFont = new FontFamily("Microsoft YaHei UI, Segoe UI, SimSun");
+        internal static readonly FontFamily MonoFont = new FontFamily("Consolas, Microsoft YaHei UI");
+
+        internal static readonly SolidColorBrush WindowBg = BrushFromHex("#F3F5F8");
+        internal static readonly SolidColorBrush CardBg = BrushFromHex("#FFFFFF");
+        internal static readonly SolidColorBrush CardBorder = BrushFromHex("#E1E6ED");
+        internal static readonly SolidColorBrush SubtleBg = BrushFromHex("#F6F8FA");
+        internal static readonly SolidColorBrush DividerBrush = BrushFromHex("#EAEEF2");
+
+        internal static readonly SolidColorBrush TextPrimary = BrushFromHex("#1F2328");
+        internal static readonly SolidColorBrush TextSecondary = BrushFromHex("#57606A");
+        internal static readonly SolidColorBrush TextMuted = BrushFromHex("#6E7781");
+
+        internal static readonly SolidColorBrush Accent = BrushFromHex("#0067C0");
+        internal static readonly SolidColorBrush AccentHover = BrushFromHex("#005A9E");
+        internal static readonly SolidColorBrush AccentPressed = BrushFromHex("#004578");
+        internal static readonly SolidColorBrush AccentDisabled = BrushFromHex("#9EC3E6");
+
+        internal static readonly SolidColorBrush SecondaryBorder = BrushFromHex("#CFD7E0");
+        internal static readonly SolidColorBrush SecondaryHoverBg = BrushFromHex("#F2F5F8");
+        internal static readonly SolidColorBrush SecondaryPressedBg = BrushFromHex("#E6ECF2");
+
+        internal static SolidColorBrush BrushFromHex(string hex)
+        {
+            var brush = (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
+            if (brush != null && brush.CanFreeze) brush.Freeze();
+            return brush;
+        }
+
+        internal static void GetToneBrushes(StatusTone tone, out SolidColorBrush accent, out SolidColorBrush softBg, out SolidColorBrush border, out SolidColorBrush text)
+        {
+            switch (tone)
+            {
+                case StatusTone.Success:
+                    accent = BrushFromHex("#107C10");
+                    softBg = BrushFromHex("#EAF6EC");
+                    border = BrushFromHex("#B7DFC0");
+                    text = BrushFromHex("#0E630E");
+                    return;
+                case StatusTone.Info:
+                    accent = BrushFromHex("#0067C0");
+                    softBg = BrushFromHex("#EBF5FF");
+                    border = BrushFromHex("#B8D9FA");
+                    text = BrushFromHex("#005299");
+                    return;
+                case StatusTone.Warning:
+                    accent = BrushFromHex("#B45309");
+                    softBg = BrushFromHex("#FEF5E7");
+                    border = BrushFromHex("#F3D19B");
+                    text = BrushFromHex("#92400E");
+                    return;
+                case StatusTone.Danger:
+                    accent = BrushFromHex("#C42B1C");
+                    softBg = BrushFromHex("#FDECEA");
+                    border = BrushFromHex("#F3B8B2");
+                    text = BrushFromHex("#9B1C10");
+                    return;
+                default:
+                    accent = BrushFromHex("#57606A");
+                    softBg = BrushFromHex("#EEF1F5");
+                    border = BrushFromHex("#D0D7DE");
+                    text = BrushFromHex("#424A53");
+                    return;
+            }
+        }
+
+        internal static void ApplyWindowDefaults(Window window, string title, double width, double height, double minWidth, double minHeight)
+        {
+            window.Title = title;
+            window.Width = width;
+            window.Height = height;
+            window.MinWidth = minWidth;
+            window.MinHeight = minHeight;
+            window.Background = WindowBg;
+            window.Foreground = TextPrimary;
+            window.FontFamily = UiFont;
+            window.FontSize = 13;
+            window.UseLayoutRounding = true;
+            window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            TextOptions.SetTextFormattingMode(window, TextFormattingMode.Display);
+        }
+
+        internal static Border CreateCard(UIElement child, Thickness padding, Thickness margin)
+        {
+            return new Border
+            {
+                Background = CardBg,
+                BorderBrush = CardBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = padding,
+                Margin = margin,
+                Child = child
+            };
+        }
+
+        internal static Style CreateButtonStyle(bool primary, bool compact)
+        {
+            var style = new Style(typeof(Button));
+            style.Setters.Add(new Setter(Control.FontFamilyProperty, UiFont));
+            style.Setters.Add(new Setter(Control.FontSizeProperty, compact ? 12.0 : 13.0));
+            style.Setters.Add(new Setter(Control.FontWeightProperty, primary ? FontWeights.SemiBold : FontWeights.Normal));
+            style.Setters.Add(new Setter(Control.ForegroundProperty, primary ? Brushes.White : TextPrimary));
+            style.Setters.Add(new Setter(Control.BackgroundProperty, primary ? (Brush)Accent : CardBg));
+            style.Setters.Add(new Setter(Control.BorderBrushProperty, primary ? (Brush)Accent : SecondaryBorder));
+            style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+            style.Setters.Add(new Setter(Control.PaddingProperty, compact ? new Thickness(10, 4, 10, 4) : new Thickness(14, 7, 14, 7)));
+            style.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
+            style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Center));
+            style.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
+
+            var template = new ControlTemplate(typeof(Button));
+            var borderFactory = new FrameworkElementFactory(typeof(Border));
+            borderFactory.Name = "bd";
+            borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+            borderFactory.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            borderFactory.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+            borderFactory.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+            borderFactory.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+
+            var contentFactory = new FrameworkElementFactory(typeof(ContentPresenter));
+            contentFactory.SetValue(FrameworkElement.HorizontalAlignmentProperty, new TemplateBindingExtension(Control.HorizontalContentAlignmentProperty));
+            contentFactory.SetValue(FrameworkElement.VerticalAlignmentProperty, new TemplateBindingExtension(Control.VerticalContentAlignmentProperty));
+            contentFactory.SetValue(ContentPresenter.RecognizesAccessKeyProperty, true);
+            borderFactory.AppendChild(contentFactory);
+            template.VisualTree = borderFactory;
+
+            var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, primary ? (Brush)AccentHover : SecondaryHoverBg, "bd"));
+            if (primary) hoverTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, AccentHover, "bd"));
+            template.Triggers.Add(hoverTrigger);
+
+            var pressedTrigger = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
+            pressedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, primary ? (Brush)AccentPressed : SecondaryPressedBg, "bd"));
+            if (primary) pressedTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, AccentPressed, "bd"));
+            template.Triggers.Add(pressedTrigger);
+
+            var disabledTrigger = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
+            disabledTrigger.Setters.Add(new Setter(Border.BackgroundProperty, primary ? (Brush)AccentDisabled : SubtleBg, "bd"));
+            disabledTrigger.Setters.Add(new Setter(Control.ForegroundProperty, primary ? Brushes.White : TextMuted));
+            template.Triggers.Add(disabledTrigger);
+
+            style.Setters.Add(new Setter(Control.TemplateProperty, template));
+            return style;
+        }
+
+        internal static readonly Style PrimaryButtonStyle = CreateButtonStyle(true, false);
+        internal static readonly Style SecondaryButtonStyle = CreateButtonStyle(false, false);
+        internal static readonly Style CompactSecondaryButtonStyle = CreateButtonStyle(false, true);
+
+        internal static Button CreatePrimaryButton(string text)
+        {
+            return new Button { Content = text, Style = PrimaryButtonStyle, MinHeight = 32 };
+        }
+
+        internal static Button CreateSecondaryButton(string text)
+        {
+            return new Button { Content = text, Style = SecondaryButtonStyle, MinHeight = 32 };
+        }
+
+        internal static Button CreateCompactButton(string text)
+        {
+            return new Button { Content = text, Style = CompactSecondaryButtonStyle, MinHeight = 26 };
+        }
+
+        internal static void StyleInputControl(Control control)
+        {
+            control.Background = CardBg;
+            control.BorderBrush = SecondaryBorder;
+            control.BorderThickness = new Thickness(1);
+            control.Padding = new Thickness(8, 5, 8, 5);
+            control.MinHeight = 30;
+            control.VerticalContentAlignment = VerticalAlignment.Center;
+            control.FontFamily = UiFont;
+            control.FontSize = 13;
+        }
+
+        internal static TextBlock CreateSectionTitle(string text)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = TextPrimary,
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+        }
+
+        internal static TextBlock CreateHintText(string text)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontSize = 11.5,
+                Foreground = TextSecondary,
+                TextWrapping = TextWrapping.Wrap
+            };
+        }
+    }
+
+    internal static class Program
+    {
+        private static string root;
+        private static string statePath;
+        private static string heartbeatPath;
+        private static string commandPath;
+        private static string configPath;
+        private static string credentialPath;
+        private static string cleanPsModulePath;
+        private static WinForms.NotifyIcon tray;
+        private static StatusWindow statusWindow;
+        private static DispatcherTimer refreshTimer;
+        internal static bool exitRequested;
+        private static int userInteractionDepth;
+        private static readonly List<DateTime> restartHistory = new List<DateTime>();
+        private static string lastAuthOutcome;
+        private static string lastMonitorAlert;
+        private static string lastWlanAlert;
+        private static DateTime localLastWakeUtc = DateTime.MinValue;
+
+        private static readonly object credCacheLock = new object();
+        private static string cachedCredPath = "";
+        private static bool cachedCredExists;
+        private static long cachedCredWriteTicks;
+        private static long cachedCredLength;
+        private static CredentialSummary cachedCredSummary;
+
+        internal static bool IsUserInteractionActive
+        {
+            get { return Interlocked.CompareExchange(ref userInteractionDepth, 0, 0) > 0; }
+        }
+
+        internal static void EnterUserInteraction() { Interlocked.Increment(ref userInteractionDepth); }
+        internal static void LeaveUserInteraction() { Interlocked.Decrement(ref userInteractionDepth); }
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            // Sanitize process-only PSModulePath before any in-process Runspace or child PS5.1
+            // process runs, preventing Store WindowsApps / PS7 module pollution without touching
+            // user or machine environment variables.
+            cleanPsModulePath = BuildCleanWinPs51ModulePath();
+            Environment.SetEnvironmentVariable("PSModulePath", cleanPsModulePath, EnvironmentVariableTarget.Process);
+            // Allow this app's in-process PowerShell 5.1 runspace to import its own signed/local
+            // modules when launched directly from Explorer on stock Windows (default Restricted policy),
+            // without modifying any user or machine execution policy.
+            Environment.SetEnvironmentVariable("PSExecutionPolicyPreference", "Bypass", EnvironmentVariableTarget.Process);
+
+            root = Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\')).FullName;
+            statePath = Path.Combine(root, "worker-state.json");
+            heartbeatPath = statePath + ".heartbeat.json";
+            commandPath = Path.Combine(root, "command.json");
+            configPath = Path.Combine(root, "config.json");
+            credentialPath = Path.Combine(root, "credential.xml");
+
+            if (args.Contains("-DetectCommandTest"))
+            {
+                RunDetectCommandTest(args);
+                return;
+            }
+            if (args.Contains("-WlanRetryCommandTest"))
+            {
+                RunWlanRetryCommandTest(args);
+                return;
+            }
+            if (args.Contains("-UISelfTest"))
+            {
+                RunUISelfTest(args);
+                return;
+            }
+            if (args.Contains("-SelfTest"))
+            {
+                var application = new Application();
+                var status = new StatusWindow(root);
+                var settings = new SettingsWindow(root, false);
+                var credentials = new CredentialWindow(root);
+                bool valid = File.Exists(Path.Combine(root, "Worker.ps1")) && File.Exists(Path.Combine(root, "CampusConfig.psm1"));
+                int reportIndex = Array.IndexOf(args, "-ReportPath");
+                if (reportIndex >= 0 && reportIndex + 1 < args.Length)
+                    File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(new Dictionary<string, object>
+                    {
+                        { "root", root }, { "config", configPath },
+                        { "credential", credentialPath }, { "state", statePath },
+                        { "worker", Path.Combine(root, "Worker.ps1") }, { "wpf", true }, { "valid", valid },
+                        { "psModulePathClean", !cleanPsModulePath.ToLowerInvariant().Contains("windowsapps") && !cleanPsModulePath.ToLowerInvariant().Contains("\\powershell\\7") },
+                        { "trayMutex", BuildRootScopedMutexName("Tray", root) }
+                    }));
+                Console.WriteLine("CampusTray WPF self-test: " + (valid ? "OK" : "FAILED") + "; Root=" + root);
+                application.Shutdown(valid ? 0 : 1);
+                return;
+            }
+
+            var wpf = new Application();
+            wpf.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            string mutexName = BuildRootScopedMutexName("Tray", root);
+            using (Mutex single = new Mutex(false, mutexName))
+            {
+                bool acquired = false;
+                try { acquired = single.WaitOne(0); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired) return;
+                try { Run(); }
+                finally { single.ReleaseMutex(); }
+            }
+        }
+
+        private static void RunDetectCommandTest(string[] args)
+        {
+            int reportIndex = Array.IndexOf(args, "-ReportPath");
+            int timeoutMs = 10000;
+            int timeoutIndex = Array.IndexOf(args, "-TimeoutMs");
+            if (timeoutIndex >= 0 && timeoutIndex + 1 < args.Length)
+                Int32.TryParse(args[timeoutIndex + 1], out timeoutMs);
+            try
+            {
+                CommandFeedback feedback = ExecuteCommandForFeedback("Detect", timeoutMs);
+                var payload = new Dictionary<string, object>
+                {
+                    { "title", feedback.Title },
+                    { "message", feedback.Message },
+                    { "outcome", feedback.WaitResult != null ? feedback.WaitResult.Outcome : "" },
+                    { "commandId", feedback.WaitResult != null ? feedback.WaitResult.CommandId : "" },
+                    { "targetInstanceId", feedback.WaitResult != null ? feedback.WaitResult.TargetInstanceId : "" },
+                    { "snapshotMatched", feedback.WaitResult != null && feedback.WaitResult.SnapshotMatched },
+                    { "detectionKind", feedback.WaitResult != null ? feedback.WaitResult.DetectionKind : "" },
+                    { "networkStage", feedback.WaitResult != null ? feedback.WaitResult.NetworkStage : "" },
+                    { "reason", feedback.WaitResult != null ? feedback.WaitResult.Reason : "" }
+                };
+                if (reportIndex >= 0 && reportIndex + 1 < args.Length)
+                    File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(payload), new UTF8Encoding(false));
+                Environment.ExitCode = 0;
+            }
+            catch (Exception ex)
+            {
+                if (reportIndex >= 0 && reportIndex + 1 < args.Length)
+                    File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "error", ex.ToString() } }), new UTF8Encoding(false));
+                Environment.ExitCode = 1;
+            }
+        }
+
+        private static void RunWlanRetryCommandTest(string[] args)
+        {
+            int reportIndex = Array.IndexOf(args, "-ReportPath");
+            int timeoutMs = 10000;
+            int timeoutIndex = Array.IndexOf(args, "-TimeoutMs");
+            if (timeoutIndex >= 0 && timeoutIndex + 1 < args.Length)
+                Int32.TryParse(args[timeoutIndex + 1], out timeoutMs);
+            try
+            {
+                CommandFeedback feedback = ExecuteCommandForFeedback("ReconnectWifi", timeoutMs);
+                var payload = new Dictionary<string, object>
+                {
+                    { "title", feedback.Title },
+                    { "message", feedback.Message },
+                    { "outcome", feedback.WaitResult != null ? feedback.WaitResult.Outcome : "" },
+                    { "commandId", feedback.WaitResult != null ? feedback.WaitResult.CommandId : "" },
+                    { "targetInstanceId", feedback.WaitResult != null ? feedback.WaitResult.TargetInstanceId : "" },
+                    { "snapshotMatched", feedback.WaitResult != null && feedback.WaitResult.SnapshotMatched },
+                    { "reason", feedback.WaitResult != null ? feedback.WaitResult.Reason : "" },
+                    { "radioState", feedback.WaitResult != null ? feedback.WaitResult.RadioState : "" },
+                    { "nextAttemptUtc", feedback.WaitResult != null ? feedback.WaitResult.NextAttemptUtc : "" },
+                    { "wlanFailures", feedback.WaitResult != null ? feedback.WaitResult.WlanFailures : 0 },
+                    { "win32Error", feedback.WaitResult != null ? feedback.WaitResult.Win32Error : 0 }
+                };
+                if (reportIndex >= 0 && reportIndex + 1 < args.Length)
+                    File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(payload), new UTF8Encoding(false));
+                Environment.ExitCode = 0;
+            }
+            catch (Exception ex)
+            {
+                if (reportIndex >= 0 && reportIndex + 1 < args.Length)
+                    File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "error", ex.ToString() } }), new UTF8Encoding(false));
+                Environment.ExitCode = 1;
+            }
+        }
+
+        private static void RunUISelfTest(string[] args)
+        {
+            string credBackup = null;
+            bool hadCred = File.Exists(credentialPath);
+            if (hadCred) credBackup = Path.Combine(root, ".ui-test-cred-backup-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                if (hadCred) File.Copy(credentialPath, credBackup, true);
+
+                var application = new Application();
+                var results = new Dictionary<string, object>();
+
+                // 1. Tray menu structure, order, grouping, and jargon-free labels
+                using (WinForms.ContextMenuStrip trayMenu = BuildTrayMenu())
+                {
+                    var topLabels = new List<string>();
+                    var autoLabels = new List<string>();
+                    foreach (WinForms.ToolStripItem item in trayMenu.Items)
+                    {
+                        if (item is WinForms.ToolStripSeparator) continue;
+                        topLabels.Add(item.Text);
+                        var mi = item as WinForms.ToolStripMenuItem;
+                        if (mi != null && mi.DropDownItems.Count > 0)
+                        {
+                            foreach (WinForms.ToolStripItem sub in mi.DropDownItems)
+                            {
+                                if (sub is WinForms.ToolStripSeparator) continue;
+                                autoLabels.Add(sub.Text);
+                            }
+                        }
+                    }
+                    bool menuOrderOk = topLabels.Count >= 8 &&
+                        topLabels[0] == "打开校园网助手" &&
+                        topLabels[1] == "检测校园网" &&
+                        topLabels[2] == "登录校园网" &&
+                        topLabels[3] == "重试校园 Wi-Fi" &&
+                        topLabels.Contains("账号管理") &&
+                        topLabels.Contains("设置") &&
+                        topLabels.Contains("自动连接") &&
+                        topLabels.Any(t => t.Contains("仅关闭界面")) &&
+                        topLabels.Any(t => t.Contains("退出并停止自动连接"));
+                    bool autoSubmenuOk = autoLabels.Contains("暂停自动连接") &&
+                        autoLabels.Contains("继续自动连接") &&
+                        autoLabels.Contains("启动后台自动连接") &&
+                        autoLabels.Contains("停止后台自动连接");
+                    bool menuNoWorkerJargon = !topLabels.Concat(autoLabels).Any(t => t.IndexOf("Worker", StringComparison.OrdinalIgnoreCase) >= 0);
+                    results["trayMenuOrderAndGrouping"] = menuOrderOk && autoSubmenuOk;
+                    results["trayMenuNoWorkerJargon"] = menuNoWorkerJargon;
+                }
+
+                // 2. Command feedback translations (Authenticate / Pause / Resume / Timeout / Unavailable / Exception)
+                CommandFeedback fbAuthAccepted = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "Accepted" });
+                CommandFeedback fbAuthRejected = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "Rejected" });
+                CommandFeedback fbAuthDetectOnlyExt = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "DetectionOnly", NetworkStage = "ExternalAvailable" });
+                CommandFeedback fbAuthTimeout = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "Timeout" });
+                CommandFeedback fbPause = FormatCommandFeedback("Pause", new CommandWaitResult { Outcome = "Paused" });
+                CommandFeedback fbResume = FormatCommandFeedback("Resume", new CommandWaitResult { Outcome = "Resumed" });
+                CommandFeedback fbResumeNotPaused = FormatCommandFeedback("Resume", new CommandWaitResult { Outcome = "NotPaused" });
+                CommandFeedback fbUnavail = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "WorkerUnavailable" });
+                string friendlyBusy = FormatFriendlyException(new InvalidOperationException("A command is already in flight."), "检测");
+                results["commandFeedbackTranslated"] =
+                    fbAuthAccepted.Message.Contains("校园网登录成功") && !fbAuthAccepted.Message.Contains("Accepted") &&
+                    fbAuthRejected.Message.Contains("账号或密码") && !fbAuthRejected.Message.Contains("Rejected") &&
+                    fbAuthDetectOnlyExt.Message.Contains("暂无需校园网登录") && !fbAuthDetectOnlyExt.Message.Contains("DetectionOnly") &&
+                    fbAuthTimeout.Message.Contains("超时") && !fbAuthTimeout.Message.Contains("Timeout") &&
+                    fbPause.Message.Contains("已暂停自动连接") && !fbPause.Message.Contains("Paused") &&
+                    fbResume.Message.Contains("已恢复自动连接") && !fbResume.Message.Contains("Resumed") &&
+                    fbResumeNotPaused.Message.Contains("未处于暂停状态") && !fbResumeNotPaused.Message.Contains("NotPaused") &&
+                    fbUnavail.Message.Contains("未运行") && !fbUnavail.Message.Contains("Worker") &&
+                    friendlyBusy.Contains("正在执行") && !friendlyBusy.Contains("in flight");
+
+                // 3. SettingsWindow layout, grouping, defaults, validation, preservation, cancel
+                var settings = new SettingsWindow(root, false);
+                results["scrollable"] = settings.MainScrollViewer != null;
+                results["controlCount"] = settings.Controls.Count + 3; // controls + profiles + save + cancel
+                results["settingsAdvancedCollapsedByDefault"] = settings.AdvancedExpander != null && !settings.AdvancedExpander.IsExpanded;
+                results["settingsGroupsPresent"] = settings.GroupTitles.Contains("自动登录") &&
+                    settings.GroupTitles.Contains("校园 Wi-Fi") &&
+                    settings.GroupTitles.Contains("启动与通知") &&
+                    settings.GroupTitles.Contains("高级选项");
+                results["settingsDistinguishesStartupModes"] =
+                    ((CheckBox)settings.Controls["loginScriptEnabled"]).Content.ToString().Contains("运行一次") &&
+                    ((CheckBox)settings.Controls["startWorkerOnLaunch"]).Content.ToString().Contains("后台持续自动连接");
+                results["settingsKeyboardBindings"] = settings.SaveButton.IsDefault && settings.CancelButton.IsCancel;
+
+                string oldConfig = ReadTextShared(configPath);
+                ((TextBox)settings.Controls["requestTimeoutSeconds"]).Text = "61";
+                string invalidError = SettingsWindow.Save(root, settings.ConfigValues, settings.Controls, settings.Profiles, false);
+                results["invalidSaveRejected"] = invalidError != null;
+                results["invalidSaveChineseMessage"] = invalidError != null && invalidError.Contains("1 到 60") && !invalidError.Contains("Invalid worker field");
+                results["invalidSavePreservedFile"] = oldConfig == ReadTextShared(configPath);
+
+                // Verify retry ordering error in Chinese
+                ((TextBox)settings.Controls["requestTimeoutSeconds"]).Text = "10";
+                ((TextBox)settings.Controls["retryBaseSeconds"]).Text = "300";
+                ((TextBox)settings.Controls["retryMaxSeconds"]).Text = "60";
+                string orderError = SettingsWindow.Save(root, settings.ConfigValues, settings.Controls, settings.Profiles, false);
+                results["retryOrderRejectedChinese"] = orderError != null && orderError.Contains("不能小于");
+
+                ((TextBox)settings.Controls["retryBaseSeconds"]).Text = "60";
+                ((TextBox)settings.Controls["retryMaxSeconds"]).Text = "900";
+                ((CheckBox)settings.Controls["loginScriptEnabled"]).IsChecked = true;
+                string validError = SettingsWindow.Save(root, settings.ConfigValues, settings.Controls, settings.Profiles, false);
+                results["validSave"] = validError == null;
+                results["validSaveError"] = validError;
+                var saved = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+                results["loginScriptInApp"] = ((Dictionary<string, object>)saved["app"]).ContainsKey("loginScriptEnabled");
+                results["autoEnableControlExists"] = settings.Controls.ContainsKey("autoEnableWifiWhenNoBroadband");
+                results["autoEnableSavedDefaultFalse"] = ((Dictionary<string, object>)saved["worker"]).ContainsKey("autoEnableWifiWhenNoBroadband") &&
+                    !Convert.ToBoolean(((Dictionary<string, object>)saved["worker"])["autoEnableWifiWhenNoBroadband"]);
+                results["unknownFieldPreserved"] = saved.ContainsKey("unknownTop");
+                var savedWorker = saved.ContainsKey("worker") ? saved["worker"] as Dictionary<string, object> : null;
+                results["unknownNestedFieldPreserved"] = savedWorker != null && savedWorker.ContainsKey("unknownNested");
+
+                // Legacy config compatibility: missing autoEnableWifiWhenNoBroadband and logging section
+                string savedAfterValid = ReadTextShared(configPath);
+                File.WriteAllText(configPath, "{\"schemaVersion\":1,\"unknownLegacy\":\"keep\",\"worker\":{\"enabled\":true,\"checkIntervalSeconds\":30},\"app\":{\"closeToTray\":true}}", new UTF8Encoding(false));
+                var legacySettings = new SettingsWindow(root, false);
+                bool legacyDefaultsOk = ((CheckBox)legacySettings.Controls["autoEnableWifiWhenNoBroadband"]).IsChecked == false &&
+                    ((TextBox)legacySettings.Controls["retentionDays"]).Text == "14" &&
+                    ((TextBox)legacySettings.Controls["maxFileSizeMb"]).Text == "5";
+                string legacySaveErr = SettingsWindow.Save(root, legacySettings.ConfigValues, legacySettings.Controls, legacySettings.Profiles, false);
+                var legacySaved = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+                results["legacyConfigCompatible"] = legacyDefaultsOk && legacySaveErr == null && legacySaved.ContainsKey("unknownLegacy");
+
+                // Restore previous valid config and verify Cancel leaves config.json untouched
+                File.WriteAllText(configPath, savedAfterValid, new UTF8Encoding(false));
+                var cancelSettings = new SettingsWindow(root, false);
+                ((TextBox)cancelSettings.Controls["checkIntervalSeconds"]).Text = "123";
+                cancelSettings.Show();
+                cancelSettings.CancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["settingsCancelPreservesFile"] = savedAfterValid == ReadTextShared(configPath);
+
+                // Verify WLAN status Chinese formatters
+                results["statusEnablingRadio"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "EnablingRadio" }, { "wlanReason", "RadioEnableRequested" } }).Contains("正在开启 Wi-Fi");
+                results["statusWaitingConnect"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioOnWaitingConnect" }, { "wlanReason", "RadioOnWaitingConnectCooldown" } }).Contains("已开启");
+                results["statusDeferredBroadband"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "SkippedBroadband" }, { "wlanReason", "PppoeBroadbandActive" } }).Contains("暂缓（正在使用宽带");
+                results["statusAccessDenied"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioEnableFailed" }, { "wlanReason", "AccessDenied" } }).Contains("权限失败");
+                results["statusSystemRejected"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioEnableFailed" }, { "wlanReason", "SystemRejected" } }).Contains("系统拒绝");
+                results["statusAirplaneMode"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioOff" }, { "wlanReason", "AirplaneModeOn" } }).Contains("飞行模式");
+
+                // 4. CredentialWindow: Missing, Saved (username only, no password echo, cancel/empty doesn't overwrite), Replace, Unreadable
+                string syntheticUser1 = "synthetic-ui-user1";
+                string syntheticPass1 = "SyntheticPass#101";
+                string syntheticUser2 = "synthetic-ui-user2";
+                string syntheticPass2 = "SyntheticPass#202";
+
+                if (File.Exists(credentialPath)) File.Delete(credentialPath);
+                InvalidateCredentialSummaryCache();
+                var credMissingWin = new CredentialWindow(root);
+                results["credMissingState"] = credMissingWin.CurrentState == CredentialReadStatus.Missing &&
+                    credMissingWin.FormPanel.Visibility == Visibility.Visible;
+
+                // First-time save
+                credMissingWin.UserNameBox.Text = syntheticUser1;
+                credMissingWin.PasswordInput.Password = syntheticPass1;
+                string firstSaveErr = credMissingWin.TrySave(false);
+                results["credFirstSaveOk"] = firstSaveErr == null &&
+                    credMissingWin.CurrentState == CredentialReadStatus.Saved &&
+                    credMissingWin.DisplayedUserName == syntheticUser1 &&
+                    credMissingWin.PasswordInput.Password.Length == 0 &&
+                    credMissingWin.FormPanel.Visibility == Visibility.Collapsed;
+
+                byte[] credBytesAfterFirstSave = File.ReadAllBytes(credentialPath);
+
+                // Reopen in Saved state: verify username shown, password never echoed, form collapsed
+                InvalidateCredentialSummaryCache();
+                var credSavedWin = new CredentialWindow(root);
+                results["credSavedShowsUserNotPass"] = credSavedWin.CurrentState == CredentialReadStatus.Saved &&
+                    credSavedWin.DisplayedUserName == syntheticUser1 &&
+                    credSavedWin.FormPanel.Visibility == Visibility.Collapsed &&
+                    credSavedWin.PasswordInput.Password.Length == 0 &&
+                    credSavedWin.ChangeButton.Visibility == Visibility.Visible;
+
+                // Click "更换账号或密码": prefills username, password empty
+                credSavedWin.BeginChange();
+                results["credChangePrefillsUserEmptyPass"] = credSavedWin.FormPanel.Visibility == Visibility.Visible &&
+                    credSavedWin.UserNameBox.Text == syntheticUser1 &&
+                    credSavedWin.PasswordInput.Password.Length == 0;
+
+                // Attempt save with empty password: must reject and preserve file byte-for-byte
+                credSavedWin.UserNameBox.Text = syntheticUser2;
+                credSavedWin.PasswordInput.Password = "";
+                string emptyPassErr = credSavedWin.TrySave(false);
+                bool credUnchangedAfterEmpty = File.ReadAllBytes(credentialPath).SequenceEqual(credBytesAfterFirstSave);
+                results["credEmptyPasswordPreservesFile"] = emptyPassErr != null && credUnchangedAfterEmpty;
+
+                // Cancel change: collapses form and preserves file byte-for-byte
+                credSavedWin.CancelChange();
+                bool credUnchangedAfterCancel = File.ReadAllBytes(credentialPath).SequenceEqual(credBytesAfterFirstSave);
+                results["credCancelPreservesFile"] = credSavedWin.FormPanel.Visibility == Visibility.Collapsed && credUnchangedAfterCancel;
+
+                // Valid replacement: updates DPAPI file and refreshes username immediately
+                credSavedWin.BeginChange();
+                credSavedWin.UserNameBox.Text = syntheticUser2;
+                credSavedWin.PasswordInput.Password = syntheticPass2;
+                string replaceErr = credSavedWin.TrySave(false);
+                results["credReplaceUpdatesImmediately"] = replaceErr == null &&
+                    credSavedWin.CurrentState == CredentialReadStatus.Saved &&
+                    credSavedWin.DisplayedUserName == syntheticUser2 &&
+                    credSavedWin.PasswordInput.Password.Length == 0;
+
+                // Unreadable credential file
+                File.WriteAllText(credentialPath, "<corrupt-xml", new UTF8Encoding(false));
+                InvalidateCredentialSummaryCache();
+                var credCorruptWin = new CredentialWindow(root);
+                results["credUnreadableDetected"] = credCorruptWin.CurrentState == CredentialReadStatus.Unreadable &&
+                    credCorruptWin.FormPanel.Visibility == Visibility.Visible;
+
+                // Restore valid synthetic credential for status window test
+                if (hadCred && File.Exists(credBackup)) File.Copy(credBackup, credentialPath, true);
+                else
+                {
+                    credCorruptWin.UserNameBox.Text = syntheticUser1;
+                    credCorruptWin.PasswordInput.Password = syntheticPass1;
+                    credCorruptWin.TrySave(false);
+                }
+                InvalidateCredentialSummaryCache();
+
+                // 5. StatusWindow states, ExternalAvailable honesty, collapsed troubleshooting, refresh preserves expander, resize/scroll
+                ((Dictionary<string, object>)saved["app"])["closeToTray"] = false;
+                SettingsWindow.Save(root, saved, new Dictionary<string, Control>(), settings.Profiles, false);
+
+                var status = new StatusWindow(root);
+                results["statusTroubleshootingCollapsedByDefault"] = status.TroubleshootingExpander != null && !status.TroubleshootingExpander.IsExpanded;
+                results["statusScrollableAndResizable"] = status.MainScrollViewer != null && status.ResizeMode == ResizeMode.CanResize;
+
+                // 5a. ExternalAvailable -> must say 当前网络可上网 / 暂无需校园网登录, MUST NOT claim 校园网已登录
+                string nowIso = DateTime.UtcNow.ToString("o");
+                File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object>
+                {
+                    { "running", true }, { "lastCommandOutcome", "Detected" }, { "networkStage", "ExternalAvailable" },
+                    { "lastDetectionKind", "InternetAvailable" }, { "lastAuthOutcome", "DetectionOnly" },
+                    { "paused", false }, { "automaticPaused", false }, { "instanceId", "ui-test-ext" },
+                    { "heartbeatUtc", nowIso }, { "lastCheckUtc", nowIso }, { "nextCheckUtc", DateTime.UtcNow.AddSeconds(30).ToString("o") },
+                    { "nextAllowedUtc", "" }, { "lastReason", "NoCandidateForSubmission" },
+                    { "wlanStatus", "Idle" }, { "wlanReason", "None" }, { "wlanRadioState", "On" },
+                    { "wlanFailures", 0 }, { "wlanNextAttemptUtc", "" },
+                    { "lastCommandId", "ui-cmd-ext" }, { "pid", Process.GetCurrentProcess().Id },
+                    { "startedUtc", Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("o") }, { "lastWakeUtc", "" }
+                }));
+                status.Show();
+                status.RefreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                string extPrimary = status.HeadlineText.Text + " " + status.BadgeText.Text + " " + status.GuidanceText.Text + " " + status.LastCheckValue.Text;
+                results["statusExternalAvailableHonest"] =
+                    status.HeadlineText.Text.Contains("当前网络可上网") &&
+                    status.BadgeText.Text.Contains("暂无需校园网登录") &&
+                    !extPrimary.Contains("校园网已登录") &&
+                    !extPrimary.Contains("ExternalAvailable") &&
+                    !extPrimary.Contains("DetectionOnly") &&
+                    !status.LastCheckValue.Text.Contains("T") && !status.LastCheckValue.Text.Contains("Z");
+
+                // 5b. OnlineExternalFailure -> explicitly states logged in but external network unreachable
+                File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object>
+                {
+                    { "running", true }, { "lastCommandOutcome", "Detected" }, { "networkStage", "OnlineExternalFailure" },
+                    { "lastDetectionKind", "OnlineExternalFailure" }, { "lastAuthOutcome", "AlreadyOnline" },
+                    { "paused", false }, { "automaticPaused", false }, { "instanceId", "ui-test-oef" },
+                    { "heartbeatUtc", nowIso }, { "lastCheckUtc", nowIso }, { "nextCheckUtc", DateTime.UtcNow.AddSeconds(30).ToString("o") },
+                    { "nextAllowedUtc", "" }, { "lastReason", "PortalAlreadyOnline" },
+                    { "wlanStatus", "Idle" }, { "wlanReason", "None" }, { "wlanRadioState", "On" },
+                    { "wlanFailures", 0 }, { "wlanNextAttemptUtc", "" },
+                    { "lastCommandId", "ui-cmd-oef" }, { "pid", Process.GetCurrentProcess().Id },
+                    { "startedUtc", Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("o") }, { "lastWakeUtc", "" }
+                }));
+                status.RefreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["statusOnlineExternalFailureClear"] =
+                    status.HeadlineText.Text.Contains("校园网已登录") &&
+                    status.HeadlineText.Text.Contains("无法访问外网");
+
+                // 5c. AuthenticationNeeded + Rejected -> tells user to update account/password
+                File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object>
+                {
+                    { "running", true }, { "lastCommandOutcome", "Rejected" }, { "networkStage", "AuthenticationNeeded" },
+                    { "lastDetectionKind", "CandidateForRecheck" }, { "lastAuthOutcome", "Rejected" },
+                    { "paused", true }, { "automaticPaused", false }, { "instanceId", "ui-test-rej" },
+                    { "heartbeatUtc", nowIso }, { "lastCheckUtc", nowIso }, { "nextCheckUtc", DateTime.UtcNow.AddSeconds(30).ToString("o") },
+                    { "nextAllowedUtc", "" }, { "lastReason", "Rejected" },
+                    { "wlanStatus", "Idle" }, { "wlanReason", "None" }, { "wlanRadioState", "On" },
+                    { "wlanFailures", 0 }, { "wlanNextAttemptUtc", "" },
+                    { "lastCommandId", "ui-cmd-rej" }, { "pid", Process.GetCurrentProcess().Id },
+                    { "startedUtc", Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("o") }, { "lastWakeUtc", "" }
+                }));
+                status.RefreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["statusRejectedGuidesAccountChange"] =
+                    status.HeadlineText.Text.Contains("更换") &&
+                    status.GuidanceText.Text.Contains("账号管理");
+
+                // 5c2. Online (running) -> shows 校园网已登录; WaitingForNetwork / NetworkMismatch / Unknown / Starting -> friendly & never claims 校园网已登录
+                var curProc = Process.GetCurrentProcess();
+                string curStartIso = curProc.StartTime.ToUniversalTime().ToString("o");
+                Func<string, Dictionary<string, object>> makeLiveState = (st) => new Dictionary<string, object>
+                {
+                    { "running", true }, { "lastCommandOutcome", "Detected" }, { "networkStage", st },
+                    { "lastDetectionKind", st == "Online" ? "AlreadyOnline" : "" }, { "lastAuthOutcome", st == "Online" ? "Accepted" : "DetectionOnly" },
+                    { "paused", false }, { "automaticPaused", false }, { "instanceId", "ui-test-" + st },
+                    { "heartbeatUtc", nowIso }, { "lastCheckUtc", nowIso }, { "nextCheckUtc", DateTime.UtcNow.AddSeconds(30).ToString("o") },
+                    { "nextAllowedUtc", "" }, { "lastReason", "" },
+                    { "wlanStatus", "Idle" }, { "wlanReason", "None" }, { "wlanRadioState", "On" },
+                    { "wlanFailures", 0 }, { "wlanNextAttemptUtc", "" },
+                    { "lastCommandId", "ui-cmd-" + st }, { "pid", curProc.Id },
+                    { "startedUtc", curStartIso }, { "lastWakeUtc", "" }
+                };
+                File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(makeLiveState("Online")));
+                status.RefreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                bool onlineOk = status.HeadlineText.Text.Contains("校园网已登录") && status.BadgeText.Text == "已登录";
+
+                bool nonOnlineHonest = true;
+                foreach (string st in new[] { "WaitingForNetwork", "NetworkMismatch", "Unknown", "Starting" })
+                {
+                    File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(makeLiveState(st)));
+                    status.RefreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    string visiblePrimary = status.HeadlineText.Text + " " + status.BadgeText.Text + " " + status.GuidanceText.Text;
+                    if (visiblePrimary.Contains("校园网已登录") || visiblePrimary.Contains(st) || visiblePrimary.Contains("DetectionOnly"))
+                        nonOnlineHonest = false;
+                }
+                results["statusOtherStagesHonestAndFriendly"] = onlineOk && nonOnlineHonest;
+
+                // 5d. Stopped worker with old Online stage -> must NOT claim logged in, preserves technical details in troubleshooting
+                File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object>
+                {
+                    { "running", false }, { "lastCommandOutcome", "Stopped" }, { "networkStage", "Online" },
+                    { "lastAuthOutcome", "Accepted" }, { "paused", false }, { "instanceId", "ui-test" },
+                    { "heartbeatUtc", DateTime.UtcNow.ToString("o") }, { "lastCheckUtc", DateTime.UtcNow.ToString("o") },
+                    { "nextCheckUtc", DateTime.UtcNow.AddSeconds(30).ToString("o") },
+                    { "nextAllowedUtc", DateTime.UtcNow.AddSeconds(60).ToString("o") }, { "lastReason", "UiTestReason" },
+                    { "wlanStatus", "Cooldown" }, { "wlanReason", "ConnectFailed" }, { "wlanRadioState", "On" },
+                    { "wlanFailures", 2 }, { "wlanNextAttemptUtc", DateTime.UtcNow.AddSeconds(120).ToString("o") },
+                    { "lastCommandId", "ui-command" }, { "pid", 0 }, { "startedUtc", DateTime.UtcNow.ToString("o") },
+                    { "lastWakeUtc", "" }
+                }));
+                // Also verify refresh preserves user's expanded troubleshooting state
+                status.TroubleshootingExpander.IsExpanded = true;
+                status.RefreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["statusStoppedDoesNotClaimOnline"] = !status.HeadlineText.Text.Contains("校园网已登录") && status.HeadlineText.Text.Contains("已停止");
+                results["refreshPreservesExpanderState"] = status.TroubleshootingExpander.IsExpanded;
+                results["refreshReadsState"] = status.TechnicalDetailsText.Text.Contains("Online") &&
+                    status.TechnicalDetailsText.Text.Contains("UiTestReason") &&
+                    status.TechnicalDetailsText.Text.Contains("允许提交") &&
+                    status.WifiValue.Text.Contains("连续失败 2 次");
+
+                status.Close(); status = new StatusWindow(root); status.Show();
+                results["closeReopen"] = status.IsVisible;
+                var uiState = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                results["stoppedNoRestart"] = !Program.ShouldRestartWorker(uiState, DateTime.MinValue, DateTime.UtcNow);
+                var wakeState = new Dictionary<string, object>(uiState);
+                wakeState["running"] = true;
+                wakeState["lastCommandOutcome"] = "Detected";
+                wakeState["lastWakeUtc"] = DateTime.UtcNow.AddSeconds(-10).ToString("o");
+                results["wakeGraceNoRestart"] = !Program.ShouldRestartWorker(wakeState, DateTime.UtcNow.AddSeconds(-45), DateTime.UtcNow);
+                results["psModulePathClean"] = !Environment.GetEnvironmentVariable("PSModulePath").ToLowerInvariant().Contains("windowsapps");
+
+                int reportIndex = Array.IndexOf(args, "-ReportPath");
+                if (reportIndex >= 0 && reportIndex + 1 < args.Length)
+                    File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(results), new UTF8Encoding(false));
+                application.Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                int errorReportIndex = Array.IndexOf(args, "-ReportPath");
+                if (errorReportIndex >= 0 && errorReportIndex + 1 < args.Length)
+                    File.WriteAllText(args[errorReportIndex + 1], new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "error", ex.ToString() } }), new UTF8Encoding(false));
+                Environment.ExitCode = 1;
+            }
+            finally
+            {
+                try
+                {
+                    if (hadCred && credBackup != null && File.Exists(credBackup))
+                    {
+                        File.Copy(credBackup, credentialPath, true);
+                        File.Delete(credBackup);
+                    }
+                    else if (!hadCred && File.Exists(credentialPath))
+                    {
+                        File.Delete(credentialPath);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        internal static string BuildCleanWinPs51ModulePath()
+        {
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            return String.Join(Path.PathSeparator.ToString(), new[]
+            {
+                Path.Combine(docs, "WindowsPowerShell\\Modules"),
+                Path.Combine(pf, "WindowsPowerShell\\Modules"),
+                Path.Combine(winDir, "System32\\WindowsPowerShell\\v1.0\\Modules")
+            });
+        }
+
+        internal static string BuildRootScopedMutexName(string component, string rootPath)
+        {
+            string norm = Path.GetFullPath(rootPath).TrimEnd('\\').ToLowerInvariant();
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(norm));
+                string hex = BitConverter.ToString(hash).Replace("-", "").Substring(0, 16);
+                return "Local\\AHUCampusHelper-" + component + "-" + hex;
+            }
+        }
+
+        internal static string ResolveRunValueName(string rootPath)
+        {
+            string leaf = Path.GetFileName(Path.GetFullPath(rootPath).TrimEnd('\\'));
+            if (String.Equals(leaf, "CampusAutoLogin", StringComparison.OrdinalIgnoreCase))
+                return "CampusAutoLoginTray";
+            return "AHUCampusHelperTray";
+        }
+
+        internal static string ReadTextShared(string path)
+        {
+            for (int attempt = 0; attempt < 12; attempt++)
+            {
+                try
+                {
+                    using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+                    {
+                        return reader.ReadToEnd();
+                    }
+                }
+                catch (IOException)
+                {
+                    if (attempt == 11) throw;
+                    Thread.Sleep(10 * (attempt + 1));
+                }
+            }
+            throw new IOException("Unable to read file.");
+        }
+
+        internal static PowerShell CreateSanitizedPowerShell(out Runspace runspace)
+        {
+            Environment.SetEnvironmentVariable("PSModulePath", cleanPsModulePath, EnvironmentVariableTarget.Process);
+            Environment.SetEnvironmentVariable("PSExecutionPolicyPreference", "Bypass", EnvironmentVariableTarget.Process);
+            runspace = RunspaceFactory.CreateRunspace();
+            runspace.Open();
+            PowerShell ps = PowerShell.Create();
+            ps.Runspace = runspace;
+            string runtimePath = Path.Combine(root, "Runtime.ps1");
+            if (File.Exists(runtimePath))
+            {
+                ps.AddScript(". " + PsQuote(runtimePath));
+                ps.Invoke();
+                if (ps.HadErrors)
+                {
+                    string err = String.Join("; ", ps.Streams.Error.Select(e => e.Exception.GetBaseException().Message));
+                    ps.Dispose();
+                    runspace.Dispose();
+                    throw new InvalidOperationException("Runtime initialization failed: " + err);
+                }
+                ps.Commands.Clear();
+                ps.Streams.ClearStreams();
+            }
+            return ps;
+        }
+
+        internal static void InvalidateCredentialSummaryCache()
+        {
+            lock (credCacheLock)
+            {
+                cachedCredPath = "";
+                cachedCredSummary = null;
+            }
+        }
+
+        /// <summary>
+        /// Reads only the saved DPAPI credential status and UserName.
+        /// Never extracts, passes, or exposes the saved password plaintext.
+        /// </summary>
+        internal static CredentialSummary ReadSavedCredentialSummary(string rootPath)
+        {
+            string credFile = Path.Combine(rootPath, "credential.xml");
+            bool exists = File.Exists(credFile);
+            long writeTicks = 0;
+            long length = 0;
+            if (exists)
+            {
+                try
+                {
+                    var info = new FileInfo(credFile);
+                    writeTicks = info.LastWriteTimeUtc.Ticks;
+                    length = info.Length;
+                }
+                catch { }
+            }
+
+            lock (credCacheLock)
+            {
+                if (cachedCredSummary != null &&
+                    String.Equals(cachedCredPath, credFile, StringComparison.OrdinalIgnoreCase) &&
+                    cachedCredExists == exists &&
+                    cachedCredWriteTicks == writeTicks &&
+                    cachedCredLength == length)
+                {
+                    return cachedCredSummary;
+                }
+            }
+
+            CredentialSummary summary;
+            if (!exists)
+            {
+                summary = new CredentialSummary { Status = CredentialReadStatus.Missing, UserName = "" };
+            }
+            else
+            {
+                try
+                {
+                    Runspace rs;
+                    using (PowerShell ps = CreateSanitizedPowerShell(out rs))
+                    {
+                        try
+                        {
+                            ps.AddScript(
+                                "$cred = Import-Clixml -LiteralPath " + PsQuote(credFile) + "; " +
+                                "if ($cred -isnot [Management.Automation.PSCredential] -or [string]::IsNullOrWhiteSpace($cred.UserName) -or $null -eq $cred.Password -or $cred.Password.Length -eq 0) { throw 'InvalidCredential' }; " +
+                                "$cred.UserName.Trim()");
+                            var output = ps.Invoke();
+                            if (ps.HadErrors || output.Count == 0)
+                            {
+                                summary = new CredentialSummary { Status = CredentialReadStatus.Unreadable, UserName = "" };
+                            }
+                            else
+                            {
+                                string userName = Convert.ToString(output[output.Count - 1].BaseObject);
+                                if (String.IsNullOrWhiteSpace(userName))
+                                    summary = new CredentialSummary { Status = CredentialReadStatus.Unreadable, UserName = "" };
+                                else
+                                    summary = new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = userName.Trim() };
+                            }
+                        }
+                        finally { rs.Dispose(); }
+                    }
+                }
+                catch
+                {
+                    summary = new CredentialSummary { Status = CredentialReadStatus.Unreadable, UserName = "" };
+                }
+            }
+
+            lock (credCacheLock)
+            {
+                cachedCredPath = credFile;
+                cachedCredExists = exists;
+                cachedCredWriteTicks = writeTicks;
+                cachedCredLength = length;
+                cachedCredSummary = summary;
+            }
+            return summary;
+        }
+
+        internal static WinForms.ContextMenuStrip BuildTrayMenu()
+        {
+            var menu = new WinForms.ContextMenuStrip();
+
+            var openItem = new WinForms.ToolStripMenuItem("打开校园网助手", null, (s, e) => ShowStatus());
+            openItem.Font = new System.Drawing.Font(openItem.Font, System.Drawing.FontStyle.Bold);
+            menu.Items.Add(openItem);
+            menu.Items.Add("检测校园网", null, (s, e) => SendCommandWithFeedback("Detect"));
+            menu.Items.Add("登录校园网", null, (s, e) => SendCommandWithFeedback("Authenticate"));
+            menu.Items.Add("重试校园 Wi-Fi", null, (s, e) => SendCommandWithFeedback("ReconnectWifi"));
+
+            menu.Items.Add(new WinForms.ToolStripSeparator());
+            menu.Items.Add("账号管理", null, (s, e) => OpenCredentialDialog());
+            menu.Items.Add("设置", null, (s, e) => OpenSettingsDialog());
+
+            menu.Items.Add(new WinForms.ToolStripSeparator());
+            var autoMenu = new WinForms.ToolStripMenuItem("自动连接");
+            autoMenu.DropDownItems.Add("暂停自动连接", null, (s, e) => SendCommandWithFeedback("Pause"));
+            autoMenu.DropDownItems.Add("继续自动连接", null, (s, e) => SendCommandWithFeedback("Resume"));
+            autoMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
+            autoMenu.DropDownItems.Add("启动后台自动连接", null, (s, e) => StartWorkerInteractive());
+            autoMenu.DropDownItems.Add("停止后台自动连接", null, (s, e) => { RequestStopWorker(false); Refresh(); });
+            menu.Items.Add(autoMenu);
+
+            menu.Items.Add(new WinForms.ToolStripSeparator());
+            menu.Items.Add("仅关闭界面（保留后台自动连接）", null, (s, e) => { exitRequested = true; Application.Current.Shutdown(); });
+            menu.Items.Add("退出并停止自动连接", null, (s, e) => { RequestStopWorker(true); exitRequested = true; Application.Current.Shutdown(); });
+
+            return menu;
+        }
+
+        private static void Run()
+        {
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            statusWindow = new StatusWindow(root);
+            var menu = BuildTrayMenu();
+            var appIcon = System.Drawing.Icon.ExtractAssociatedIcon(WinForms.Application.ExecutablePath);
+            tray = new WinForms.NotifyIcon { Icon = appIcon, Text = "校园网助手", Visible = true, ContextMenuStrip = menu };
+            tray.DoubleClick += (s, e) => ShowStatus();
+            refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            refreshTimer.Tick += (s, e) =>
+            {
+                if (!IsUserInteractionActive) Refresh();
+            };
+            refreshTimer.Start();
+            try
+            {
+                if (File.Exists(configPath))
+                {
+                    var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+                    var app = config.ContainsKey("app") ? config["app"] as Dictionary<string, object> : null;
+                    if (app != null && app.ContainsKey("startWorkerOnLaunch") && Convert.ToBoolean(app["startWorkerOnLaunch"])) StartWorker();
+                }
+            }
+            catch { }
+            Refresh();
+            try
+            {
+                Application.Current.Run();
+            }
+            finally
+            {
+                SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                refreshTimer.Stop();
+                tray.Visible = false;
+                tray.Dispose();
+                appIcon.Dispose();
+                if (statusWindow != null) statusWindow.Close();
+            }
+        }
+
+        private static void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume) localLastWakeUtc = DateTime.UtcNow;
+        }
+
+        internal static void OnStatusClosed(StatusWindow window) { if (ReferenceEquals(statusWindow, window)) statusWindow = null; }
+
+        private static void ShowStatus()
+        {
+            if (statusWindow == null) statusWindow = new StatusWindow(root);
+            RefreshStatus(statusWindow);
+            statusWindow.Show();
+            if (statusWindow.WindowState == WindowState.Minimized) statusWindow.WindowState = WindowState.Normal;
+            statusWindow.Activate();
+        }
+
+        internal static void OpenSettingsDialog(Window owner = null)
+        {
+            EnterUserInteraction();
+            try
+            {
+                var win = new SettingsWindow(root);
+                if (owner != null && owner.IsVisible) win.Owner = owner;
+                win.ShowDialog();
+            }
+            finally
+            {
+                LeaveUserInteraction();
+                Refresh();
+            }
+        }
+
+        internal static void OpenCredentialDialog(Window owner = null)
+        {
+            EnterUserInteraction();
+            try
+            {
+                var win = new CredentialWindow(root);
+                if (owner != null && owner.IsVisible) win.Owner = owner;
+                win.ShowDialog();
+            }
+            finally
+            {
+                LeaveUserInteraction();
+                InvalidateCredentialSummaryCache();
+                Refresh();
+            }
+        }
+
+        internal static void Refresh() { if (statusWindow != null) RefreshStatus(statusWindow); else MonitorWorkerBackground(); }
+
+        private static void MonitorWorkerBackground()
+        {
+            try
+            {
+                if (!File.Exists(statePath))
+                {
+                    UpdateTrayTooltip("校园网助手 - 后台自动连接未运行");
+                    return;
+                }
+                var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                var config = TryReadConfigDictionary();
+                var cred = ReadSavedCredentialSummary(root);
+                string note = MonitorWorker(state);
+                var vm = BuildStatusViewModel(state, true, true, cred, config, note, root);
+                UpdateTrayTooltip(vm.TrayTooltipText);
+                NotifyAuthIfNeeded(GetString(state, "lastAuthOutcome"));
+                NotifyMonitorIfNeeded(note);
+                NotifyWlanAlertIfNeeded(state);
+            }
+            catch { }
+        }
+
+        private static void UpdateTrayTooltip(string text)
+        {
+            if (tray == null || String.IsNullOrEmpty(text)) return;
+            try
+            {
+                tray.Text = text.Length <= 63 ? text : text.Substring(0, 62) + "…";
+            }
+            catch { }
+        }
+
+        private static Dictionary<string, object> TryReadConfigDictionary()
+        {
+            try
+            {
+                if (!File.Exists(configPath)) return null;
+                return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+            }
+            catch { return null; }
+        }
+
+        private static string GetString(Dictionary<string, object> dict, string key)
+        {
+            object val;
+            return (dict != null && dict.TryGetValue(key, out val) && val != null) ? Convert.ToString(val) : "";
+        }
+
+        private static bool GetBool(Dictionary<string, object> dict, string key, bool fallback = false)
+        {
+            object val;
+            if (dict != null && dict.TryGetValue(key, out val) && val != null)
+            {
+                try { return Convert.ToBoolean(val); }
+                catch { return fallback; }
+            }
+            return fallback;
+        }
+
+        private static int GetInt(Dictionary<string, object> dict, string key)
+        {
+            object val;
+            if (dict != null && dict.TryGetValue(key, out val) && val != null)
+            {
+                try { return Convert.ToInt32(val); }
+                catch { return 0; }
+            }
+            return 0;
+        }
+
+        private static string FormatTimeForDisplay(string utcText)
+        {
+            DateTime dt = ParseUtcOrMin(utcText);
+            if (dt == DateTime.MinValue) return "";
+            return dt.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+
+        internal static string FormatLocalDateTimeFriendly(string utcText, string emptyText)
+        {
+            DateTime dt = ParseUtcOrMin(utcText);
+            if (dt == DateTime.MinValue) return emptyText;
+            DateTime local = dt.ToLocalTime();
+            if (local.Date == DateTime.Now.Date)
+                return "今天 " + local.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            return local.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+
+        private static string FormatLocalDateTimeFull(string utcText, string emptyText)
+        {
+            DateTime dt = ParseUtcOrMin(utcText);
+            if (dt == DateTime.MinValue) return emptyText;
+            return dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+
+        private static string FormatWlanReasonLabel(string reason)
+        {
+            switch (reason)
+            {
+                case "SoftwareRadioOff": return "Windows Wi-Fi 开关已关闭";
+                case "SoftwareRadioOffManualCooldown": return "Windows Wi-Fi 开关已关闭（冷却等待中）";
+                case "HardwareRadioOff": return "硬件无线开关已关闭（软件无法开启）";
+                case "AirplaneModeOn": return "Windows 飞行模式已开启";
+                case "NoWirelessInterface": return "未检测到可用无线网卡";
+                case "WlanServiceUnavailable": return "Windows 无线网络服务不可用";
+                case "AccessDenied": return "访问无线网络接口权限失败";
+                case "SystemRejected": return "开启请求被系统拒绝";
+                case "RadioEnableRequested": return "已提交开启 Wi-Fi 请求";
+                case "WaitingRadioOn": return "等待系统确认 Wi-Fi 已开启";
+                case "RadioEnableTimeout": return "开启 Wi-Fi 超时未确认";
+                case "RadioEnableFailed": return "自动开启 Wi-Fi 失败";
+                case "RadioOnWaitingConnectCooldown": return "Wi-Fi 已开启，等待连接";
+                case "RadioEnabledAndConnectRequested": return "Wi-Fi 已开启并已提交连接请求，等待网络就绪";
+                case "ProfileNotFound": return "未找到已保存的目标校园 Wi-Fi 配置";
+                case "InvalidState": return "无线网卡当前状态暂不可连接";
+                case "ConnectFailed":
+                case "WlanReconnectFailed": return "连接请求未成功";
+                case "PhysicalWiredActive": return "当前正在使用有线宽带";
+                case "PppoeBroadbandActive": return "当前正在使用 Windows 宽带拨号";
+                case "RasQueryUnknown": return "宽带状态暂不可知，已保守跳过";
+                case "OtherNetworkActive":
+                case "OtherWirelessActive": return "已有其他有效网络连接，不抢占";
+                case "WlanDisabled": return "未开启自动重连校园 Wi-Fi";
+                case "NoTargetProfile": return "未选择目标校园 Wi-Fi";
+                case "WorkerPaused": return "自动连接已暂停或停止";
+                case "ConfigUnreliable": return "配置文件异常或无法读取";
+                case "WlanRequestAcceptedWaitingIp": return "已提交连接请求，等待获取网络地址";
+                case "NetworkRecovered": return "网络已恢复，空闲";
+                case "TargetProfileChanged": return "目标校园 Wi-Fi 已更新";
+                default: return String.IsNullOrEmpty(reason) ? "无" : "暂无法连接";
+            }
+        }
+
+        internal static string FormatWlanStatusLine(Dictionary<string, object> state)
+        {
+            string wlanStatus = GetString(state, "wlanStatus");
+            string wlanReason = GetString(state, "wlanReason");
+            string radio = GetString(state, "wlanRadioState");
+            string nextUtc = GetString(state, "wlanNextAttemptUtc");
+            string nextRadioUtc = GetString(state, "wlanRadioEnableNextAttemptUtc");
+            int failures = GetInt(state, "wlanFailures");
+            int radioFailures = GetInt(state, "wlanRadioEnableFailures");
+            string nextDisplay = !String.IsNullOrEmpty(nextUtc) ? FormatTimeForDisplay(nextUtc) : "";
+            string nextRadioDisplay = !String.IsNullOrEmpty(nextRadioUtc) ? FormatTimeForDisplay(nextRadioUtc) : nextDisplay;
+
+            string summary;
+            switch (wlanStatus)
+            {
+                case "EnablingRadio":
+                    summary = wlanReason == "WaitingRadioOn"
+                        ? "正在开启 Wi-Fi（等待系统确认就绪）"
+                        : "正在开启 Wi-Fi（已向系统提交请求，等待确认）";
+                    break;
+                case "RadioOnWaitingConnect":
+                    summary = "Wi-Fi 已开启，等待连接目标校园网络";
+                    if (!String.IsNullOrEmpty(nextDisplay)) summary += "（下次连接尝试 " + nextDisplay + "）";
+                    break;
+                case "RequestAccepted":
+                    summary = wlanReason == "RadioEnabledAndConnectRequested"
+                        ? "Wi-Fi 已开启并已提交连接请求，等待网络就绪"
+                        : "已提交 Wi-Fi 连接请求，等待获取网络地址";
+                    if (!String.IsNullOrEmpty(nextDisplay)) summary += "（若未就绪，下次自动尝试 " + nextDisplay + "）";
+                    break;
+                case "SkippedBroadband":
+                    if (wlanReason == "PppoeBroadbandActive")
+                        summary = "暂缓（正在使用宽带：Windows 宽带拨号已连接）";
+                    else if (wlanReason == "PhysicalWiredActive")
+                        summary = "暂缓（正在使用宽带：有线网络已连接）";
+                    else
+                        summary = "暂缓（正在使用宽带）";
+                    break;
+                case "RadioEnableFailed":
+                    if (wlanReason == "AccessDenied")
+                        summary = "自动开启 Wi-Fi 权限失败（受当前会话或系统策略限制）";
+                    else if (wlanReason == "SystemRejected")
+                        summary = "自动开启 Wi-Fi 被系统拒绝（受驱动或系统策略限制）";
+                    else if (wlanReason == "RadioEnableTimeout")
+                        summary = "自动开启 Wi-Fi 超时未确认就绪";
+                    else
+                        summary = "自动开启 Wi-Fi 失败：" + FormatWlanReasonLabel(wlanReason);
+                    if (radioFailures > 0) summary += "（连续失败 " + radioFailures + " 次）";
+                    if (!String.IsNullOrEmpty(nextRadioDisplay)) summary += "，预计下次尝试 " + nextRadioDisplay;
+                    break;
+                case "RadioOff":
+                    if (wlanReason == "AirplaneModeOn")
+                        summary = "飞行模式已开启（不自动关闭飞行模式，已跳过）";
+                    else if (wlanReason == "HardwareRadioOff")
+                        summary = "硬件无线开关已关闭（软件不可控，已跳过）";
+                    else if (wlanReason == "SoftwareRadioOffManualCooldown")
+                    {
+                        summary = "Windows Wi-Fi 开关已关闭（冷却等待中，避免反复触发）";
+                        if (!String.IsNullOrEmpty(nextRadioDisplay)) summary += "，下次检查 " + nextRadioDisplay;
+                    }
+                    else
+                        summary = "Windows Wi-Fi 开关已关闭（已跳过连接）";
+                    break;
+                case "Unavailable":
+                    summary = FormatWlanReasonLabel(wlanReason);
+                    break;
+                case "ProfileNotFound":
+                    summary = "未找到已保存的目标校园 Wi-Fi 配置";
+                    if (failures > 0) summary += "（连续失败 " + failures + " 次）";
+                    else if (radioFailures > 0) summary += "（未开启 Wi-Fi，连续失败 " + radioFailures + " 次）";
+                    if (!String.IsNullOrEmpty(nextDisplay)) summary += "，下次自动尝试 " + nextDisplay;
+                    break;
+                case "Failed":
+                case "Cooldown":
+                    summary = (wlanStatus == "Cooldown" ? "冷却等待中：" : "最近连接未成功：") + FormatWlanReasonLabel(wlanReason);
+                    if (failures > 0) summary += "（连续失败 " + failures + " 次）";
+                    if (!String.IsNullOrEmpty(nextDisplay)) summary += "，预计下次自动尝试 " + nextDisplay;
+                    break;
+                case "Disabled":
+                    summary = "未启用自动重连（由 Windows 自行管理）";
+                    break;
+                case "NoTargetProfile":
+                    summary = "未选择目标校园 Wi-Fi";
+                    break;
+                case "SkippedPaused":
+                    summary = "自动连接已暂停，暂不自动重连 Wi-Fi";
+                    break;
+                case "SkippedOtherNetwork":
+                    summary = wlanReason == "RasQueryUnknown"
+                        ? "暂缓（宽带状态未知，已保守跳过）"
+                        : "已有其他有效物理连接，不抢占";
+                    break;
+                default:
+                    if (wlanReason == "NetworkRecovered") summary = "空闲（网络已恢复）";
+                    else if (wlanReason == "TargetProfileChanged") summary = "空闲（目标 Wi-Fi 已更新）";
+                    else if (radio == "SoftwareOff") summary = "空闲（Windows Wi-Fi 开关已关闭）";
+                    else if (radio == "HardwareOff") summary = "空闲（飞行模式或硬件开关已关闭）";
+                    else summary = "空闲";
+                    break;
+            }
+            if (radio == "Unknown" && (wlanStatus == "Failed" || wlanStatus == "Cooldown" || wlanStatus == "RequestAccepted"))
+                summary += "（无线状态未知）";
+            return summary;
+        }
+
+        private static string FormatStageTechnicalLabel(string stage)
+        {
+            switch (stage)
+            {
+                case "Online": return "Online（校园网已在线）";
+                case "OnlineExternalFailure": return "OnlineExternalFailure（校园网已在线，外网异常）";
+                case "NetworkMismatch": return "NetworkMismatch（网络不匹配或下级路由）";
+                case "WaitingForNetwork": return "WaitingForNetwork（等待网络就绪）";
+                case "ExternalAvailable": return "ExternalAvailable（外部网络可上网，跳过校园网登录）";
+                case "AuthenticationNeeded": return "AuthenticationNeeded（校园网离线，需要登录）";
+                case "Starting": return "Starting（正在初始化检测）";
+                case "Unknown": return "Unknown（无法判断）";
+                default: return String.IsNullOrEmpty(stage) ? "无" : stage;
+            }
+        }
+
+        private static DateTime ParseUtcOrMin(string text)
+        {
+            DateTime dt;
+            if (!String.IsNullOrWhiteSpace(text) && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dt))
+                return dt.ToUniversalTime();
+            return DateTime.MinValue;
+        }
+
+        private static DateTime ReadLatestHeartbeatUtc(Dictionary<string, object> state)
+        {
+            DateTime hb1 = ParseUtcOrMin(GetString(state, "heartbeatUtc"));
+            DateTime hb2 = DateTime.MinValue;
+            if (File.Exists(heartbeatPath))
+            {
+                try
+                {
+                    var hb = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(heartbeatPath));
+                    if (GetString(hb, "instanceId") == GetString(state, "instanceId"))
+                        hb2 = ParseUtcOrMin(GetString(hb, "heartbeatUtc"));
+                }
+                catch { }
+            }
+            return hb2 > hb1 ? hb2 : hb1;
+        }
+
+        internal static StatusViewModel BuildStatusViewModel(
+            Dictionary<string, object> state,
+            bool stateExists,
+            bool stateReadable,
+            CredentialSummary cred,
+            Dictionary<string, object> config,
+            string monitorNote,
+            string rootPath)
+        {
+            var vm = new StatusViewModel
+            {
+                Tone = StatusTone.Neutral,
+                Headline = "后台自动连接未运行",
+                BadgeText = "未运行",
+                SummaryGuidance = "后台自动连接服务尚未运行。点击下方“启动后台自动连接”即可自动检测并按需登录校园网。",
+                HighlightLoginPrimary = false,
+                AutoConnectText = "未运行",
+                AutoConnectTone = StatusTone.Neutral,
+                AutoConnectActionLabel = "启动后台自动连接",
+                AutoConnectActionKind = "StartWorker",
+                LastCheckLocalText = "尚未检测",
+                WifiStatusText = "待后台启动后检测",
+                TrayTooltipText = "校园网助手 - 后台自动连接未运行",
+                TechnicalDetailsText = "安装目录：" + rootPath
+            };
+
+            // Account status (UserName only, NEVER password)
+            if (cred == null || cred.Status == CredentialReadStatus.Missing)
+            {
+                vm.AccountStatusText = "未设置（请点击“账号管理”保存）";
+                vm.AccountTone = StatusTone.Warning;
+            }
+            else if (cred.Status == CredentialReadStatus.Unreadable)
+            {
+                vm.AccountStatusText = "无法读取（请重新保存账号密码）";
+                vm.AccountTone = StatusTone.Danger;
+            }
+            else
+            {
+                vm.AccountStatusText = "已保存（账号：" + cred.UserName + "）";
+                vm.AccountTone = StatusTone.Success;
+            }
+
+            if (!stateReadable)
+            {
+                vm.Tone = StatusTone.Warning;
+                vm.Headline = "状态暂时不可读取";
+                vm.BadgeText = "读取中";
+                vm.SummaryGuidance = "状态文件可能正在更新或已损坏，请稍候片刻后点击“刷新”。";
+                vm.TrayTooltipText = "校园网助手 - 状态暂时不可读取";
+                vm.TechnicalDetailsText = "状态文件暂时不可读\n安装目录：" + rootPath;
+                return vm;
+            }
+
+            if (!stateExists || state == null)
+            {
+                if (cred != null && cred.Status == CredentialReadStatus.Missing)
+                    vm.SummaryGuidance = "尚未保存校园网账号，且后台自动连接未运行。建议先点击“账号管理”保存账号密码，再启动后台自动连接。";
+                return vm;
+            }
+
+            bool running = GetBool(state, "running", false);
+            bool paused = GetBool(state, "paused", false);
+            bool autoPaused = GetBool(state, "automaticPaused", false);
+            bool configReliable = GetBool(state, "configReliable", true);
+            string configState = GetString(state, "configState");
+            string stage = GetString(state, "networkStage");
+            string detKind = GetString(state, "lastDetectionKind");
+            string authOutcome = GetString(state, "lastAuthOutcome");
+            string lastReason = GetString(state, "lastReason");
+            string lastCmdAction = GetString(state, "lastCommandAction");
+            string lastCmdOutcome = GetString(state, "lastCommandOutcome");
+            string lastCheckUtc = GetString(state, "lastCheckUtc");
+            string nextCheckUtc = GetString(state, "nextCheckUtc");
+            string nextAllowedUtc = GetString(state, "nextAllowedUtc");
+            string instanceId = GetString(state, "instanceId");
+            DateTime latestHb = ReadLatestHeartbeatUtc(state);
+            string hbLocal = latestHb == DateTime.MinValue ? "无" : latestHb.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+            bool workerEnabledInConfig = true;
+            if (config != null && config.ContainsKey("worker"))
+            {
+                var w = config["worker"] as Dictionary<string, object>;
+                if (w != null && w.ContainsKey("enabled")) workerEnabledInConfig = GetBool(w, "enabled", true);
+            }
+
+            vm.LastCheckLocalText = FormatLocalDateTimeFriendly(lastCheckUtc, "尚未检测");
+            vm.WifiStatusText = FormatWlanStatusLine(state);
+
+            // Build technical details strictly for the collapsed troubleshooting panel
+            var tech = new List<string>();
+            tech.Add("网络阶段：" + FormatStageTechnicalLabel(stage));
+            if (!String.IsNullOrEmpty(detKind)) tech.Add("最近检测类型：" + detKind);
+            tech.Add("最近认证结果：" + (String.IsNullOrEmpty(authOutcome) ? "无" : authOutcome) +
+                (String.IsNullOrEmpty(lastReason) ? "" : "（原因：" + lastReason + "）"));
+            if (!String.IsNullOrEmpty(lastCmdAction) || !String.IsNullOrEmpty(lastCmdOutcome))
+                tech.Add("最近命令：" + (String.IsNullOrEmpty(lastCmdAction) ? "无" : lastCmdAction) + " -> " + (String.IsNullOrEmpty(lastCmdOutcome) ? "无" : lastCmdOutcome));
+            tech.Add("服务监控：" + (String.IsNullOrEmpty(monitorNote) ? "正常" : monitorNote));
+            tech.Add("最近心跳（本地）：" + hbLocal + "   下次检测：" + FormatLocalDateTimeFull(nextCheckUtc, "无"));
+            if (!String.IsNullOrEmpty(nextAllowedUtc))
+                tech.Add("下次允许提交（本地）：" + FormatLocalDateTimeFull(nextAllowedUtc, "无"));
+            if (!String.IsNullOrEmpty(instanceId))
+                tech.Add("后台实例标识：" + instanceId);
+            tech.Add("安装目录：" + rootPath);
+            vm.TechnicalDetailsText = String.Join("\n", tech);
+
+            // Check whether background service is stopped or dead
+            bool processAlive = ProcessIdentityMatches(state);
+            bool heartbeatStale = latestHb != DateTime.MinValue && (DateTime.UtcNow - latestHb).TotalSeconds > 35;
+
+            if (!running || lastCmdOutcome == "Stopped")
+            {
+                vm.Tone = StatusTone.Neutral;
+                vm.Headline = lastCmdOutcome == "Stopped" ? "后台自动连接已停止" : "后台自动连接未运行";
+                vm.BadgeText = lastCmdOutcome == "Stopped" ? "已停止" : "未运行";
+                vm.SummaryGuidance = "后台自动连接当前未运行，不会自动检测或登录校园网。点击“启动后台自动连接”可恢复运行。";
+                vm.AutoConnectText = lastCmdOutcome == "Stopped" ? "已停止" : "未运行";
+                vm.AutoConnectTone = StatusTone.Neutral;
+                vm.AutoConnectActionLabel = "启动后台自动连接";
+                vm.AutoConnectActionKind = "StartWorker";
+                vm.TrayTooltipText = "校园网助手 - " + vm.Headline;
+                return vm;
+            }
+
+            if (!processAlive && heartbeatStale)
+            {
+                vm.Tone = StatusTone.Warning;
+                vm.Headline = "后台自动连接未响应";
+                vm.BadgeText = "服务异常";
+                vm.SummaryGuidance = String.IsNullOrEmpty(monitorNote)
+                    ? "后台自动连接服务似乎已意外退出，请尝试重新启动后台自动连接。"
+                    : monitorNote;
+                vm.AutoConnectText = "异常退出";
+                vm.AutoConnectTone = StatusTone.Danger;
+                vm.AutoConnectActionLabel = "启动后台自动连接";
+                vm.AutoConnectActionKind = "StartWorker";
+                vm.TrayTooltipText = "校园网助手 - 后台自动连接异常";
+                return vm;
+            }
+
+            // Auto-connect tile state while running
+            if (paused)
+            {
+                bool authRejectedPause = authOutcome == "Rejected" || (!autoPaused && paused);
+                vm.AutoConnectText = authRejectedPause ? "已暂停（需更换账号或手动继续）" : "已暂停（手动暂停）";
+                vm.AutoConnectTone = StatusTone.Warning;
+                vm.AutoConnectActionLabel = "继续自动连接";
+                vm.AutoConnectActionKind = "Resume";
+            }
+            else if (!workerEnabledInConfig)
+            {
+                vm.AutoConnectText = "仅检测（设置中已关闭自动登录）";
+                vm.AutoConnectTone = StatusTone.Info;
+                vm.AutoConnectActionLabel = "暂停自动连接";
+                vm.AutoConnectActionKind = "Pause";
+            }
+            else
+            {
+                vm.AutoConnectText = "运行中";
+                vm.AutoConnectTone = StatusTone.Success;
+                vm.AutoConnectActionLabel = "暂停自动连接";
+                vm.AutoConnectActionKind = "Pause";
+            }
+
+            // Primary hero status: strictly truthful — NEVER claim "校园网已登录" without confirmed Online!
+            switch (stage)
+            {
+                case "Online":
+                    vm.Tone = StatusTone.Success;
+                    vm.Headline = "校园网已登录";
+                    vm.BadgeText = "已登录";
+                    vm.SummaryGuidance = "校园网认证已生效，当前网络可正常使用。";
+                    vm.TrayTooltipText = "校园网助手 - 校园网已登录";
+                    break;
+
+                case "OnlineExternalFailure":
+                    vm.Tone = StatusTone.Warning;
+                    vm.Headline = "校园网已登录，但无法访问外网";
+                    vm.BadgeText = "外网不通";
+                    vm.SummaryGuidance = "校园网账号已在线，但外部网络暂不可用，可能是校园网出口或线路异常。系统不会重复提交登录，请稍后点击“检测校园网”复查。";
+                    vm.TrayTooltipText = "校园网助手 - 校园网已登录但外网不通";
+                    break;
+
+                case "ExternalAvailable":
+                    vm.Tone = StatusTone.Success;
+                    vm.Headline = "当前网络可上网";
+                    vm.BadgeText = "暂无需校园网登录";
+                    vm.SummaryGuidance = "当前网络可直接访问互联网，暂无需校园网登录。外部连通性判断仅用于防止重复登录，未提交校园网认证。";
+                    vm.TrayTooltipText = "校园网助手 - 当前网络可上网";
+                    break;
+
+                case "AuthenticationNeeded":
+                    vm.HighlightLoginPrimary = true;
+                    if (authOutcome == "Rejected" || (paused && !autoPaused))
+                    {
+                        vm.Tone = StatusTone.Danger;
+                        vm.Headline = "需要更换校园网账号或密码";
+                        vm.BadgeText = "需更换账号";
+                        vm.SummaryGuidance = "校园网拒绝了当前账号或密码，自动连接已暂停。请打开“账号管理”核对并更新账号密码，或确认后点击“继续自动连接”。";
+                        vm.HighlightLoginPrimary = false;
+                        vm.TrayTooltipText = "校园网助手 - 需更换校园网账号或密码";
+                    }
+                    else if (cred == null || cred.Status == CredentialReadStatus.Missing)
+                    {
+                        vm.Tone = StatusTone.Warning;
+                        vm.Headline = "需要设置校园网账号";
+                        vm.BadgeText = "未设置账号";
+                        vm.SummaryGuidance = "已接入校园网但尚未登录，目前还没有保存校园网账号密码。请先点击“账号管理”保存账号。";
+                        vm.HighlightLoginPrimary = false;
+                        vm.TrayTooltipText = "校园网助手 - 请先设置校园网账号";
+                    }
+                    else if (cred.Status == CredentialReadStatus.Unreadable)
+                    {
+                        vm.Tone = StatusTone.Danger;
+                        vm.Headline = "需要重新保存校园网账号";
+                        vm.BadgeText = "账号需重设";
+                        vm.SummaryGuidance = "本机保存的校园网账号无法读取，暂时无法自动登录。请点击“账号管理”重新输入并保存。";
+                        vm.HighlightLoginPrimary = false;
+                        vm.TrayTooltipText = "校园网助手 - 请重新保存校园网账号";
+                    }
+                    else if (paused || !workerEnabledInConfig)
+                    {
+                        vm.Tone = StatusTone.Warning;
+                        vm.Headline = "校园网未登录（自动连接已暂停）";
+                        vm.BadgeText = "已暂停";
+                        vm.SummaryGuidance = "当前校园网未登录且无法上网。你可以点击“登录校园网”手动登录，或恢复自动连接。";
+                        vm.TrayTooltipText = "校园网助手 - 校园网未登录（已暂停）";
+                    }
+                    else if (authOutcome == "Cooldown" || authOutcome == "UnconfirmedCooldown" || authOutcome == "UnconfirmedBackoff" || authOutcome == "Unconfirmed")
+                    {
+                        string nextTry = FormatTimeForDisplay(nextAllowedUtc);
+                        vm.Tone = StatusTone.Warning;
+                        vm.Headline = "校园网未登录，等待自动重试";
+                        vm.BadgeText = "等待重试";
+                        vm.SummaryGuidance = String.IsNullOrEmpty(nextTry)
+                            ? "刚刚尝试过登录校园网，正在短暂冷却等待，稍后会自动重试。"
+                            : "刚刚尝试过登录校园网，正在短暂冷却等待（预计下次允许尝试：" + nextTry + "），也可稍后手动重试。";
+                        vm.TrayTooltipText = "校园网助手 - 校园网未登录，等待重试";
+                    }
+                    else
+                    {
+                        vm.Tone = StatusTone.Warning;
+                        vm.Headline = "需要登录校园网";
+                        vm.BadgeText = "未登录";
+                        vm.SummaryGuidance = "已连接到校园网，但当前未登录无法上网。点击“登录校园网”立即登录，或等待后台自动完成。";
+                        vm.TrayTooltipText = "校园网助手 - 需要登录校园网";
+                    }
+                    break;
+
+                case "WaitingForNetwork":
+                {
+                    vm.Tone = StatusTone.Info;
+                    vm.Headline = "等待连接到校园网";
+                    vm.BadgeText = "等待网络";
+                    string wlanStatus = GetString(state, "wlanStatus");
+                    if (wlanStatus == "EnablingRadio" || wlanStatus == "RadioOnWaitingConnect" || wlanStatus == "RequestAccepted")
+                        vm.SummaryGuidance = vm.WifiStatusText + "。待网络就绪后会自动检测校园网状态。";
+                    else if (wlanStatus == "SkippedBroadband" || wlanStatus == "SkippedOtherNetwork")
+                        vm.SummaryGuidance = vm.WifiStatusText + "，因此当前未尝试切换校园 Wi-Fi。";
+                    else if (wlanStatus == "RadioOff" || wlanStatus == "RadioEnableFailed" || wlanStatus == "Unavailable" || wlanStatus == "ProfileNotFound")
+                        vm.SummaryGuidance = "尚未检测到校园网络连接：" + vm.WifiStatusText + "。";
+                    else
+                        vm.SummaryGuidance = "尚未检测到可用的校园有线网络或校园 Wi-Fi。请确认网线已插好或连接到校园 Wi-Fi 后重试。";
+                    vm.TrayTooltipText = "校园网助手 - 等待连接到校园网";
+                    break;
+                }
+
+                case "NetworkMismatch":
+                    vm.Tone = StatusTone.Warning;
+                    vm.Headline = "当前网络不是校园网直连";
+                    vm.BadgeText = "网络不匹配";
+                    vm.SummaryGuidance = "当前处于其他网络、路由器下级网络，或网络正在切换中。为避免误提交账号信息，系统已跳过登录。";
+                    vm.TrayTooltipText = "校园网助手 - 当前网络不匹配";
+                    break;
+
+                case "Starting":
+                case "":
+                    vm.Tone = StatusTone.Info;
+                    vm.Headline = "待检测校园网状态";
+                    vm.BadgeText = "待检测";
+                    vm.SummaryGuidance = "后台自动连接服务刚刚启动，正在准备首次检测。你也可以点击“检测校园网”立即查看。";
+                    vm.TrayTooltipText = "校园网助手 - 待检测";
+                    break;
+
+                default:
+                    vm.Tone = StatusTone.Neutral;
+                    vm.Headline = "暂时无法判断校园网状态";
+                    vm.BadgeText = "状态未知";
+                    vm.SummaryGuidance = "暂无法访问校园网认证页面或返回结果异常，系统已保守跳过登录。请确认网络连接后点击“检测校园网”。";
+                    vm.TrayTooltipText = "校园网助手 - 状态未知";
+                    break;
+            }
+
+            if (!configReliable && (configState == "Invalid" || configState == "Unreadable"))
+            {
+                vm.SummaryGuidance += "（配置文件存在异常，请打开“设置”检查并重新保存。）";
+            }
+
+            return vm;
+        }
+
+        internal static void RefreshStatus(StatusWindow target)
+        {
+            try
+            {
+                var cred = ReadSavedCredentialSummary(root);
+                var config = TryReadConfigDictionary();
+                if (!File.Exists(statePath))
+                {
+                    var vmMissing = BuildStatusViewModel(null, false, true, cred, config, "", root);
+                    target.ApplyViewModel(vmMissing);
+                    target.RefreshDiagnosticsPreview();
+                    UpdateTrayTooltip(vmMissing.TrayTooltipText);
+                    return;
+                }
+                var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                string monitorNote = MonitorWorker(state);
+                var vm = BuildStatusViewModel(state, true, true, cred, config, monitorNote, root);
+                target.ApplyViewModel(vm);
+                target.RefreshDiagnosticsPreview();
+                UpdateTrayTooltip(vm.TrayTooltipText);
+                NotifyAuthIfNeeded(GetString(state, "lastAuthOutcome"));
+                NotifyMonitorIfNeeded(monitorNote);
+                NotifyWlanAlertIfNeeded(state);
+            }
+            catch
+            {
+                var cred = ReadSavedCredentialSummary(root);
+                var vmErr = BuildStatusViewModel(null, true, false, cred, null, "", root);
+                target.ApplyViewModel(vmErr);
+            }
+        }
+
+        private static void NotifyAuthIfNeeded(string auth)
+        {
+            if (String.IsNullOrEmpty(auth) || auth == lastAuthOutcome) return;
+            lastAuthOutcome = auth;
+            if (tray == null || !NotificationsEnabled()) return;
+
+            string text = null;
+            WinForms.ToolTipIcon icon = WinForms.ToolTipIcon.Info;
+            switch (auth)
+            {
+                case "Accepted":
+                case "ConfirmedOnline":
+                    text = "校园网已成功登录。";
+                    break;
+                case "Rejected":
+                    text = "校园网账号或密码被拒绝，已暂停自动连接，请打开“账号管理”检查更新。";
+                    icon = WinForms.ToolTipIcon.Warning;
+                    break;
+                case "CredentialUnavailable":
+                    text = "未找到可用的校园网账号，请打开“账号管理”保存账号密码。";
+                    icon = WinForms.ToolTipIcon.Warning;
+                    break;
+                case "UnconfirmedBackoff":
+                    text = "校园网登录暂未确认，稍后将自动重试。";
+                    icon = WinForms.ToolTipIcon.Warning;
+                    break;
+                default:
+                    return; // Skip routine DetectionOnly / AlreadyOnline / None / Cooldown noise
+            }
+            if (!String.IsNullOrEmpty(text))
+                tray.ShowBalloonTip(3500, "校园网助手", text, icon);
+        }
+
+        private static void NotifyWlanAlertIfNeeded(Dictionary<string, object> state)
+        {
+            if (state == null || tray == null || !NotificationsEnabled()) return;
+            string wlanStatus = GetString(state, "wlanStatus");
+            string wlanReason = GetString(state, "wlanReason");
+            string phase = GetString(state, "wlanAutoEnablePhase");
+            bool alertWorthy = (wlanStatus == "RadioEnableFailed" && (wlanReason == "AccessDenied" || wlanReason == "SystemRejected" || wlanReason == "RadioEnableTimeout")) ||
+                (wlanStatus == "RadioOff" && (phase == "BlockedHardwareOff" || phase == "BlockedAirplaneMode"));
+            if (!alertWorthy)
+            {
+                if (wlanStatus == "Idle" || wlanStatus == "RequestAccepted") lastWlanAlert = null;
+                return;
+            }
+            string key = wlanStatus + ":" + wlanReason + ":" + phase;
+            if (key == lastWlanAlert) return;
+            lastWlanAlert = key;
+            tray.ShowBalloonTip(4000, "校园网助手", FormatWlanStatusLine(state), WinForms.ToolTipIcon.Warning);
+        }
+
+        private static void NotifyMonitorIfNeeded(string monitorNote)
+        {
+            if (String.IsNullOrEmpty(monitorNote) || monitorNote == lastMonitorAlert) return;
+            lastMonitorAlert = monitorNote;
+            if (tray != null && NotificationsEnabled() && (monitorNote.Contains("长时间未响应") || monitorNote.Contains("多次异常退出")))
+                tray.ShowBalloonTip(4000, "校园网助手", monitorNote, WinForms.ToolTipIcon.Warning);
+        }
+
+        private static bool NotificationsEnabled()
+        {
+            try
+            {
+                var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+                return Convert.ToBoolean(((Dictionary<string, object>)config["app"])["showNotifications"]);
+            }
+            catch { return false; }
+        }
+
+        private static bool InWakeGrace(Dictionary<string, object> state, DateTime now)
+        {
+            DateTime wake = ParseUtcOrMin(GetString(state, "lastWakeUtc"));
+            if (localLastWakeUtc > wake) wake = localLastWakeUtc;
+            return wake != DateTime.MinValue && (now - wake).TotalSeconds >= 0 && (now - wake).TotalSeconds <= 30;
+        }
+
+        internal static bool ShouldRestartWorker(Dictionary<string, object> state, DateTime heartbeat, DateTime now)
+        {
+            if (state == null || !Convert.ToBoolean(state["running"])) return false;
+            if (GetString(state, "lastCommandOutcome") == "Stopped") return false;
+            if (InWakeGrace(state, now)) return false;
+            try
+            {
+                var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+                if (!Convert.ToBoolean(((Dictionary<string, object>)config["worker"])["enabled"])) return false;
+            }
+            catch { return false; }
+            if (ProcessIdentityMatches(state)) return false;
+            if (heartbeat == DateTime.MinValue || (now - heartbeat.ToUniversalTime()).TotalSeconds <= 30) return false;
+            restartHistory.RemoveAll(t => (now - t).TotalMinutes > 10);
+            return restartHistory.Count < 3;
+        }
+
+        private static string MonitorWorker(Dictionary<string, object> state)
+        {
+            DateTime now = DateTime.UtcNow;
+            DateTime heartbeat = ReadLatestHeartbeatUtc(state);
+            if (!Convert.ToBoolean(state["running"])) return "后台自动连接已停止，不自动重启。";
+            if (GetString(state, "lastCommandOutcome") == "Stopped") return "已确认停止，不自动重启。";
+            if (InWakeGrace(state, now)) return "系统刚从休眠唤醒，正在等待网络恢复。";
+            if (ShouldRestartWorker(state, heartbeat, now))
+            {
+                restartHistory.Add(now);
+                StartWorker();
+                return "检测到后台服务意外退出，已自动重新启动（10 分钟内第 " + restartHistory.Count + "/3 次）。";
+            }
+            restartHistory.RemoveAll(t => (now - t).TotalMinutes > 10);
+            if (!ProcessIdentityMatches(state) && heartbeat != DateTime.MinValue && (now - heartbeat).TotalSeconds > 30 && restartHistory.Count >= 3)
+                return "后台自动连接服务多次异常退出，已暂停自动重启（3/3）。请展开“故障排查”查看日志后手动启动。";
+            if (heartbeat != DateTime.MinValue && (now - heartbeat).TotalSeconds > 30)
+                return "后台自动连接服务长时间未响应，请稍候或检查网络状态。";
+            return "后台服务运行正常。";
+        }
+
+        private static bool ProcessIdentityMatches(Dictionary<string, object> state)
+        {
+            try
+            {
+                int pid = Convert.ToInt32(state["pid"]);
+                if (pid <= 0) return false;
+                Process process = Process.GetProcessById(pid);
+                DateTime started = ParseUtcOrMin(GetString(state, "startedUtc"));
+                if (started == DateTime.MinValue) return false;
+                return Math.Abs((process.StartTime.ToUniversalTime() - started).TotalSeconds) < 5;
+            }
+            catch { return false; }
+        }
+
+        private sealed class WorkerUnavailableException : InvalidOperationException
+        {
+            public WorkerUnavailableException(string message) : base(message) { }
+        }
+
+        internal sealed class CommandSubmission
+        {
+            public string CommandId { get; set; }
+            public string TargetInstanceId { get; set; }
+        }
+
+        internal sealed class CommandWaitResult
+        {
+            public string Outcome { get; set; }
+            public string CommandId { get; set; }
+            public string TargetInstanceId { get; set; }
+            public bool SnapshotMatched { get; set; }
+            public string DetectionKind { get; set; }
+            public string NetworkStage { get; set; }
+            public string Reason { get; set; }
+            public string RadioState { get; set; }
+            public string NextAttemptUtc { get; set; }
+            public int WlanFailures { get; set; }
+            public int Win32Error { get; set; }
+        }
+
+        internal sealed class CommandFeedback
+        {
+            public string Title { get; set; }
+            public string Message { get; set; }
+            public MessageBoxImage Icon { get; set; }
+            public CommandWaitResult WaitResult { get; set; }
+        }
+
+        private static CommandSubmission SubmitCommand(string action)
+        {
+            if (!File.Exists(statePath)) throw new WorkerUnavailableException("后台自动连接服务当前未运行。");
+            var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+            string targetInstanceId = GetString(state, "instanceId");
+            bool running = state != null && state.ContainsKey("running") && Convert.ToBoolean(state["running"]);
+            if (String.IsNullOrWhiteSpace(targetInstanceId) || !running || !ProcessIdentityMatches(state))
+                throw new WorkerUnavailableException("后台自动连接服务当前未运行。");
+            Runspace rs;
+            using (PowerShell ps = CreateSanitizedPowerShell(out rs))
+            {
+                try
+                {
+                    ps.AddScript("Import-Module " + PsQuote(Path.Combine(root, "CampusCommands.psm1")) + " -Force; " +
+                        "Send-CampusWorkerCommand -CommandPath " + PsQuote(commandPath) + " -StatePath " + PsQuote(statePath) +
+                        " -Action " + PsQuote(action) + " -TargetInstanceId " + PsQuote(targetInstanceId) + " | ConvertTo-Json -Compress");
+                    var output = ps.Invoke();
+                    if (ps.HadErrors || output.Count == 0)
+                        throw new InvalidOperationException(String.Join("; ", ps.Streams.Error.Select(e => e.Exception.GetBaseException().Message)));
+                    string cmdId = Convert.ToString(new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Convert.ToString(output[output.Count - 1].BaseObject))["commandId"]);
+                    return new CommandSubmission { CommandId = cmdId, TargetInstanceId = targetInstanceId };
+                }
+                finally { rs.Dispose(); }
+            }
+        }
+
+        private static bool TryExtractBoundDetectResult(Dictionary<string, object> state, string commandId, string targetInstanceId,
+            out string detectionKind, out string networkStage, out string reason)
+        {
+            detectionKind = "";
+            networkStage = "";
+            reason = "";
+            if (state == null || !state.ContainsKey("lastDetectResult")) return false;
+            var detect = state["lastDetectResult"] as Dictionary<string, object>;
+            if (detect == null) return false;
+            if (GetString(detect, "commandId") != commandId || GetString(detect, "instanceId") != targetInstanceId) return false;
+            detectionKind = GetString(detect, "detectionKind");
+            networkStage = GetString(detect, "networkStage");
+            reason = GetString(detect, "reason");
+            return true;
+        }
+
+        private static bool TryExtractBoundWlanRetryResult(Dictionary<string, object> state, string commandId, string targetInstanceId,
+            out string outcome, out string radioState, out string reason, out string nextAttemptUtc, out int wlanFailures, out int win32Error)
+        {
+            outcome = "";
+            radioState = "";
+            reason = "";
+            nextAttemptUtc = "";
+            wlanFailures = 0;
+            win32Error = 0;
+            if (state == null || !state.ContainsKey("lastWlanRetryResult")) return false;
+            var retry = state["lastWlanRetryResult"] as Dictionary<string, object>;
+            if (retry == null) return false;
+            if (GetString(retry, "commandId") != commandId || GetString(retry, "instanceId") != targetInstanceId) return false;
+            outcome = GetString(retry, "outcome");
+            radioState = GetString(retry, "radioState");
+            reason = GetString(retry, "reason");
+            nextAttemptUtc = GetString(retry, "nextAttemptUtc");
+            wlanFailures = GetInt(retry, "wlanFailures");
+            win32Error = GetInt(retry, "win32Error");
+            return !String.IsNullOrEmpty(outcome);
+        }
+
+        internal static CommandWaitResult WaitForCommand(string commandId, string targetInstanceId, string action, int timeoutMs = 10000)
+        {
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(200, timeoutMs));
+            while (DateTime.UtcNow < deadline)
+            {
+                if (File.Exists(statePath))
+                {
+                    try
+                    {
+                        var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                        string currentInstance = GetString(state, "instanceId");
+                        if (action == "Detect")
+                        {
+                            string detKind, netStage, detReason;
+                            if (TryExtractBoundDetectResult(state, commandId, targetInstanceId, out detKind, out netStage, out detReason))
+                            {
+                                return new CommandWaitResult
+                                {
+                                    Outcome = "Detected",
+                                    CommandId = commandId,
+                                    TargetInstanceId = targetInstanceId,
+                                    SnapshotMatched = true,
+                                    DetectionKind = detKind,
+                                    NetworkStage = netStage,
+                                    Reason = detReason
+                                };
+                            }
+                        }
+                        if (action == "ReconnectWifi")
+                        {
+                            string wOutcome, wRadio, wReason, wNext;
+                            int wFailures, wErr;
+                            if (TryExtractBoundWlanRetryResult(state, commandId, targetInstanceId, out wOutcome, out wRadio, out wReason, out wNext, out wFailures, out wErr))
+                            {
+                                return new CommandWaitResult
+                                {
+                                    Outcome = wOutcome,
+                                    CommandId = commandId,
+                                    TargetInstanceId = targetInstanceId,
+                                    SnapshotMatched = true,
+                                    RadioState = wRadio,
+                                    Reason = wReason,
+                                    NextAttemptUtc = wNext,
+                                    WlanFailures = wFailures,
+                                    Win32Error = wErr
+                                };
+                            }
+                        }
+                        if (currentInstance == targetInstanceId && GetString(state, "lastCommandId") == commandId)
+                        {
+                            string outcome = GetString(state, "lastCommandOutcome");
+                            if (!String.IsNullOrEmpty(outcome) && outcome != "Running")
+                            {
+                                return new CommandWaitResult
+                                {
+                                    Outcome = outcome,
+                                    CommandId = commandId,
+                                    TargetInstanceId = targetInstanceId,
+                                    SnapshotMatched = false,
+                                    NetworkStage = GetString(state, "networkStage"),
+                                    DetectionKind = GetString(state, "lastDetectionKind"),
+                                    Reason = GetString(state, "lastReason"),
+                                    NextAttemptUtc = GetString(state, "nextAllowedUtc")
+                                };
+                            }
+                        }
+                        if (!String.IsNullOrEmpty(currentInstance) && currentInstance != targetInstanceId)
+                        {
+                            return new CommandWaitResult
+                            {
+                                Outcome = "WorkerInstanceChanged",
+                                CommandId = commandId,
+                                TargetInstanceId = targetInstanceId,
+                                SnapshotMatched = false
+                            };
+                        }
+                        bool running = state != null && state.ContainsKey("running") && Convert.ToBoolean(state["running"]);
+                        if (currentInstance == targetInstanceId && !running && !ProcessIdentityMatches(state) && GetString(state, "lastCommandId") != commandId)
+                        {
+                            return new CommandWaitResult
+                            {
+                                Outcome = "WorkerUnavailable",
+                                CommandId = commandId,
+                                TargetInstanceId = targetInstanceId,
+                                SnapshotMatched = false
+                            };
+                        }
+                    }
+                    catch { }
+                }
+                Thread.Sleep(150);
+            }
+            return new CommandWaitResult
+            {
+                Outcome = "Timeout",
+                CommandId = commandId,
+                TargetInstanceId = targetInstanceId,
+                SnapshotMatched = false
+            };
+        }
+
+        internal static string FormatFriendlyException(Exception ex, string actionLabel)
+        {
+            string raw = ex != null ? (ex.Message ?? "") : "";
+            if (raw.IndexOf("already in flight", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "当前已有其他操作正在执行，请稍后再试。";
+            if (raw.IndexOf("lock is busy", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "后台服务正忙，请稍候片刻再试。";
+            if (raw.IndexOf("Access to the path", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                raw.IndexOf("access is denied", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "访问安装目录文件权限不足，请检查当前目录权限后重试。";
+            if (raw.IndexOf("used by another process", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                raw.IndexOf("Unable to read file", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "状态或配置文件正在被读写，请稍后再试。";
+            if (raw.IndexOf("Runtime initialization failed", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "初始化运行环境失败，请重启校园网助手或检查安装文件是否完整。";
+            if (raw.IndexOf("Username and password are required", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "请输入校园网账号和密码。";
+            if (raw.IndexOf("自启动项被其他安装路径占用", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "开机自启动项当前指向其他位置的程序，为避免冲突未覆盖该设置。";
+            return "执行“" + actionLabel + "”时发生异常，请稍后重试或展开“故障排查”查看日志。";
+        }
+
+        private static string GetActionTitle(string action)
+        {
+            switch (action)
+            {
+                case "Detect": return "检测校园网";
+                case "Authenticate": return "登录校园网";
+                case "ReconnectWifi": return "重试校园 Wi-Fi";
+                case "Pause": return "暂停自动连接";
+                case "Resume": return "继续自动连接";
+                case "Stop": return "停止后台自动连接";
+                default: return "校园网助手";
+            }
+        }
+
+        internal static CommandFeedback FormatCommandFeedback(string action, CommandWaitResult result)
+        {
+            string title = GetActionTitle(action);
+
+            if (action == "Detect")
+            {
+                if (result == null)
+                    return new CommandFeedback { Title = title, Message = "未获取到检测结果，暂时无法判断当前校园网状态。", Icon = MessageBoxImage.Warning };
+                if (result.Outcome == "Detected" && result.SnapshotMatched)
+                {
+                    switch (result.DetectionKind)
+                    {
+                        case "InternetAvailable":
+                            return new CommandFeedback { Title = title, Message = "当前网络可上网，暂无需校园网登录。\n本次仅检测状态，未提交校园网认证。", Icon = MessageBoxImage.Information, WaitResult = result };
+                        case "AlreadyOnline":
+                            return new CommandFeedback { Title = title, Message = "校园网已登录，当前网络可正常上网。", Icon = MessageBoxImage.Information, WaitResult = result };
+                        case "OnlineExternalFailure":
+                            return new CommandFeedback { Title = title, Message = "校园网已登录，但当前无法访问外部网络。\n可能是校园网出口或线路异常，系统未重复提交登录。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "CandidateForRecheck":
+                            return new CommandFeedback { Title = title, Message = "校园网未登录，当前无法上网。\n本次仅检测状态，未提交登录；如需上网请点击“登录校园网”。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "NoUsableRoute":
+                            return new CommandFeedback { Title = title, Message = "尚未连接到校园网络。\n请先连接校园有线网络或校园 Wi-Fi，待获取网络地址后再试。", Icon = MessageBoxImage.Information, WaitResult = result };
+                        case "NetworkMismatch":
+                        case "RouteChanged":
+                            return new CommandFeedback { Title = title, Message = "当前网络不是校园网直连环境。\n可能处于其他网络、路由器下级网络，或网络正在切换中，未提交登录。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        default:
+                            return new CommandFeedback { Title = title, Message = "暂时无法判断当前校园网状态。\n无法连接校园网认证页面或返回结果异常，未提交登录。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    }
+                }
+                if (result.Outcome == "Timeout")
+                    return new CommandFeedback { Title = title, Message = "检测超时：后台服务未在规定时间内返回结果，暂时无法判断当前网络状态，请稍后重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (result.Outcome == "WorkerUnavailable")
+                    return new CommandFeedback { Title = title, Message = "后台自动连接服务当前未运行或不可用，无法执行检测。请先启动后台自动连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (result.Outcome == "WorkerInstanceChanged")
+                    return new CommandFeedback { Title = title, Message = "后台自动连接服务刚刚重启，本次检测未完成，暂时无法判断当前网络状态，请重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (result.Outcome == "IgnoredExpired" || result.Outcome == "IgnoredTarget" || result.Outcome == "IgnoredInvalid" || result.Outcome == "Duplicate")
+                    return new CommandFeedback { Title = title, Message = "本次检测请求已失效或重复，未能执行，请重新点击检测。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (result.Outcome == "Detected")
+                    return new CommandFeedback { Title = title, Message = "后台已完成检测，但暂未读取到本次详细结果，请刷新状态或重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                return new CommandFeedback { Title = title, Message = "未能完成本次检测，暂时无法判断当前网络状态，请稍后重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+            }
+
+            if (action == "ReconnectWifi")
+            {
+                if (result == null)
+                    return new CommandFeedback { Title = title, Message = "未获取到 Wi-Fi 重连结果，请稍后查看状态窗口。", Icon = MessageBoxImage.Warning };
+                if (result.SnapshotMatched)
+                {
+                    string nextText = !String.IsNullOrEmpty(result.NextAttemptUtc) ? FormatTimeForDisplay(result.NextAttemptUtc) : "";
+                    switch (result.Outcome)
+                    {
+                        case "RequestAccepted":
+                        {
+                            string msg = "已向系统提交 Wi-Fi 连接请求，正在等待无线连接与网络地址就绪。\n本次仅请求连接 Wi-Fi，未直接提交校园网登录。";
+                            if (result.RadioState == "Unknown" || result.Reason == "RadioStateUnknownAccepted")
+                                msg += "\n提示：系统未返回明确无线开关状态，已尝试发起连接。";
+                            if (!String.IsNullOrEmpty(nextText))
+                                msg += "\n若尚未就绪，下次自动检查时间：" + nextText;
+                            return new CommandFeedback { Title = title, Message = msg, Icon = MessageBoxImage.Information, WaitResult = result };
+                        }
+                        case "SoftwareRadioOff":
+                            return new CommandFeedback { Title = title, Message = "Windows Wi-Fi 开关当前已关闭，未发起连接请求，也未修改系统开关。\n请先在 Windows 中开启 Wi-Fi 后再试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "AirplaneModeOn":
+                            return new CommandFeedback { Title = title, Message = "检测到 Windows 飞行模式已开启，未发起连接请求，也未关闭飞行模式。\n请先关闭飞行模式后再试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "HardwareRadioOff":
+                            return new CommandFeedback { Title = title, Message = "检测到飞行模式或无线硬件开关已关闭，未发起连接请求。\n请先关闭飞行模式或打开无线硬件开关后再试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "NoWirelessInterface":
+                            return new CommandFeedback { Title = title, Message = "未检测到可用的无线网卡（可能已禁用或不存在），无法发起 Wi-Fi 连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "WlanServiceUnavailable":
+                            return new CommandFeedback { Title = title, Message = "Windows 无线自动配置服务不可用，无法发起 Wi-Fi 连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "AccessDenied":
+                            return new CommandFeedback { Title = title, Message = "访问 Windows 无线网络接口权限不足，无法发起 Wi-Fi 连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "ProfileNotFound":
+                        {
+                            string msg = "本机未找到所选的校园 Wi-Fi 配置，未建立连接。\n请在“设置”中重新选择一个已保存的校园 Wi-Fi。";
+                            if (result.WlanFailures > 0) msg += "\n当前连续失败：" + result.WlanFailures + " 次";
+                            if (!String.IsNullOrEmpty(nextText)) msg += "；下次自动重试：" + nextText;
+                            return new CommandFeedback { Title = title, Message = msg, Icon = MessageBoxImage.Warning, WaitResult = result };
+                        }
+                        case "OtherNetworkActive":
+                        {
+                            string otherMsg = result.Reason == "PppoeBroadbandActive"
+                                ? "当前正在使用 Windows 宽带拨号，为避免抢占网络，未发起 Wi-Fi 连接。"
+                                : (result.Reason == "PhysicalWiredActive"
+                                    ? "当前正在使用有线宽带，为避免抢占网络，未发起 Wi-Fi 连接。"
+                                    : (result.Reason == "RasQueryUnknown"
+                                        ? "当前宽带连接状态暂不可知，为避免抢占网络，未发起 Wi-Fi 连接。"
+                                        : "当前已有其他有效网络连接（如有线、热点或其他 Wi-Fi），为避免抢占网络，未发起 Wi-Fi 连接。"));
+                            return new CommandFeedback { Title = title, Message = otherMsg, Icon = MessageBoxImage.Information, WaitResult = result };
+                        }
+                        case "NetworkAlreadyConnected":
+                            return new CommandFeedback { Title = title, Message = "当前已连接到校园网络（待登录），无需重连 Wi-Fi。\n本次未直接提交登录，如需上网请点击“登录校园网”。", Icon = MessageBoxImage.Information, WaitResult = result };
+                        case "Disabled":
+                            return new CommandFeedback { Title = title, Message = "自动重连校园 Wi-Fi 当前已关闭，未发起连接请求。\n如需使用，请在“设置”中开启“断网时自动尝试连接校园 Wi-Fi”并选择目标 Wi-Fi。", Icon = MessageBoxImage.Information, WaitResult = result };
+                        case "NoTargetProfile":
+                            return new CommandFeedback { Title = title, Message = "尚未选择目标校园 Wi-Fi 配置，未发起连接请求。\n请在“设置”中选择一个本机已保存的校园 Wi-Fi。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        case "RateLimited":
+                            return new CommandFeedback { Title = title, Message = "操作过于频繁，请 5 秒后再重试校园 Wi-Fi 连接。", Icon = MessageBoxImage.Information, WaitResult = result };
+                        case "ConfigUnreliable":
+                            return new CommandFeedback { Title = title, Message = "配置文件无效或无法读取，未发起 Wi-Fi 连接，请先在“设置”中检查并保存配置。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        default:
+                        {
+                            string reasonText = result.Outcome == "InvalidState"
+                                ? "无线网卡当前状态暂不可连接（可能正在切换或无线未就绪）。"
+                                : "系统未能受理本次 Wi-Fi 连接请求（" + FormatWlanReasonLabel(result.Outcome) + "）。";
+                            if (result.RadioState == "Unknown") reasonText += "\n提示：系统未能提供明确的无线开关状态。";
+                            if (result.WlanFailures > 0) reasonText += "\n连续失败：" + result.WlanFailures + " 次";
+                            if (!String.IsNullOrEmpty(nextText)) reasonText += "；预计下次自动重试：" + nextText;
+                            return new CommandFeedback { Title = title, Message = reasonText, Icon = MessageBoxImage.Warning, WaitResult = result };
+                        }
+                    }
+                }
+                if (result.Outcome == "Timeout")
+                    return new CommandFeedback { Title = title, Message = "重试校园 Wi-Fi 超时：后台服务未在规定时间内返回结果，请稍后查看状态窗口或重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (result.Outcome == "WorkerUnavailable")
+                    return new CommandFeedback { Title = title, Message = "后台自动连接服务当前未运行或不可用，无法执行 Wi-Fi 重连。请先启动后台自动连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (result.Outcome == "WorkerInstanceChanged")
+                    return new CommandFeedback { Title = title, Message = "后台自动连接服务刚刚重启，本次 Wi-Fi 重连未完成，请重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (result.Outcome == "IgnoredExpired" || result.Outcome == "IgnoredTarget" || result.Outcome == "IgnoredInvalid" || result.Outcome == "Duplicate")
+                    return new CommandFeedback { Title = title, Message = "本次 Wi-Fi 重连请求已失效或重复，未能执行，请重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                return new CommandFeedback { Title = title, Message = "后台已收到 Wi-Fi 重连请求，但暂未读取到详细结果，请刷新状态后确认。", Icon = MessageBoxImage.Warning, WaitResult = result };
+            }
+
+            if (action == "Authenticate")
+            {
+                string outcome = result != null ? (result.Outcome ?? "") : "";
+                switch (outcome)
+                {
+                    case "Accepted":
+                        return new CommandFeedback { Title = title, Message = "校园网登录成功，现在可以正常上网。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "ConfirmedOnline":
+                        return new CommandFeedback { Title = title, Message = "已确认校园网登录成功并在线。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "AlreadyOnline":
+                        return new CommandFeedback { Title = title, Message = "校园网已经处于登录状态，无需重复登录。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "Rejected":
+                        return new CommandFeedback { Title = title, Message = "校园网登录被拒绝，请检查账号或密码是否正确。\n为避免反复失败，已暂停自动连接；请在“账号管理”中更新账号密码后重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "DetectionOnly":
+                    case "DetectionSkipped":
+                    {
+                        string stage = result != null ? (result.NetworkStage ?? "") : "";
+                        string kind = result != null ? (result.DetectionKind ?? "") : "";
+                        if (stage == "ExternalAvailable" || kind == "InternetAvailable")
+                            return new CommandFeedback { Title = title, Message = "当前网络可上网，暂无需校园网登录，已跳过本次登录。", Icon = MessageBoxImage.Information, WaitResult = result };
+                        if (stage == "WaitingForNetwork" || kind == "NoUsableRoute")
+                            return new CommandFeedback { Title = title, Message = "尚未连接到校园网络，暂无法登录。请先连接校园有线或校园 Wi-Fi。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        if (stage == "NetworkMismatch" || kind == "NetworkMismatch" || kind == "RouteChanged")
+                            return new CommandFeedback { Title = title, Message = "当前网络不是校园网直连环境（或网络正在切换），为保证安全已跳过登录。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                        return new CommandFeedback { Title = title, Message = "当前网络不满足校园网登录条件，已跳过本次登录。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    }
+                    case "CredentialUnavailable":
+                        return new CommandFeedback { Title = title, Message = "未找到可用的校园网账号密码（未设置或无法读取）。请先打开“账号管理”保存账号密码。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "CredentialChanged":
+                        return new CommandFeedback { Title = title, Message = "检测到账号信息刚刚变更，请重新点击“登录校园网”。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "Paused":
+                        return new CommandFeedback { Title = title, Message = "自动连接当前处于暂停状态，未提交登录。请先在“账号管理”更新账号或点击“继续自动连接”。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "Cooldown":
+                    case "UnconfirmedCooldown":
+                    case "UnconfirmedBackoff":
+                    {
+                        string nextText = (result != null && !String.IsNullOrEmpty(result.NextAttemptUtc)) ? FormatTimeForDisplay(result.NextAttemptUtc) : "";
+                        string msg = String.IsNullOrEmpty(nextText)
+                            ? "距离上次登录尝试时间较短，正在短暂等待冷却，请稍后再试。"
+                            : "距离上次登录尝试时间较短，正在短暂等待冷却（预计下次可尝试：" + nextText + "）。";
+                        return new CommandFeedback { Title = title, Message = msg, Icon = MessageBoxImage.Information, WaitResult = result };
+                    }
+                    case "Unconfirmed":
+                    case "UnconfirmedStatusUnknown":
+                        return new CommandFeedback { Title = title, Message = "已提交校园网登录请求，但暂未收到明确回应。请稍后点击“检测校园网”确认是否已在线。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "LockBusy":
+                        return new CommandFeedback { Title = title, Message = "当前已有登录任务正在执行中，请稍后再试。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "BudgetExhausted":
+                    case "Timeout":
+                        return new CommandFeedback { Title = title, Message = "登录校园网超时：后台服务未在规定时间内返回结果，请稍后刷新状态或点击“检测校园网”确认。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "ConfigInvalid":
+                    case "ConfigUnreadable":
+                    case "ConfigUnreliable":
+                        return new CommandFeedback { Title = title, Message = "配置文件无效或无法读取，请打开“设置”检查并重新保存配置。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "RecordCorrupt":
+                    case "RecordUnavailable":
+                    case "RecordWriteFailedAfterSubmission":
+                        return new CommandFeedback { Title = title, Message = "本地登录状态记录读写异常，请检查安装目录权限或稍后重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "WorkerDisabled":
+                        return new CommandFeedback { Title = title, Message = "自动登录功能当前已在设置中关闭，请先在“设置”中开启。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "WorkerUnavailable":
+                        return new CommandFeedback { Title = title, Message = "后台自动连接服务当前未运行，无法执行登录。请先启动后台自动连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "WorkerInstanceChanged":
+                        return new CommandFeedback { Title = title, Message = "后台自动连接服务刚刚重启，本次登录未完成，请重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "IgnoredExpired":
+                    case "IgnoredTarget":
+                    case "IgnoredInvalid":
+                    case "Duplicate":
+                        return new CommandFeedback { Title = title, Message = "本次登录请求已失效或重复，未能执行，请重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    default:
+                        return new CommandFeedback { Title = title, Message = "未能完成校园网登录，请稍后重试或展开“故障排查”查看日志。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                }
+            }
+
+            if (action == "Pause")
+            {
+                string outcome = result != null ? (result.Outcome ?? "") : "";
+                if (outcome == "Paused")
+                    return new CommandFeedback { Title = title, Message = "已暂停自动连接。\n后台服务仍会保持运行并更新状态，但不会自动登录校园网或自动重连 Wi-Fi。", Icon = MessageBoxImage.Information, WaitResult = result };
+                if (outcome == "Timeout")
+                    return new CommandFeedback { Title = title, Message = "暂停自动连接超时：后台服务未在 10 秒内确认，请稍后刷新查看。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (outcome == "WorkerUnavailable")
+                    return new CommandFeedback { Title = title, Message = "后台自动连接服务当前未运行，无需暂停。", Icon = MessageBoxImage.Information, WaitResult = result };
+                if (outcome == "WorkerInstanceChanged")
+                    return new CommandFeedback { Title = title, Message = "后台自动连接服务刚刚重启，请重新点击“暂停自动连接”。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                return new CommandFeedback { Title = title, Message = "未能完成暂停操作，请稍后重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+            }
+
+            if (action == "Resume")
+            {
+                string outcome = result != null ? (result.Outcome ?? "") : "";
+                if (outcome == "Resumed")
+                    return new CommandFeedback { Title = title, Message = "已恢复自动连接。\n如之前因账号密码被拒绝而暂停，也已同时解除锁定。", Icon = MessageBoxImage.Information, WaitResult = result };
+                if (outcome == "NotPaused")
+                    return new CommandFeedback { Title = title, Message = "当前未处于暂停状态，自动连接已正常运行。", Icon = MessageBoxImage.Information, WaitResult = result };
+                if (outcome == "LockBusy")
+                    return new CommandFeedback { Title = title, Message = "当前有登录操作正在进行，请稍后再试。", Icon = MessageBoxImage.Information, WaitResult = result };
+                if (outcome == "Timeout")
+                    return new CommandFeedback { Title = title, Message = "继续自动连接超时：后台服务未在 10 秒内确认，请稍后刷新查看。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (outcome == "WorkerUnavailable")
+                    return new CommandFeedback { Title = title, Message = "后台自动连接服务当前未运行，请先点击“启动后台自动连接”。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                if (outcome == "WorkerInstanceChanged")
+                    return new CommandFeedback { Title = title, Message = "后台自动连接服务刚刚重启，请重新点击“继续自动连接”。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                return new CommandFeedback { Title = title, Message = "未能恢复自动连接，请检查本地状态文件权限或稍后重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+            }
+
+            string fallbackOutcome = result != null ? (result.Outcome ?? "") : "";
+            if (fallbackOutcome == "Timeout")
+                return new CommandFeedback { Title = title, Message = title + "超时：后台服务未在规定时间内确认完成。", Icon = MessageBoxImage.Warning, WaitResult = result };
+            if (fallbackOutcome == "WorkerUnavailable")
+                return new CommandFeedback { Title = title, Message = "后台自动连接服务当前未运行或不可用。", Icon = MessageBoxImage.Warning, WaitResult = result };
+            return new CommandFeedback { Title = title, Message = title + "已完成。", Icon = MessageBoxImage.Information, WaitResult = result };
+        }
+
+        internal static CommandFeedback ExecuteCommandForFeedback(string action, int timeoutMs = 10000)
+        {
+            string title = GetActionTitle(action);
+            try
+            {
+                CommandSubmission sub = SubmitCommand(action);
+                CommandWaitResult wait = WaitForCommand(sub.CommandId, sub.TargetInstanceId, action, timeoutMs);
+                return FormatCommandFeedback(action, wait);
+            }
+            catch (WorkerUnavailableException)
+            {
+                return FormatCommandFeedback(action, new CommandWaitResult { Outcome = "WorkerUnavailable" });
+            }
+            catch (Exception ex)
+            {
+                string raw = ex.Message ?? "";
+                if (raw.IndexOf("already in flight", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return new CommandFeedback
+                    {
+                        Title = title,
+                        Message = "当前已有其他操作正在执行，请稍后再试。",
+                        Icon = MessageBoxImage.Information,
+                        WaitResult = new CommandWaitResult { Outcome = "CommandBusy" }
+                    };
+                }
+                return new CommandFeedback
+                {
+                    Title = title,
+                    Message = FormatFriendlyException(ex, title),
+                    Icon = MessageBoxImage.Warning,
+                    WaitResult = new CommandWaitResult { Outcome = "Error" }
+                };
+            }
+        }
+
+        private static void SendCommandWithFeedback(string action)
+        {
+            EnterUserInteraction();
+            try
+            {
+                CommandFeedback feedback = ExecuteCommandForFeedback(action, 10000);
+                Refresh();
+                MessageBox.Show(feedback.Message, feedback.Title, MessageBoxButton.OK, feedback.Icon);
+            }
+            finally
+            {
+                LeaveUserInteraction();
+            }
+        }
+
+        internal static void StartWorkerInteractive()
+        {
+            EnterUserInteraction();
+            try
+            {
+                if (File.Exists(statePath))
+                {
+                    try
+                    {
+                        var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                        if (GetBool(state, "running", false) && ProcessIdentityMatches(state))
+                        {
+                            MessageBox.Show("后台自动连接服务已在运行中。", "启动后台自动连接", MessageBoxButton.OK, MessageBoxImage.Information);
+                            Refresh();
+                            return;
+                        }
+                    }
+                    catch { }
+                }
+                StartWorker();
+                Thread.Sleep(350);
+                Refresh();
+                MessageBox.Show("已启动后台自动连接服务。", "启动后台自动连接", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(FormatFriendlyException(ex, "启动后台自动连接"), "启动后台自动连接", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                LeaveUserInteraction();
+            }
+        }
+
+        internal static void RequestStopWorker(bool quietIfAlreadyStopped)
+        {
+            EnterUserInteraction();
+            try
+            {
+                if (!File.Exists(statePath))
+                {
+                    if (!quietIfAlreadyStopped)
+                        MessageBox.Show("后台自动连接服务当前未运行。", "停止后台自动连接", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                if (!ProcessIdentityMatches(state) && !GetBool(state, "running", false))
+                {
+                    if (!quietIfAlreadyStopped)
+                        MessageBox.Show("后台自动连接服务已处于停止状态。", "停止后台自动连接", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                CommandSubmission sub = SubmitCommand("Stop");
+                CommandWaitResult wait = WaitForCommand(sub.CommandId, sub.TargetInstanceId, "Stop", 10000);
+                if (wait.Outcome == "Stopped")
+                {
+                    DateTime exitDeadline = DateTime.UtcNow.AddSeconds(3);
+                    while (DateTime.UtcNow < exitDeadline && ProcessIdentityMatches(state)) Thread.Sleep(150);
+                    if (!ProcessIdentityMatches(state))
+                    {
+                        if (!quietIfAlreadyStopped)
+                            MessageBox.Show("后台自动连接服务已停止。", "停止后台自动连接", MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
+                    }
+                }
+                if (MessageBox.Show("后台自动连接服务在 10 秒内未完成停止。是否核验归属后强制结束该后台服务？", "停止后台自动连接", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+                if (!ProcessIdentityMatches(state)) return;
+                int pid = Convert.ToInt32(state["pid"]);
+                Process process = Process.GetProcessById(pid);
+                DateTime started = ParseUtcOrMin(GetString(state, "startedUtc"));
+                if (started == DateTime.MinValue || Math.Abs((process.StartTime.ToUniversalTime() - started).TotalSeconds) >= 5) return;
+                process.Kill();
+                if (!quietIfAlreadyStopped)
+                    MessageBox.Show("已强制停止后台自动连接服务。", "停止后台自动连接", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (WorkerUnavailableException)
+            {
+                if (!quietIfAlreadyStopped)
+                    MessageBox.Show("后台自动连接服务当前未运行。", "停止后台自动连接", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(FormatFriendlyException(ex, "停止后台自动连接"), "停止后台自动连接", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                LeaveUserInteraction();
+            }
+        }
+
+        internal static void StartWorker()
+        {
+            string powerShell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+            ProcessStartInfo psi = new ProcessStartInfo(powerShell, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Path.Combine(root, "Worker.ps1") + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root
+            };
+            psi.EnvironmentVariables["PSModulePath"] = cleanPsModulePath;
+            Process.Start(psi);
+        }
+
+        internal static string PsQuote(string value) { return "'" + (value ?? "").Replace("'", "''") + "'"; }
+    }
+
+    internal sealed class StatusWindow : Window
+    {
+        private readonly string root;
+        private readonly Border heroAccentBar;
+        private readonly Border badgeBorder;
+        private readonly Border busyBanner;
+        private readonly TextBlock busyText;
+        private readonly Button detectButton;
+        private readonly Button loginButton;
+        private readonly Button wifiRetryButton;
+        private readonly Button accountButton;
+        private readonly Button settingsButton;
+        private readonly Button autoConnectActionButton;
+        private readonly Border autoDot;
+        private readonly Border accountDot;
+        private readonly TextBox diagnosticsLogBox;
+        private string currentAutoActionKind = "StartWorker";
+        private string lastRenderedLogText = "";
+        private bool actionInFlight;
+
+        internal readonly ScrollViewer MainScrollViewer;
+        internal readonly Button RefreshButton;
+        internal readonly TextBlock HeadlineText;
+        internal readonly TextBlock BadgeText;
+        internal readonly TextBlock GuidanceText;
+        internal readonly TextBlock AutoConnectValue;
+        internal readonly TextBlock AccountValue;
+        internal readonly TextBlock LastCheckValue;
+        internal readonly TextBlock WifiValue;
+        internal readonly Expander TroubleshootingExpander;
+        internal readonly TextBlock TechnicalDetailsText;
+
+        public StatusWindow(string root)
+        {
+            this.root = root;
+            UiTheme.ApplyWindowDefaults(this, "AHU 校园网助手", 680, 520, 520, 420);
+            ResizeMode = ResizeMode.CanResize;
+
+            var page = new StackPanel { Margin = new Thickness(20, 18, 20, 20) };
+
+            // --- 1. Hero Status Card ---
+            var heroGrid = new Grid();
+            heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            heroAccentBar = new Border
+            {
+                Width = 4,
+                CornerRadius = new CornerRadius(2),
+                Margin = new Thickness(0, 2, 14, 2),
+                Background = UiTheme.Accent
+            };
+            Grid.SetColumn(heroAccentBar, 0);
+            heroGrid.Children.Add(heroAccentBar);
+
+            var heroBody = new StackPanel();
+            Grid.SetColumn(heroBody, 1);
+
+            var headerRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 6) };
+            BadgeText = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, Text = "待检测" };
+            badgeBorder = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 3, 10, 3),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0),
+                Child = BadgeText
+            };
+            DockPanel.SetDock(badgeBorder, Dock.Right);
+            headerRow.Children.Add(badgeBorder);
+
+            HeadlineText = new TextBlock
+            {
+                Text = "正在读取校园网状态...",
+                FontSize = 20,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiTheme.TextPrimary,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            headerRow.Children.Add(HeadlineText);
+            heroBody.Children.Add(headerRow);
+
+            GuidanceText = new TextBlock
+            {
+                Text = "正在获取最新网络与自动连接信息。",
+                FontSize = 13,
+                Foreground = UiTheme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 20,
+                Margin = new Thickness(0, 0, 0, 14)
+            };
+            heroBody.Children.Add(GuidanceText);
+
+            // Inline busy feedback banner (collapsed when idle)
+            busyText = new TextBlock { FontSize = 12, Foreground = UiTheme.Accent, TextWrapping = TextWrapping.Wrap };
+            busyBanner = new Border
+            {
+                Background = UiTheme.BrushFromHex("#EBF5FF"),
+                BorderBrush = UiTheme.BrushFromHex("#B8D9FA"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 12),
+                Visibility = Visibility.Collapsed,
+                Child = busyText
+            };
+            heroBody.Children.Add(busyBanner);
+
+            // Primary / Secondary Action Bar
+            var actionWrap = new WrapPanel { Orientation = Orientation.Horizontal };
+            detectButton = UiTheme.CreatePrimaryButton("检测校园网");
+            detectButton.Margin = new Thickness(0, 0, 8, 8);
+            detectButton.Click += (s, e) => RunAsyncCommand("Detect", "正在检测校园网状态，请稍候...");
+
+            loginButton = UiTheme.CreateSecondaryButton("登录校园网");
+            loginButton.Margin = new Thickness(0, 0, 8, 8);
+            loginButton.Click += (s, e) => RunAsyncCommand("Authenticate", "正在尝试登录校园网，请稍候...");
+
+            wifiRetryButton = UiTheme.CreateSecondaryButton("重试校园 Wi-Fi");
+            wifiRetryButton.Margin = new Thickness(0, 0, 8, 8);
+            wifiRetryButton.Click += (s, e) => RunAsyncCommand("ReconnectWifi", "正在重试连接校园 Wi-Fi，请稍候...");
+
+            accountButton = UiTheme.CreateSecondaryButton("账号管理");
+            accountButton.Margin = new Thickness(0, 0, 8, 8);
+            accountButton.Click += (s, e) => Program.OpenCredentialDialog(this);
+
+            settingsButton = UiTheme.CreateSecondaryButton("设置");
+            settingsButton.Margin = new Thickness(0, 0, 8, 8);
+            settingsButton.Click += (s, e) => Program.OpenSettingsDialog(this);
+
+            RefreshButton = UiTheme.CreateSecondaryButton("刷新");
+            RefreshButton.Margin = new Thickness(0, 0, 0, 8);
+            RefreshButton.Click += (s, e) => Program.RefreshStatus(this);
+
+            actionWrap.Children.Add(detectButton);
+            actionWrap.Children.Add(loginButton);
+            actionWrap.Children.Add(wifiRetryButton);
+            actionWrap.Children.Add(accountButton);
+            actionWrap.Children.Add(settingsButton);
+            actionWrap.Children.Add(RefreshButton);
+            heroBody.Children.Add(actionWrap);
+
+            heroGrid.Children.Add(heroBody);
+            page.Children.Add(UiTheme.CreateCard(heroGrid, new Thickness(18, 16, 18, 12), new Thickness(0, 0, 0, 12)));
+
+            // --- 2. Overview Info Card (Aligned 2x2 / Clean Rows) ---
+            var overviewStack = new StackPanel();
+            overviewStack.Children.Add(UiTheme.CreateSectionTitle("运行概况"));
+
+            var infoGrid = new Grid();
+            infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+            infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            // Row 0: 自动连接
+            infoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            AddOverviewLabel(infoGrid, 0, "自动连接");
+            var autoValPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            autoDot = CreateStatusDot(UiTheme.TextMuted);
+            AutoConnectValue = new TextBlock { Text = "未运行", Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            autoValPanel.Children.Add(autoDot);
+            autoValPanel.Children.Add(AutoConnectValue);
+            Grid.SetRow(autoValPanel, 0); Grid.SetColumn(autoValPanel, 1);
+            autoValPanel.Margin = new Thickness(0, 6, 8, 6);
+            infoGrid.Children.Add(autoValPanel);
+
+            autoConnectActionButton = UiTheme.CreateCompactButton("启动后台自动连接");
+            autoConnectActionButton.Margin = new Thickness(0, 3, 0, 3);
+            autoConnectActionButton.VerticalAlignment = VerticalAlignment.Center;
+            autoConnectActionButton.Click += (s, e) =>
+            {
+                if (currentAutoActionKind == "StartWorker")
+                {
+                    Program.StartWorkerInteractive();
+                    Program.RefreshStatus(this);
+                }
+                else if (currentAutoActionKind == "Pause")
+                {
+                    RunAsyncCommand("Pause", "正在暂停自动连接...");
+                }
+                else if (currentAutoActionKind == "Resume")
+                {
+                    RunAsyncCommand("Resume", "正在恢复自动连接...");
+                }
+            };
+            Grid.SetRow(autoConnectActionButton, 0); Grid.SetColumn(autoConnectActionButton, 2);
+            infoGrid.Children.Add(autoConnectActionButton);
+
+            // Row 1: 校园网账号
+            infoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            AddOverviewLabel(infoGrid, 1, "校园网账号");
+            var accValPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 6, 8, 6) };
+            accountDot = CreateStatusDot(UiTheme.TextMuted);
+            AccountValue = new TextBlock { Text = "读取中...", Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            accValPanel.Children.Add(accountDot);
+            accValPanel.Children.Add(AccountValue);
+            Grid.SetRow(accValPanel, 1); Grid.SetColumn(accValPanel, 1);
+            infoGrid.Children.Add(accValPanel);
+
+            var manageAccBtn = UiTheme.CreateCompactButton("管理账号");
+            manageAccBtn.Margin = new Thickness(0, 3, 0, 3);
+            manageAccBtn.VerticalAlignment = VerticalAlignment.Center;
+            manageAccBtn.Click += (s, e) => Program.OpenCredentialDialog(this);
+            Grid.SetRow(manageAccBtn, 1); Grid.SetColumn(manageAccBtn, 2);
+            infoGrid.Children.Add(manageAccBtn);
+
+            // Row 2: 最后检测时间
+            infoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            AddOverviewLabel(infoGrid, 2, "最后检测");
+            LastCheckValue = new TextBlock { Text = "尚未检测", Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 6), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetRow(LastCheckValue, 2); Grid.SetColumn(LastCheckValue, 1); Grid.SetColumnSpan(LastCheckValue, 2);
+            infoGrid.Children.Add(LastCheckValue);
+
+            // Row 3: 校园 Wi-Fi
+            infoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            AddOverviewLabel(infoGrid, 3, "校园 Wi-Fi");
+            WifiValue = new TextBlock { Text = "空闲", Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 6), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetRow(WifiValue, 3); Grid.SetColumn(WifiValue, 1); Grid.SetColumnSpan(WifiValue, 2);
+            infoGrid.Children.Add(WifiValue);
+
+            overviewStack.Children.Add(infoGrid);
+            page.Children.Add(UiTheme.CreateCard(overviewStack, new Thickness(18, 14, 18, 14), new Thickness(0, 0, 0, 12)));
+
+            // --- 3. Default-Collapsed Troubleshooting Area ---
+            var troubleContent = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+
+            TechnicalDetailsText = new TextBlock
+            {
+                FontFamily = UiTheme.MonoFont,
+                FontSize = 11.5,
+                Foreground = UiTheme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 18
+            };
+            var techBox = new Border
+            {
+                Background = UiTheme.SubtleBg,
+                BorderBrush = UiTheme.DividerBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 10),
+                Child = TechnicalDetailsText
+            };
+            troubleContent.Children.Add(techBox);
+
+            var troubleActions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            var openDirBtn = UiTheme.CreateCompactButton("打开安装与日志目录");
+            openDirBtn.Margin = new Thickness(0, 0, 8, 4);
+            openDirBtn.Click += (s, e) => { try { Process.Start("explorer.exe", root); } catch { } };
+
+            var exportBtn = UiTheme.CreateCompactButton("导出诊断报告");
+            exportBtn.Margin = new Thickness(0, 0, 8, 4);
+            exportBtn.Click += (s, e) => ExportDiagnostics(root);
+
+            troubleActions.Children.Add(openDirBtn);
+            troubleActions.Children.Add(exportBtn);
+            troubleContent.Children.Add(troubleActions);
+
+            troubleContent.Children.Add(new TextBlock
+            {
+                Text = "最近运行日志（已脱敏，不含账号密码）",
+                FontSize = 12,
+                Foreground = UiTheme.TextSecondary,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+
+            diagnosticsLogBox = new TextBox
+            {
+                IsReadOnly = true,
+                AcceptsReturn = true,
+                Height = 180,
+                FontFamily = UiTheme.MonoFont,
+                FontSize = 11.5,
+                Background = UiTheme.SubtleBg,
+                BorderBrush = UiTheme.DividerBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(8),
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+            troubleContent.Children.Add(diagnosticsLogBox);
+
+            TroubleshootingExpander = new Expander
+            {
+                Header = new TextBlock
+                {
+                    Text = "故障排查（技术详情、日志与诊断导出）",
+                    FontSize = 13.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = UiTheme.TextPrimary
+                },
+                IsExpanded = false,
+                Content = troubleContent
+            };
+            page.Children.Add(UiTheme.CreateCard(TroubleshootingExpander, new Thickness(16, 12, 16, 12), new Thickness(0, 0, 0, 0)));
+
+            MainScrollViewer = new ScrollViewer
+            {
+                Content = page,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Content = MainScrollViewer;
+
+            Closing += (s, e) =>
+            {
+                if (Program.exitRequested) return;
+                try
+                {
+                    var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Program.ReadTextShared(Path.Combine(root, "config.json")));
+                    if (Convert.ToBoolean(((Dictionary<string, object>)config["app"])["closeToTray"])) { e.Cancel = true; Hide(); }
+                    else { Program.OnStatusClosed(this); }
+                }
+                catch { e.Cancel = true; Hide(); }
+            };
+        }
+
+        private static void AddOverviewLabel(Grid grid, int row, string text)
+        {
+            var tb = new TextBlock
+            {
+                Text = text,
+                Foreground = UiTheme.TextSecondary,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 6, 12, 6)
+            };
+            Grid.SetRow(tb, row);
+            Grid.SetColumn(tb, 0);
+            grid.Children.Add(tb);
+        }
+
+        private static Border CreateStatusDot(Brush color)
+        {
+            return new Border
+            {
+                Width = 8,
+                Height = 8,
+                CornerRadius = new CornerRadius(4),
+                Background = color,
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+
+        private void SetActionBusy(bool busy, string message)
+        {
+            actionInFlight = busy;
+            detectButton.IsEnabled = !busy;
+            loginButton.IsEnabled = !busy;
+            wifiRetryButton.IsEnabled = !busy;
+            autoConnectActionButton.IsEnabled = !busy;
+            RefreshButton.IsEnabled = !busy;
+            busyText.Text = message ?? "";
+            busyBanner.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void RunAsyncCommand(string action, string busyMessage)
+        {
+            if (actionInFlight) return;
+            SetActionBusy(true, busyMessage);
+            Program.EnterUserInteraction();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Program.CommandFeedback feedback = null;
+                try
+                {
+                    feedback = Program.ExecuteCommandForFeedback(action, 10000);
+                }
+                finally
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        try
+                        {
+                            SetActionBusy(false, "");
+                            Program.RefreshStatus(this);
+                            if (feedback != null)
+                                MessageBox.Show(this, feedback.Message, feedback.Title, MessageBoxButton.OK, feedback.Icon);
+                        }
+                        finally
+                        {
+                            Program.LeaveUserInteraction();
+                        }
+                    }));
+                }
+            });
+        }
+
+        public void ApplyViewModel(StatusViewModel vm)
+        {
+            if (vm == null) return;
+            SolidColorBrush accent, softBg, border, text;
+            UiTheme.GetToneBrushes(vm.Tone, out accent, out softBg, out border, out text);
+
+            heroAccentBar.Background = accent;
+            badgeBorder.Background = softBg;
+            badgeBorder.BorderBrush = border;
+            BadgeText.Foreground = text;
+            BadgeText.Text = vm.BadgeText;
+            HeadlineText.Text = vm.Headline;
+            GuidanceText.Text = vm.SummaryGuidance;
+
+            // Button hierarchy: emphasize Login when auth is needed; otherwise emphasize Detect
+            loginButton.Style = vm.HighlightLoginPrimary ? UiTheme.PrimaryButtonStyle : UiTheme.SecondaryButtonStyle;
+            detectButton.Style = vm.HighlightLoginPrimary ? UiTheme.SecondaryButtonStyle : UiTheme.PrimaryButtonStyle;
+
+            SolidColorBrush autoAccent, autoSoft, autoBorder, autoText;
+            UiTheme.GetToneBrushes(vm.AutoConnectTone, out autoAccent, out autoSoft, out autoBorder, out autoText);
+            autoDot.Background = autoAccent;
+            AutoConnectValue.Text = vm.AutoConnectText;
+            autoConnectActionButton.Content = vm.AutoConnectActionLabel;
+            currentAutoActionKind = vm.AutoConnectActionKind;
+
+            SolidColorBrush accAccent, accSoft, accBorder, accText;
+            UiTheme.GetToneBrushes(vm.AccountTone, out accAccent, out accSoft, out accBorder, out accText);
+            accountDot.Background = accAccent;
+            AccountValue.Text = vm.AccountStatusText;
+
+            LastCheckValue.Text = vm.LastCheckLocalText;
+            WifiValue.Text = vm.WifiStatusText;
+            TechnicalDetailsText.Text = vm.TechnicalDetailsText;
+        }
+
+        public void RefreshDiagnosticsPreview()
+        {
+            try
+            {
+                // Preserve user text selection / scroll when user is inspecting logs
+                if (diagnosticsLogBox.SelectionLength > 0) return;
+
+                var lines = new List<string>();
+                foreach (string file in Directory.GetFiles(root, "campus-*.log").OrderByDescending(f => File.GetLastWriteTimeUtc(f)).Take(3))
+                {
+                    string text = Program.ReadTextShared(file);
+                    lines.Add("[" + Path.GetFileName(file) + "]");
+                    lines.AddRange(text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries).Reverse().Take(10).Reverse());
+                }
+                string nextText = lines.Count > 0 ? String.Join(Environment.NewLine, lines) : "尚无运行日志。";
+                if (!String.Equals(nextText, lastRenderedLogText, StringComparison.Ordinal))
+                {
+                    double offset = diagnosticsLogBox.VerticalOffset;
+                    diagnosticsLogBox.Text = nextText;
+                    lastRenderedLogText = nextText;
+                    if (offset > 0) diagnosticsLogBox.ScrollToVerticalOffset(offset);
+                }
+            }
+            catch { }
+        }
+
+        private void ExportDiagnostics(string rootPath)
+        {
+            Program.EnterUserInteraction();
+            try
+            {
+                var dialog = new SaveFileDialog { Filter = "JSON 诊断文件|*.json", FileName = "campus-diagnostics.json" };
+                if (dialog.ShowDialog(this) != true) return;
+                Runspace rs;
+                using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
+                {
+                    try
+                    {
+                        ps.AddScript("Import-Module " + Program.PsQuote(Path.Combine(rootPath, "CampusDiagnostics.psm1")) + " -Force; " +
+                            "Export-CampusDiagnostics -OutputPath " + Program.PsQuote(dialog.FileName) + " -StatePath " + Program.PsQuote(Path.Combine(rootPath, "worker-state.json")) +
+                            " -AuthRecordPath " + Program.PsQuote(Path.Combine(rootPath, "auth-record.json")) + " -LogPath " + Program.PsQuote(rootPath));
+                        ps.Invoke();
+                        if (ps.HadErrors) throw new InvalidOperationException("导出诊断失败");
+                    }
+                    finally { rs.Dispose(); }
+                }
+                diagnosticsLogBox.Text = Program.ReadTextShared(dialog.FileName);
+                lastRenderedLogText = diagnosticsLogBox.Text;
+                MessageBox.Show(this, "诊断报告已导出（已脱敏，不含账号密码）：\n" + dialog.FileName, "导出诊断报告", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, Program.FormatFriendlyException(ex, "导出诊断报告"), "导出诊断报告", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                Program.LeaveUserInteraction();
+            }
+        }
+    }
+
+    internal sealed class SettingsWindow : Window
+    {
+        internal readonly Dictionary<string, Control> Controls = new Dictionary<string, Control>();
+        internal readonly ComboBox Profiles;
+        internal readonly Button SaveButton;
+        internal readonly Button CancelButton;
+        internal readonly ScrollViewer MainScrollViewer;
+        internal readonly Expander AdvancedExpander;
+        internal readonly List<string> GroupTitles = new List<string>();
+        internal readonly TextBlock ErrorText;
+        internal Dictionary<string, object> ConfigValues;
+        private readonly bool updateRegistry;
+
+        private static readonly HashSet<string> AdvancedKeys = new HashSet<string>
+        {
+            "retryBaseSeconds", "retryMaxSeconds", "requestTimeoutSeconds", "networkReadyTimeoutSeconds", "retentionDays", "maxFileSizeMb"
+        };
+
+        public SettingsWindow(string root, bool updateRegistry = true)
+        {
+            this.updateRegistry = updateRegistry;
+            UiTheme.ApplyWindowDefaults(this, "设置 - AHU 校园网助手", 600, 660, 480, 460);
+            ResizeMode = ResizeMode.CanResize;
+
+            var values = new Dictionary<string, object>();
+            try
+            {
+                string cfgFile = Path.Combine(root, "config.json");
+                if (File.Exists(cfgFile))
+                    values = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Program.ReadTextShared(cfgFile)) ?? new Dictionary<string, object>();
+            }
+            catch { }
+
+            var worker = (values.ContainsKey("worker") && values["worker"] is Dictionary<string, object>)
+                ? (Dictionary<string, object>)values["worker"] : new Dictionary<string, object>();
+            var app = (values.ContainsKey("app") && values["app"] is Dictionary<string, object>)
+                ? (Dictionary<string, object>)values["app"] : new Dictionary<string, object>();
+            var logging = (values.ContainsKey("logging") && values["logging"] is Dictionary<string, object>)
+                ? (Dictionary<string, object>)values["logging"] : new Dictionary<string, object>();
+            values["worker"] = worker;
+            values["app"] = app;
+            values["logging"] = logging;
+            ConfigValues = values;
+
+            var defaults = new Dictionary<string, object>
+            {
+                { "checkIntervalSeconds", 30 },
+                { "retryBaseSeconds", 60 },
+                { "retryMaxSeconds", 900 },
+                { "requestTimeoutSeconds", 10 },
+                { "networkReadyTimeoutSeconds", 120 },
+                { "retentionDays", 14 },
+                { "maxFileSizeMb", 5 }
+            };
+
+            Action<StackPanel, string, string, string, Dictionary<string, object>, bool> addBool = (parent, key, label, hint, source, defaultVal) =>
+            {
+                bool checkedVal = defaultVal;
+                if (source.ContainsKey(key) && source[key] != null)
+                {
+                    try { checkedVal = Convert.ToBoolean(source[key]); }
+                    catch { checkedVal = defaultVal; }
+                }
+                var box = new CheckBox
+                {
+                    Content = label,
+                    IsChecked = checkedVal,
+                    FontSize = 13,
+                    Foreground = UiTheme.TextPrimary,
+                    Margin = new Thickness(0, 6, 0, String.IsNullOrEmpty(hint) ? 4 : 2)
+                };
+                Controls[key] = box;
+                parent.Children.Add(box);
+                if (!String.IsNullOrEmpty(hint))
+                {
+                    var h = UiTheme.CreateHintText(hint);
+                    h.Margin = new Thickness(22, 0, 0, 6);
+                    parent.Children.Add(h);
+                }
+            };
+
+            Action<StackPanel, string, string, string, string, Dictionary<string, object>> addNumber = (parent, key, label, unit, rangeHint, source) =>
+            {
+                var rowGrid = new Grid { Margin = new Thickness(0, 6, 0, 4) };
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+
+                var labelStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+                labelStack.Children.Add(new TextBlock { Text = label, Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap });
+                if (!String.IsNullOrEmpty(rangeHint))
+                    labelStack.Children.Add(UiTheme.CreateHintText(rangeHint));
+                Grid.SetColumn(labelStack, 0);
+                rowGrid.Children.Add(labelStack);
+
+                object initial = (source.ContainsKey(key) && source[key] != null) ? source[key] : defaults[key];
+                var box = new TextBox { Width = 88, Text = Convert.ToString(initial, CultureInfo.InvariantCulture) };
+                UiTheme.StyleInputControl(box);
+                box.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(box, 1);
+                rowGrid.Children.Add(box);
+                Controls[key] = box;
+
+                var unitText = new TextBlock
+                {
+                    Text = unit,
+                    Foreground = UiTheme.TextSecondary,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 0)
+                };
+                Grid.SetColumn(unitText, 2);
+                rowGrid.Children.Add(unitText);
+
+                parent.Children.Add(rowGrid);
+            };
+
+            var contentStack = new StackPanel { Margin = new Thickness(20, 18, 20, 14) };
+
+            // --- Group 1: 自动登录 ---
+            GroupTitles.Add("自动登录");
+            var autoLoginStack = new StackPanel();
+            autoLoginStack.Children.Add(UiTheme.CreateSectionTitle("自动登录"));
+            addBool(autoLoginStack, "enabled", "开启后台自动登录", "检测到校园网离线且无法上网时，自动尝试登录。", worker, true);
+            addBool(autoLoginStack, "checkAfterResume", "电脑唤醒后立即检测校园网", "从睡眠或休眠恢复后主动检查一次网络状态。", worker, true);
+            addNumber(autoLoginStack, "checkIntervalSeconds", "常规检测间隔", "秒", "建议 30 秒，可填 15–300 秒", worker);
+            contentStack.Children.Add(UiTheme.CreateCard(autoLoginStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
+
+            // --- Group 2: 校园 Wi-Fi ---
+            GroupTitles.Add("校园 Wi-Fi");
+            var wifiStack = new StackPanel();
+            wifiStack.Children.Add(UiTheme.CreateSectionTitle("校园 Wi-Fi"));
+            addBool(wifiStack, "reconnectWifi", "断网时自动尝试连接校园 Wi-Fi", "默认关闭（由 Windows 自行管理）；仅在无其他有效网络连接时尝试。", worker, false);
+
+            wifiStack.Children.Add(new TextBlock
+            {
+                Text = "目标校园 Wi-Fi（从本机已保存的 Wi-Fi 中选择）",
+                Foreground = UiTheme.TextPrimary,
+                Margin = new Thickness(0, 8, 0, 4)
+            });
+            Profiles = new ComboBox { IsEditable = false, Margin = new Thickness(0, 0, 0, 6), HorizontalAlignment = HorizontalAlignment.Stretch };
+            UiTheme.StyleInputControl(Profiles);
+            Profiles.Items.Add("");
+            try { foreach (string profile in new AHU.CampusNetwork.NativeCampusWlanReconnector().GetSavedProfiles()) Profiles.Items.Add(profile); } catch { }
+            string currentProfile = Convert.ToString(worker.ContainsKey("targetWifiProfile") && worker["targetWifiProfile"] != null ? worker["targetWifiProfile"] : "");
+            if (!String.IsNullOrEmpty(currentProfile) && !Profiles.Items.Contains(currentProfile)) Profiles.Items.Add(currentProfile);
+            Profiles.SelectedItem = currentProfile;
+            wifiStack.Children.Add(Profiles);
+
+            addBool(wifiStack, "autoEnableWifiWhenNoBroadband", "无宽带时自动开启 Wi-Fi",
+                "仅在开启上方自动重连、已选目标校园 Wi-Fi、未使用有线/宽带拨号且未开飞行模式时尝试开启系统 Wi-Fi 开关。", worker, false);
+            contentStack.Children.Add(UiTheme.CreateCard(wifiStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
+
+            // --- Group 3: 启动与通知 ---
+            GroupTitles.Add("启动与通知");
+            var startupStack = new StackPanel();
+            startupStack.Children.Add(UiTheme.CreateSectionTitle("启动与通知"));
+            addBool(startupStack, "startWithWindows", "登录 Windows 时自动启动校园网助手托盘", "开机进入桌面后自动在右下角显示托盘图标。", app, false);
+            addBool(startupStack, "loginScriptEnabled", "系统登录时运行一次校园网登录", "仅在登录 Windows 时尝试执行一次校园网登录，不常驻后台。", app, true);
+            addBool(startupStack, "startWorkerOnLaunch", "打开托盘时自动启动后台持续自动连接", "在后台持续监测断网与唤醒，并按需自动登录校园网。", app, true);
+            addBool(startupStack, "closeToTray", "关闭状态窗口时收起到托盘", "点击窗口右上角关闭按钮时不退出程序，可双击托盘图标重新打开。", app, true);
+            addBool(startupStack, "showNotifications", "重要状态变化或异常时显示桌面通知", "如登录成功、账号被拒绝或 Wi-Fi 自动开启受阻时发出提醒。", app, true);
+            contentStack.Children.Add(UiTheme.CreateCard(startupStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
+
+            // --- Group 4: 高级选项（默认折叠） ---
+            GroupTitles.Add("高级选项");
+            var advStack = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            addNumber(advStack, "retryBaseSeconds", "失败后首次重试等待", "秒", "默认 60 秒，范围 1–86400 秒（不可大于最长等待）", worker);
+            addNumber(advStack, "retryMaxSeconds", "连续失败最长重试等待", "秒", "默认 900 秒，范围 1–86400 秒", worker);
+            addNumber(advStack, "requestTimeoutSeconds", "单次网络请求超时", "秒", "默认 10 秒，范围 1–60 秒", worker);
+            addNumber(advStack, "networkReadyTimeoutSeconds", "系统登录后等待网络就绪上限", "秒", "默认 120 秒，范围 1–3600 秒", worker);
+            addNumber(advStack, "retentionDays", "运行日志保留天数", "天", "默认 14 天，范围 1–365 天", logging);
+            addNumber(advStack, "maxFileSizeMb", "单个日志文件大小上限", "MB", "默认 5 MB，范围 1–100 MB", logging);
+
+            AdvancedExpander = new Expander
+            {
+                Header = new TextBlock
+                {
+                    Text = "高级选项（重试间隔、超时与日志）",
+                    FontSize = 13.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = UiTheme.TextPrimary
+                },
+                IsExpanded = false,
+                Content = advStack
+            };
+            contentStack.Children.Add(UiTheme.CreateCard(AdvancedExpander, new Thickness(16, 12, 16, 12), new Thickness(0, 0, 0, 4)));
+
+            // --- Root Layout: Scrollable body + Fixed bottom action bar ---
+            var rootGrid = new Grid();
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            MainScrollViewer = new ScrollViewer
+            {
+                Content = contentStack,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Grid.SetRow(MainScrollViewer, 0);
+            rootGrid.Children.Add(MainScrollViewer);
+
+            var footerPanel = new StackPanel();
+            ErrorText = new TextBlock
+            {
+                Foreground = UiTheme.BrushFromHex("#C42B1C"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 8),
+                Visibility = Visibility.Collapsed
+            };
+            footerPanel.Children.Add(ErrorText);
+
+            var buttonBar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            CancelButton = UiTheme.CreateSecondaryButton("取消");
+            CancelButton.IsCancel = true;
+            CancelButton.MinWidth = 84;
+            CancelButton.Margin = new Thickness(0, 0, 8, 0);
+            CancelButton.Click += (s, e) => Close();
+
+            SaveButton = UiTheme.CreatePrimaryButton("保存设置");
+            SaveButton.IsDefault = true;
+            SaveButton.MinWidth = 100;
+            SaveButton.Click += (s, e) =>
+            {
+                string badKey;
+                string error = Save(root, ConfigValues, Controls, Profiles, updateRegistry, out badKey);
+                if (error == null)
+                {
+                    ErrorText.Visibility = Visibility.Collapsed;
+                    MessageBox.Show(this, "设置已保存。", "设置", MessageBoxButton.OK, MessageBoxImage.Information);
+                    Close();
+                }
+                else
+                {
+                    ErrorText.Text = error;
+                    ErrorText.Visibility = Visibility.Visible;
+                    if (!String.IsNullOrEmpty(badKey) && AdvancedKeys.Contains(badKey))
+                        AdvancedExpander.IsExpanded = true;
+                    if (!String.IsNullOrEmpty(badKey) && Controls.ContainsKey(badKey))
+                    {
+                        Controls[badKey].Focus();
+                        Controls[badKey].BringIntoView();
+                    }
+                }
+            };
+            buttonBar.Children.Add(CancelButton);
+            buttonBar.Children.Add(SaveButton);
+            footerPanel.Children.Add(buttonBar);
+
+            var footerBorder = new Border
+            {
+                Background = UiTheme.CardBg,
+                BorderBrush = UiTheme.CardBorder,
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(20, 12, 20, 12),
+                Child = footerPanel
+            };
+            Grid.SetRow(footerBorder, 1);
+            rootGrid.Children.Add(footerBorder);
+
+            Content = rootGrid;
+        }
+
+        private static string ValidateNumericField(Dictionary<string, Control> controls, string key, string label, int min, int max, string unit, out int parsedValue)
+        {
+            parsedValue = 0;
+            Control ctrl;
+            if (!controls.TryGetValue(key, out ctrl) || !(ctrl is TextBox)) return null;
+            string raw = (((TextBox)ctrl).Text ?? "").Trim();
+            if (!Int32.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedValue) || parsedValue < min || parsedValue > max)
+                return "“" + label + "”需要填写 " + min + " 到 " + max + " 之间的整数（单位：" + unit + "）。";
+            return null;
+        }
+
+        internal static string Save(string root, Dictionary<string, object> values, Dictionary<string, Control> controls, ComboBox profiles, bool updateRegistry)
+        {
+            string ignoredKey;
+            return Save(root, values, controls, profiles, updateRegistry, out ignoredKey);
+        }
+
+        internal static string Save(string root, Dictionary<string, object> values, Dictionary<string, Control> controls, ComboBox profiles, bool updateRegistry, out string invalidKey)
+        {
+            invalidKey = null;
+            try
+            {
+                int checkInterval, retryBase, retryMax, reqTimeout, netReadyTimeout, retentionDays, maxFileSizeMb;
+                string err;
+
+                err = ValidateNumericField(controls, "checkIntervalSeconds", "常规检测间隔", 15, 300, "秒", out checkInterval);
+                if (err != null) { invalidKey = "checkIntervalSeconds"; return err; }
+
+                err = ValidateNumericField(controls, "retryBaseSeconds", "失败后首次重试等待", 1, 86400, "秒", out retryBase);
+                if (err != null) { invalidKey = "retryBaseSeconds"; return err; }
+
+                err = ValidateNumericField(controls, "retryMaxSeconds", "连续失败最长重试等待", 1, 86400, "秒", out retryMax);
+                if (err != null) { invalidKey = "retryMaxSeconds"; return err; }
+
+                if (controls.ContainsKey("retryBaseSeconds") && controls.ContainsKey("retryMaxSeconds") && retryMax < retryBase)
+                {
+                    invalidKey = "retryMaxSeconds";
+                    return "“连续失败最长重试等待”不能小于“失败后首次重试等待”。";
+                }
+
+                err = ValidateNumericField(controls, "requestTimeoutSeconds", "单次网络请求超时", 1, 60, "秒", out reqTimeout);
+                if (err != null) { invalidKey = "requestTimeoutSeconds"; return err; }
+
+                err = ValidateNumericField(controls, "networkReadyTimeoutSeconds", "系统登录后等待网络就绪上限", 1, 3600, "秒", out netReadyTimeout);
+                if (err != null) { invalidKey = "networkReadyTimeoutSeconds"; return err; }
+
+                err = ValidateNumericField(controls, "retentionDays", "运行日志保留天数", 1, 365, "天", out retentionDays);
+                if (err != null) { invalidKey = "retentionDays"; return err; }
+
+                err = ValidateNumericField(controls, "maxFileSizeMb", "单个日志文件大小上限", 1, 100, "MB", out maxFileSizeMb);
+                if (err != null) { invalidKey = "maxFileSizeMb"; return err; }
+
+                var worker = (values.ContainsKey("worker") && values["worker"] is Dictionary<string, object>)
+                    ? (Dictionary<string, object>)values["worker"] : new Dictionary<string, object>();
+                var app = (values.ContainsKey("app") && values["app"] is Dictionary<string, object>)
+                    ? (Dictionary<string, object>)values["app"] : new Dictionary<string, object>();
+                var logging = (values.ContainsKey("logging") && values["logging"] is Dictionary<string, object>)
+                    ? (Dictionary<string, object>)values["logging"] : new Dictionary<string, object>();
+
+                var workerKeys = new HashSet<string> { "enabled", "checkIntervalSeconds", "retryBaseSeconds", "retryMaxSeconds", "requestTimeoutSeconds", "networkReadyTimeoutSeconds", "checkAfterResume", "reconnectWifi", "autoEnableWifiWhenNoBroadband", "targetWifiProfile" };
+                var appKeys = new HashSet<string> { "startWithWindows", "loginScriptEnabled", "startWorkerOnLaunch", "closeToTray", "showNotifications" };
+                var loggingKeys = new HashSet<string> { "retentionDays", "maxFileSizeMb" };
+
+                foreach (var pair in controls)
+                {
+                    object value;
+                    if (pair.Value is CheckBox) value = ((CheckBox)pair.Value).IsChecked == true;
+                    else
+                    {
+                        int numeric;
+                        string raw = (((TextBox)pair.Value).Text ?? "").Trim();
+                        value = Int32.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out numeric) ? (object)numeric : raw;
+                    }
+                    if (workerKeys.Contains(pair.Key)) worker[pair.Key] = value;
+                    else if (appKeys.Contains(pair.Key)) app[pair.Key] = value;
+                    else if (loggingKeys.Contains(pair.Key)) logging[pair.Key] = value;
+                }
+
+                string profileName = profiles.SelectedItem != null ? Convert.ToString(profiles.SelectedItem) : (profiles.Text ?? "");
+                if (profileName.Length > 256)
+                {
+                    invalidKey = "targetWifiProfile";
+                    return "目标校园 Wi-Fi 名称长度不能超过 256 个字符。";
+                }
+                worker["targetWifiProfile"] = profileName;
+                values["schemaVersion"] = 1;
+                values["worker"] = worker;
+                values["app"] = app;
+                values["logging"] = logging;
+
+                string path = Path.Combine(root, "config.json");
+                string candidatePath = Path.Combine(root, ".config-candidate-" + Guid.NewGuid().ToString("N") + ".json");
+                string json = new JavaScriptSerializer().Serialize(values);
+                Runspace rs;
+                using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
+                {
+                    try
+                    {
+                        ps.AddScript("$storage = Import-Module " + Program.PsQuote(Path.Combine(root, "CampusStorage.psm1")) + " -PassThru -Force; " +
+                            "$configModule = Import-Module " + Program.PsQuote(Path.Combine(root, "CampusConfig.psm1")) + " -PassThru -Force; " +
+                            "$candidate = " + Program.PsQuote(json) + " | ConvertFrom-Json; " +
+                            "[IO.File]::WriteAllText(" + Program.PsQuote(candidatePath) + ", " + Program.PsQuote(json) + ", [Text.UTF8Encoding]::new($false)); " +
+                            "$check = & $configModule { param($Path) Get-CampusConfig $Path } " + Program.PsQuote(candidatePath) + "; " +
+                            "if ($check.State -ne 'Valid') { throw ('Invalid configuration: ' + $check.Failure) }; " +
+                            "& $storage { param($Path, $Value) Write-CampusAtomicJson $Path $Value } " + Program.PsQuote(path) + " $candidate");
+                        ps.Invoke();
+                        if (ps.HadErrors) throw new InvalidOperationException(String.Join("; ", ps.Streams.Error.Select(e => e.Exception.GetBaseException().Message)));
+                    }
+                    finally { rs.Dispose(); try { if (File.Exists(candidatePath)) File.Delete(candidatePath); } catch { } }
+                }
+
+                if (updateRegistry)
+                {
+                    string runName = Program.ResolveRunValueName(root);
+                    string expectedExe = Path.GetFullPath(Path.Combine(root, "Tray\\CampusTray.exe"));
+                    using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                    {
+                        string existing = Convert.ToString(key.GetValue(runName, "")).Trim('"');
+                        if (app.ContainsKey("startWithWindows") && Convert.ToBoolean(app["startWithWindows"]))
+                        {
+                            if (!String.IsNullOrEmpty(existing) && !String.Equals(existing, expectedExe, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidOperationException("自启动项被其他安装路径占用: " + runName);
+                            key.SetValue(runName, "\"" + expectedExe + "\"");
+                        }
+                        else if (String.Equals(existing, expectedExe, StringComparison.OrdinalIgnoreCase))
+                        {
+                            key.DeleteValue(runName, false);
+                        }
+                    }
+                }
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return TranslateSettingsSaveError(ex);
+            }
+        }
+
+        private static string TranslateSettingsSaveError(Exception ex)
+        {
+            string msg = ex != null ? (ex.Message ?? "") : "";
+            if (msg.IndexOf("retry ordering", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "“连续失败最长重试等待”不能小于“失败后首次重试等待”。";
+            if (msg.IndexOf("Invalid configuration", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "部分配置项数值超出允许范围，请检查输入后重试。";
+            return Program.FormatFriendlyException(ex, "保存设置");
+        }
+    }
+
+    internal sealed class CredentialWindow : Window
+    {
+        private readonly string root;
+        private readonly Border statusCard;
+        private readonly Border formCard;
+        private readonly Border statusBadgeBorder;
+        private readonly TextBlock statusBadgeText;
+        private readonly TextBlock statusTitleText;
+        private readonly TextBlock statusDetailText;
+        private readonly StackPanel savedSummaryActions;
+        private readonly TextBlock formTitleText;
+        private readonly TextBlock formHintText;
+        private readonly TextBlock successBannerText;
+        private readonly Border successBanner;
+
+        internal CredentialReadStatus CurrentState { get; private set; }
+        internal string DisplayedUserName { get; private set; }
+        internal readonly StackPanel FormPanel;
+        internal readonly TextBox UserNameBox;
+        internal readonly PasswordBox PasswordInput;
+        internal readonly Button ChangeButton;
+        internal readonly Button CloseSummaryButton;
+        internal readonly Button SaveButton;
+        internal readonly Button CancelEditButton;
+        internal readonly TextBlock ErrorText;
+
+        public CredentialWindow(string root)
+        {
+            this.root = root;
+            UiTheme.ApplyWindowDefaults(this, "账号管理 - AHU 校园网助手", 480, 490, 420, 320);
+            ResizeMode = ResizeMode.CanResize;
+            DisplayedUserName = "";
+
+            var page = new StackPanel { Margin = new Thickness(20, 18, 20, 20) };
+
+            // --- Status Summary Card ---
+            var statusStack = new StackPanel();
+            var statusHeader = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 6) };
+            statusBadgeText = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold };
+            statusBadgeBorder = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 2, 10, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = statusBadgeText
+            };
+            DockPanel.SetDock(statusBadgeBorder, Dock.Right);
+            statusHeader.Children.Add(statusBadgeBorder);
+
+            statusTitleText = new TextBlock
+            {
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiTheme.TextPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            statusHeader.Children.Add(statusTitleText);
+            statusStack.Children.Add(statusHeader);
+
+            statusDetailText = new TextBlock
+            {
+                FontSize = 13,
+                Foreground = UiTheme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 20
+            };
+            statusStack.Children.Add(statusDetailText);
+
+            savedSummaryActions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 14, 0, 0)
+            };
+            ChangeButton = UiTheme.CreatePrimaryButton("更换账号或密码");
+            ChangeButton.Margin = new Thickness(0, 0, 8, 0);
+            ChangeButton.Click += (s, e) => BeginChange();
+
+            CloseSummaryButton = UiTheme.CreateSecondaryButton("关闭");
+            CloseSummaryButton.MinWidth = 76;
+            CloseSummaryButton.Click += (s, e) => Close();
+
+            savedSummaryActions.Children.Add(ChangeButton);
+            savedSummaryActions.Children.Add(CloseSummaryButton);
+            statusStack.Children.Add(savedSummaryActions);
+
+            statusCard = UiTheme.CreateCard(statusStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12));
+            page.Children.Add(statusCard);
+
+            // Inline success banner
+            successBannerText = new TextBlock { FontSize = 12.5, Foreground = UiTheme.BrushFromHex("#0E630E"), TextWrapping = TextWrapping.Wrap };
+            successBanner = new Border
+            {
+                Background = UiTheme.BrushFromHex("#EAF6EC"),
+                BorderBrush = UiTheme.BrushFromHex("#B7DFC0"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12, 8, 12, 8),
+                Margin = new Thickness(0, 0, 0, 12),
+                Visibility = Visibility.Collapsed,
+                Child = successBannerText
+            };
+            page.Children.Add(successBanner);
+
+            // --- Credential Edit Form Card ---
+            FormPanel = new StackPanel();
+            formTitleText = UiTheme.CreateSectionTitle("填写校园网账号和密码");
+            FormPanel.Children.Add(formTitleText);
+
+            formHintText = UiTheme.CreateHintText("凭据仅使用 Windows 当前用户加密保存（DPAPI），不会明文写入配置或日志。");
+            formHintText.Margin = new Thickness(0, 0, 0, 12);
+            FormPanel.Children.Add(formHintText);
+
+            FormPanel.Children.Add(new TextBlock { Text = "校园网账号", Foreground = UiTheme.TextPrimary, Margin = new Thickness(0, 0, 0, 4) });
+            UserNameBox = new TextBox { Margin = new Thickness(0, 0, 0, 10) };
+            UiTheme.StyleInputControl(UserNameBox);
+            FormPanel.Children.Add(UserNameBox);
+
+            FormPanel.Children.Add(new TextBlock { Text = "校园网密码", Foreground = UiTheme.TextPrimary, Margin = new Thickness(0, 0, 0, 4) });
+            PasswordInput = new PasswordBox { Margin = new Thickness(0, 0, 0, 8) };
+            UiTheme.StyleInputControl(PasswordInput);
+            FormPanel.Children.Add(PasswordInput);
+
+            ErrorText = new TextBlock
+            {
+                Foreground = UiTheme.BrushFromHex("#C42B1C"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 10),
+                Visibility = Visibility.Collapsed
+            };
+            FormPanel.Children.Add(ErrorText);
+
+            var formButtons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 0, 0) };
+            CancelEditButton = UiTheme.CreateSecondaryButton("取消");
+            CancelEditButton.MinWidth = 80;
+            CancelEditButton.Margin = new Thickness(0, 0, 8, 0);
+            CancelEditButton.Click += (s, e) =>
+            {
+                if (CurrentState == CredentialReadStatus.Saved) CancelChange();
+                else Close();
+            };
+
+            SaveButton = UiTheme.CreatePrimaryButton("保存账号");
+            SaveButton.IsDefault = true;
+            SaveButton.MinWidth = 96;
+            SaveButton.Click += (s, e) => TrySave(true);
+
+            formButtons.Children.Add(CancelEditButton);
+            formButtons.Children.Add(SaveButton);
+            FormPanel.Children.Add(formButtons);
+
+            formCard = UiTheme.CreateCard(FormPanel, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 0));
+            page.Children.Add(formCard);
+
+            Content = new ScrollViewer
+            {
+                Content = page,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+
+            KeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Escape)
+                {
+                    if (CurrentState == CredentialReadStatus.Saved && FormPanel.Visibility == Visibility.Visible) CancelChange();
+                    else Close();
+                }
+            };
+
+            RefreshCredentialState(false);
+        }
+
+        private void SetFormVisible(bool visible)
+        {
+            Visibility v = visible ? Visibility.Visible : Visibility.Collapsed;
+            FormPanel.Visibility = v;
+            formCard.Visibility = v;
+        }
+
+        private void RefreshCredentialState(bool showSavedBanner)
+        {
+            CredentialSummary summary = Program.ReadSavedCredentialSummary(root);
+            CurrentState = summary.Status;
+            DisplayedUserName = summary.UserName ?? "";
+            PasswordInput.Clear();
+            ErrorText.Visibility = Visibility.Collapsed;
+            successBanner.Visibility = showSavedBanner ? Visibility.Visible : Visibility.Collapsed;
+
+            SolidColorBrush accent, softBg, border, text;
+            if (CurrentState == CredentialReadStatus.Saved)
+            {
+                UiTheme.GetToneBrushes(StatusTone.Success, out accent, out softBg, out border, out text);
+                statusBadgeBorder.Background = softBg;
+                statusBadgeBorder.BorderBrush = border;
+                statusBadgeText.Foreground = text;
+                statusBadgeText.Text = "已保存";
+                statusTitleText.Text = "已保存校园网账号";
+                statusDetailText.Text = "当前账号：" + DisplayedUserName + "\n密码状态：已加密保存（出于安全考虑不显示明文密码）";
+                savedSummaryActions.Visibility = Visibility.Visible;
+                ChangeButton.Visibility = Visibility.Visible;
+                SetFormVisible(false);
+            }
+            else if (CurrentState == CredentialReadStatus.Unreadable)
+            {
+                UiTheme.GetToneBrushes(StatusTone.Danger, out accent, out softBg, out border, out text);
+                statusBadgeBorder.Background = softBg;
+                statusBadgeBorder.BorderBrush = border;
+                statusBadgeText.Foreground = text;
+                statusBadgeText.Text = "需重新保存";
+                statusTitleText.Text = "已保存的账号无法读取";
+                statusDetailText.Text = "检测到本机凭据文件损坏或无法由当前 Windows 用户解密。请重新填写校园网账号和密码进行覆盖保存。";
+                savedSummaryActions.Visibility = Visibility.Collapsed;
+                formTitleText.Text = "重新保存校园网账号和密码";
+                formHintText.Text = "重新保存后将覆盖无法读取的旧凭据，并使用当前 Windows 用户加密保护。";
+                SaveButton.Content = "重新保存";
+                CancelEditButton.Content = "取消";
+                UserNameBox.Text = "";
+                SetFormVisible(true);
+            }
+            else
+            {
+                UiTheme.GetToneBrushes(StatusTone.Info, out accent, out softBg, out border, out text);
+                statusBadgeBorder.Background = softBg;
+                statusBadgeBorder.BorderBrush = border;
+                statusBadgeText.Foreground = text;
+                statusBadgeText.Text = "未设置";
+                statusTitleText.Text = "尚未保存校园网账号";
+                statusDetailText.Text = "首次使用请填写安徽大学校园网账号和密码，保存后将支持自动登录。";
+                savedSummaryActions.Visibility = Visibility.Collapsed;
+                formTitleText.Text = "保存校园网账号和密码";
+                formHintText.Text = "凭据仅使用 Windows 当前用户加密保存（DPAPI），不会明文写入配置或日志。";
+                SaveButton.Content = "保存账号";
+                CancelEditButton.Content = "取消";
+                UserNameBox.Text = "";
+                SetFormVisible(true);
+            }
+        }
+
+        internal void BeginChange()
+        {
+            successBanner.Visibility = Visibility.Collapsed;
+            ErrorText.Visibility = Visibility.Collapsed;
+            formTitleText.Text = "更换校园网账号或密码";
+            formHintText.Text = "已为你预填当前账号，密码框默认留空。点击“取消更换”或密码留空均不会覆盖原有账号。";
+            UserNameBox.Text = DisplayedUserName;
+            PasswordInput.Clear();
+            SaveButton.Content = "保存更改";
+            CancelEditButton.Content = "取消更换";
+            savedSummaryActions.Visibility = Visibility.Collapsed;
+            SetFormVisible(true);
+            PasswordInput.Focus();
+        }
+
+        internal void CancelChange()
+        {
+            PasswordInput.Clear();
+            ErrorText.Visibility = Visibility.Collapsed;
+            SetFormVisible(false);
+            savedSummaryActions.Visibility = Visibility.Visible;
+        }
+
+        internal string TrySave(bool interactiveUi)
+        {
+            string userText = (UserNameBox.Text ?? "").Trim();
+            string passText = PasswordInput.Password ?? "";
+            if (String.IsNullOrWhiteSpace(userText))
+            {
+                string err = "请输入校园网账号。";
+                ErrorText.Text = err;
+                ErrorText.Visibility = Visibility.Visible;
+                UserNameBox.Focus();
+                return err;
+            }
+            if (passText.Length == 0)
+            {
+                string err = CurrentState == CredentialReadStatus.Saved
+                    ? "请输入新密码（密码为空不会覆盖原有账号）。"
+                    : "请输入校园网密码。";
+                ErrorText.Text = err;
+                ErrorText.Visibility = Visibility.Visible;
+                PasswordInput.Focus();
+                return err;
+            }
+
+            try
+            {
+                using (SecureString secure = new SecureString())
+                {
+                    foreach (char c in passText) secure.AppendChar(c);
+                    secure.MakeReadOnly();
+                    Runspace rs;
+                    using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
+                    {
+                        try
+                        {
+                            ps.AddCommand(Path.Combine(root, "Set-CampusCredential.ps1"))
+                                .AddParameter("UserName", userText)
+                                .AddParameter("Password", secure)
+                                .AddParameter("CredentialPath", Path.Combine(root, "credential.xml"));
+                            ps.Invoke();
+                            if (ps.HadErrors)
+                                throw new InvalidOperationException(String.Join("; ", ps.Streams.Error.Select(err => err.Exception.GetBaseException().Message)));
+                        }
+                        finally { rs.Dispose(); }
+                    }
+                }
+                PasswordInput.Clear();
+                Program.InvalidateCredentialSummaryCache();
+                successBannerText.Text = "校园网账号和密码已加密保存。";
+                RefreshCredentialState(true);
+                if (interactiveUi) Program.Refresh();
+                return null;
+            }
+            catch (Exception ex)
+            {
+                string friendly = Program.FormatFriendlyException(ex, "保存账号");
+                ErrorText.Text = friendly;
+                ErrorText.Visibility = Visibility.Visible;
+                return friendly;
+            }
+        }
+    }
+}

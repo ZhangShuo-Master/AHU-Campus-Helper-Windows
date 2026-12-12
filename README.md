@@ -1,0 +1,80 @@
+# AHU 校园网助手 Windows 版
+
+面向 Windows 10/11、当前用户、固定 Dr.COM Portal 的 PowerShell 5.1 / .NET Framework 4.8 项目。包含开机一次认证、无界面 Worker、WPF 托盘、辅助 WLAN 重连、隔离安装升级与诊断。生产端点固定为 `172.16.253.3`，不能通过配置替换。
+
+## 下载安装
+
+从 [最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest) 下载 `AHU-Campus-Helper-Windows-v*.zip`，完整解压后双击 `安装.cmd`。安装完成后，右键系统托盘中的校园网助手图标，打开“账号管理”保存校园网账号和密码。
+
+## 构建
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Build-All.ps1
+```
+
+输出：
+- `src\bin\CampusNetwork.Core.dll`：路由、限定源地址 HTTP、Windows 事件、WLAN 进程封装。
+- `src\Tray\CampusTray.exe`：Windows 原生风格 WPF 托盘与状态/账号/设置界面，常用托盘入口分组与日常中文反馈、折叠故障排查与日志导出、支持心跳宽限、PID/启动时间核验、限频重启和停止 ACK。
+- WLAN 使用原生 `wlanapi.dll` 与 `rasapi32.dll`，仅连接本机已保存配置；支持在用户显式开启“无宽带时自动开启 Wi-Fi”且未使用物理有线/Windows PPPoE 宽带、未开启飞行模式时通过 `WlanSetInterface` 开启软件无线电并等待确认后再连接；虚拟网卡/VPN 过滤与宽带保护位于共享核心。
+
+托盘自检（隔离安装后可加 `-ReportPath` 输出根目录核对 JSON）：
+
+```powershell
+.\Tray\CampusTray.exe -SelfTest -ReportPath .\tray-report.json
+```
+
+## 隔离回归
+
+```powershell
+pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
+```
+
+测试只使用临时目录、合成 DPAPI 凭据和 `127.0.0.1` 回环模拟 Portal，不读取真实凭据、不提交真实认证、不修改网络/电源/旧任务。覆盖协议解析、路由与源绑定、认证事务、Worker 事件与命令、WLAN 策略、安装回滚、日志脱敏和托盘构建。
+
+## 离线发布包
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
+```
+
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.6.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
+
+普通用户解压后直接双击 `安装.cmd` 即可完成安装，无需拉取源码、手动修改执行策略或手工编译：
+- 默认全新隔离安装到 `%LOCALAPPDATA%\AHUCampusHelper`（任务名 `AHUCampusHelper`，自启项 `AHUCampusHelperTray`），不改动旧版 `%LOCALAPPDATA%\CampusAutoLogin` 及旧任务。
+- 如需原地迁移旧版，需在安装提示中显式选择并输入 `YES` 确认，程序会先核验旧任务与快捷方式归属、在受限目录备份并验证凭据兼容，失败自动回滚。
+- 卸载请双击安装目录或解压包中的 `卸载.cmd`，仅移除经归属核验的任务、自启项、程序文件、凭据与本工具备份目录，默认保留日志且不触碰无关文件与 WLAN 配置。
+
+## 隔离安装（开发者命令）
+
+```powershell
+Import-Module .\src\CampusInstall.psm1
+Install-CampusAutoLogin -SourceRoot .\src -RootPath "$env:TEMP\CampusAutoLogin-Isolated"
+```
+
+默认不注册任务、不写自启动。只有显式 `-RegisterTask` 才操作名为 `CampusAutoLogin` 的任务；归属不明则拒绝。升级保留无关文件并在失败时恢复备份。卸载默认保留日志，`-RemoveLogs` 才删除日志；备份中的凭据会被清理。
+
+## 正式运行
+
+1. 在目标校园网内构建并隔离安装。
+2. 通过托盘“账号管理”保存本人授权账号密码（DPAPI，绑定当前 Windows 用户；界面仅展示已保存账号，不回显密码明文）。
+3. 托盘启动后台自动连接（Worker）；需要系统登录时运行一次校园网登录时由安装程序显式注册登录任务。
+4. 状态与独立心跳位于安装目录 `worker-state.json` / `worker-state.json.heartbeat.json`。
+5. 命令通过 `command.json` 单在途提交，必须匹配当前 `instanceId`；旧实例、过期、重复命令不会操作新实例。
+
+## 安全与边界
+
+- 不使用代理、不跟随重定向；HTTP 请求绑定锁内复核的源 IPv4，响应有超时和 64 KiB 上限。
+- 每轮最多提交一次，先原子写未决记录再发送；拒绝持久暂停，结果不明先查状态。
+- 日志仅写白名单字段，不记录账号、密码、URL、查询参数或响应正文。
+- HTTP 查询传输仍可能暴露凭据，固定端点与路由核验不能验证服务器身份。
+- 模拟通过只说明客户端行为符合预期，不等于真实校园网验收通过。
+
+## 实网验收
+
+先运行只读检查（不读取凭据、不提交登录）：
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\tests\Invoke-RealAcceptance.ps1 -AllowReadOnlyNetworkProbe
+```
+
+随后按 `docs\验收指南.md` 在授权账号与目标网络执行。未完成真实掉线、休眠唤醒、24 小时和 7 天观察前，不应宣称实网或长期稳定性通过。

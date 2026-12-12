@@ -1,0 +1,12 @@
+/src/bin/
+/src/*.dll
+/src/Tray/*.exe
+/src/Tray/*.dll
+/dist/
+/src/credential.xml
+/src/config.json
+/src/auth-record.json
+/src/command.json
+/src/worker-state.json*
+/src/campus*.log*
+/src/campus-backup-*/

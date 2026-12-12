@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "worker": {
+    "enabled": true,
+    "checkIntervalSeconds": 30,
+    "retryBaseSeconds": 60,
+    "retryMaxSeconds": 900,
+    "requestTimeoutSeconds": 10,
+    "networkReadyTimeoutSeconds": 120,
+    "checkAfterResume": true,
+    "reconnectWifi": false,
+    "autoEnableWifiWhenNoBroadband": false,
+    "targetWifiProfile": ""
+  },
+  "app": {
+    "startWithWindows": false,
+    "loginScriptEnabled": true,
+    "startWorkerOnLaunch": true,
+    "closeToTray": true,
+    "showNotifications": true
+  },
+  "logging": { "retentionDays": 14, "maxFileSizeMb": 5 }
+}
