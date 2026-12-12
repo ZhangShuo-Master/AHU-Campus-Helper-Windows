@@ -583,7 +583,7 @@ namespace AHU.CampusNetwork.Tray
                 results["statusSystemRejected"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioEnableFailed" }, { "wlanReason", "SystemRejected" } }).Contains("系统拒绝");
                 results["statusAirplaneMode"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioOff" }, { "wlanReason", "AirplaneModeOn" } }).Contains("飞行模式");
 
-                // 4. CredentialWindow: Missing, Saved (username only, no password echo, cancel/empty doesn't overwrite), Replace, Unreadable
+                // 4. CredentialWindow: missing, masked, revealed, replaced and unreadable
                 string syntheticUser1 = "synthetic-ui-user1";
                 string syntheticPass1 = "SyntheticPass#101";
                 string syntheticUser2 = "synthetic-ui-user2";
@@ -598,6 +598,11 @@ namespace AHU.CampusNetwork.Tray
                 // First-time save
                 credMissingWin.UserNameBox.Text = syntheticUser1;
                 credMissingWin.PasswordInput.Password = syntheticPass1;
+                credMissingWin.NewPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                bool newShown = credMissingWin.NewPassword.VisibleText.Text == syntheticPass1;
+                credMissingWin.NewPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["credInputToggle"] = newShown && credMissingWin.NewPassword.VisibleText.Text.Length == 0 &&
+                    credMissingWin.PasswordInput.Password == syntheticPass1;
                 string firstSaveErr = credMissingWin.TrySave(false);
                 results["credFirstSaveOk"] = firstSaveErr == null &&
                     credMissingWin.CurrentState == CredentialReadStatus.Saved &&
@@ -607,18 +612,31 @@ namespace AHU.CampusNetwork.Tray
 
                 byte[] credBytesAfterFirstSave = File.ReadAllBytes(credentialPath);
 
-                // Reopen in Saved state: verify username shown, password never echoed, form collapsed
+                results["credEncrypted"] = !File.ReadAllText(credentialPath).Contains(syntheticPass1);
                 InvalidateCredentialSummaryCache();
                 var credSavedWin = new CredentialWindow(root);
                 results["credSavedShowsUserNotPass"] = credSavedWin.CurrentState == CredentialReadStatus.Saved &&
                     credSavedWin.DisplayedUserName == syntheticUser1 &&
                     credSavedWin.FormPanel.Visibility == Visibility.Collapsed &&
                     credSavedWin.PasswordInput.Password.Length == 0 &&
-                    credSavedWin.ChangeButton.Visibility == Visibility.Visible;
+                    credSavedWin.ChangeButton.Visibility == Visibility.Visible &&
+                    !credSavedWin.SavedPassword.Revealed && credSavedWin.SavedPassword.VisibleText.Text == "••••••••";
+                var savedField = credSavedWin.SavedPassword;
+                savedField.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                bool revealed = savedField.Revealed && savedField.VisibleText.IsReadOnly &&
+                    savedField.VisibleText.Text == syntheticPass1;
+                savedField.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["credSavedToggle"] = revealed && !savedField.Revealed && savedField.VisibleText.Text == "••••••••" &&
+                    File.ReadAllBytes(credentialPath).SequenceEqual(credBytesAfterFirstSave);
+                savedField.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                credSavedWin.ConcealPasswords();
+                results["credMaskedOnLeave"] = !savedField.Revealed && savedField.VisibleText.Text == "••••••••";
 
                 // Click "更换账号或密码": prefills username, password empty
+                savedField.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 credSavedWin.BeginChange();
                 results["credChangePrefillsUserEmptyPass"] = credSavedWin.FormPanel.Visibility == Visibility.Visible &&
+                    !savedField.Revealed && savedField.Visibility == Visibility.Collapsed &&
                     credSavedWin.UserNameBox.Text == syntheticUser1 &&
                     credSavedWin.PasswordInput.Password.Length == 0;
 
@@ -630,22 +648,37 @@ namespace AHU.CampusNetwork.Tray
                 results["credEmptyPasswordPreservesFile"] = emptyPassErr != null && credUnchangedAfterEmpty;
 
                 // Cancel change: collapses form and preserves file byte-for-byte
+                credSavedWin.NewPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                credSavedWin.NewPassword.VisibleText.Text = syntheticPass2;
                 credSavedWin.CancelChange();
                 bool credUnchangedAfterCancel = File.ReadAllBytes(credentialPath).SequenceEqual(credBytesAfterFirstSave);
-                results["credCancelPreservesFile"] = credSavedWin.FormPanel.Visibility == Visibility.Collapsed && credUnchangedAfterCancel;
+                results["credCancelPreservesFile"] = credSavedWin.FormPanel.Visibility == Visibility.Collapsed && credUnchangedAfterCancel &&
+                    credSavedWin.PasswordInput.Password.Length == 0 && credSavedWin.NewPassword.VisibleText.Text.Length == 0;
 
                 // Valid replacement: updates DPAPI file and refreshes username immediately
                 credSavedWin.BeginChange();
                 credSavedWin.UserNameBox.Text = syntheticUser2;
-                credSavedWin.PasswordInput.Password = syntheticPass2;
+                credSavedWin.NewPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                credSavedWin.NewPassword.VisibleText.Text = syntheticPass2;
                 string replaceErr = credSavedWin.TrySave(false);
                 results["credReplaceUpdatesImmediately"] = replaceErr == null &&
                     credSavedWin.CurrentState == CredentialReadStatus.Saved &&
                     credSavedWin.DisplayedUserName == syntheticUser2 &&
-                    credSavedWin.PasswordInput.Password.Length == 0;
+                    credSavedWin.PasswordInput.Password.Length == 0 && credSavedWin.NewPassword.VisibleText.Text.Length == 0;
+                credMissingWin.SavedPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["credChangedAccountMasked"] = !credMissingWin.SavedPassword.Revealed &&
+                    credMissingWin.DisplayedUserName == syntheticUser2;
+                savedField.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["credReplacedToggle"] = savedField.VisibleText.Text == syntheticPass2 &&
+                    !File.ReadAllText(credentialPath).Contains(syntheticPass2);
+                credSavedWin.Close();
+                results["credCloseConceals"] = !savedField.Revealed && savedField.VisibleText.Text == "••••••••";
 
                 // Unreadable credential file
                 File.WriteAllText(credentialPath, "<corrupt-xml", new UTF8Encoding(false));
+                credMissingWin.SavedPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["credCorruptRevealBlocked"] = !credMissingWin.SavedPassword.Revealed &&
+                    credMissingWin.CurrentState == CredentialReadStatus.Unreadable;
                 InvalidateCredentialSummaryCache();
                 var credCorruptWin = new CredentialWindow(root);
                 results["credUnreadableDetected"] = credCorruptWin.CurrentState == CredentialReadStatus.Unreadable &&
@@ -912,10 +945,25 @@ namespace AHU.CampusNetwork.Tray
             }
         }
 
-        /// <summary>
-        /// Reads only the saved DPAPI credential status and UserName.
-        /// Never extracts, passes, or exposes the saved password plaintext.
-        /// </summary>
+        internal static PSCredential ReadCredential(string rootPath)
+        {
+            Runspace rs;
+            using (PowerShell ps = CreateSanitizedPowerShell(out rs))
+            {
+                try
+                {
+                    ps.AddCommand("Import-Clixml").AddParameter("LiteralPath", Path.Combine(rootPath, "credential.xml"));
+                    var output = ps.Invoke();
+                    var credential = output.Count == 1 ? output[0].BaseObject as PSCredential : null;
+                    if (ps.HadErrors || credential == null || String.IsNullOrWhiteSpace(credential.UserName) ||
+                        credential.Password == null || credential.Password.Length == 0)
+                        throw new InvalidDataException("无法读取已保存的账号。");
+                    return credential;
+                }
+                finally { rs.Dispose(); }
+            }
+        }
+
         internal static CredentialSummary ReadSavedCredentialSummary(string rootPath)
         {
             string credFile = Path.Combine(rootPath, "credential.xml");
@@ -954,30 +1002,10 @@ namespace AHU.CampusNetwork.Tray
             {
                 try
                 {
-                    Runspace rs;
-                    using (PowerShell ps = CreateSanitizedPowerShell(out rs))
+                    var credential = ReadCredential(rootPath);
+                    using (credential.Password)
                     {
-                        try
-                        {
-                            ps.AddScript(
-                                "$cred = Import-Clixml -LiteralPath " + PsQuote(credFile) + "; " +
-                                "if ($cred -isnot [Management.Automation.PSCredential] -or [string]::IsNullOrWhiteSpace($cred.UserName) -or $null -eq $cred.Password -or $cred.Password.Length -eq 0) { throw 'InvalidCredential' }; " +
-                                "$cred.UserName.Trim()");
-                            var output = ps.Invoke();
-                            if (ps.HadErrors || output.Count == 0)
-                            {
-                                summary = new CredentialSummary { Status = CredentialReadStatus.Unreadable, UserName = "" };
-                            }
-                            else
-                            {
-                                string userName = Convert.ToString(output[output.Count - 1].BaseObject);
-                                if (String.IsNullOrWhiteSpace(userName))
-                                    summary = new CredentialSummary { Status = CredentialReadStatus.Unreadable, UserName = "" };
-                                else
-                                    summary = new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = userName.Trim() };
-                            }
-                        }
-                        finally { rs.Dispose(); }
+                        summary = new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = credential.UserName.Trim() };
                     }
                 }
                 catch
@@ -3387,6 +3415,96 @@ namespace AHU.CampusNetwork.Tray
         }
     }
 
+    internal sealed class PasswordField : DockPanel
+    {
+        private const string Mask = "••••••••";
+        private readonly Func<string> readSavedPassword;
+        internal readonly Button Eye = UiTheme.CreateCompactButton("");
+        internal readonly TextBox VisibleText = new TextBox { IsUndoEnabled = false };
+        internal readonly PasswordBox Input;
+        internal bool Revealed { get; private set; }
+
+        internal PasswordField(Func<string> readSavedPassword = null)
+        {
+            this.readSavedPassword = readSavedPassword;
+            Eye.Width = 36;
+            Eye.Padding = new Thickness(6);
+            Eye.Margin = new Thickness(6, 0, 0, 0);
+            SetDock(Eye, Dock.Right);
+            Eye.Click += (s, e) => TogglePassword();
+            Children.Add(Eye);
+
+            var field = new Grid();
+            Children.Add(field);
+            UiTheme.StyleInputControl(VisibleText);
+            VisibleText.IsReadOnly = readSavedPassword != null;
+            if (readSavedPassword == null)
+            {
+                Input = new PasswordBox();
+                UiTheme.StyleInputControl(Input);
+                field.Children.Add(Input);
+                VisibleText.Visibility = Visibility.Collapsed;
+                KeyboardNavigation.SetTabIndex(Eye, 1);
+                KeyboardNavigation.SetTabIndex(Input, 0);
+                KeyboardNavigation.SetTabIndex(VisibleText, 0);
+                KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Local);
+            }
+            else VisibleText.Text = Mask;
+            field.Children.Add(VisibleText);
+            UpdateEye();
+        }
+
+        private void UpdateEye()
+        {
+            string label = Revealed ? "隐藏密码" : "显示密码";
+            Eye.ToolTip = label;
+            System.Windows.Automation.AutomationProperties.SetName(Eye, label);
+            Eye.Content = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M1,10 Q10,-4 19,10 Q10,24 1,10 Z M13,10 A3,3 0 1 1 7,10 A3,3 0 1 1 13,10" +
+                    (Revealed ? " M2,2 L18,18" : "")),
+                Width = 20, Height = 20, StrokeThickness = 1.6, Stroke = UiTheme.TextPrimary,
+                StrokeLineJoin = PenLineJoin.Round
+            };
+        }
+
+        private void TogglePassword()
+        {
+            if (Revealed)
+            {
+                Conceal();
+                return;
+            }
+            string password = Input == null ? readSavedPassword() : Input.Password;
+            if (password == null) return;
+            VisibleText.Text = password;
+            VisibleText.Visibility = Visibility.Visible;
+            Revealed = true;
+            if (Input != null)
+            {
+                Input.Visibility = Visibility.Collapsed;
+                VisibleText.Focus();
+                VisibleText.CaretIndex = password.Length;
+            }
+            UpdateEye();
+        }
+
+        internal void Conceal()
+        {
+            if (!Revealed) return;
+            Revealed = false;
+            if (Input != null)
+            {
+                Input.Password = VisibleText.Text;
+                VisibleText.Clear();
+                VisibleText.Visibility = Visibility.Collapsed;
+                Input.Visibility = Visibility.Visible;
+            }
+            else VisibleText.Text = Mask;
+            UpdateEye();
+        }
+    }
+
     internal sealed class CredentialWindow : Window
     {
         private readonly string root;
@@ -3406,7 +3524,9 @@ namespace AHU.CampusNetwork.Tray
         internal string DisplayedUserName { get; private set; }
         internal readonly StackPanel FormPanel;
         internal readonly TextBox UserNameBox;
-        internal readonly PasswordBox PasswordInput;
+        internal readonly PasswordField SavedPassword;
+        internal readonly PasswordField NewPassword;
+        internal PasswordBox PasswordInput { get { return NewPassword.Input; } }
         internal readonly Button ChangeButton;
         internal readonly Button CloseSummaryButton;
         internal readonly Button SaveButton;
@@ -3455,6 +3575,8 @@ namespace AHU.CampusNetwork.Tray
                 LineHeight = 20
             };
             statusStack.Children.Add(statusDetailText);
+            SavedPassword = new PasswordField(RevealSavedPassword) { Margin = new Thickness(0, 8, 0, 0) };
+            statusStack.Children.Add(SavedPassword);
 
             savedSummaryActions = new StackPanel
             {
@@ -3506,9 +3628,8 @@ namespace AHU.CampusNetwork.Tray
             FormPanel.Children.Add(UserNameBox);
 
             FormPanel.Children.Add(new TextBlock { Text = "校园网密码", Foreground = UiTheme.TextPrimary, Margin = new Thickness(0, 0, 0, 4) });
-            PasswordInput = new PasswordBox { Margin = new Thickness(0, 0, 0, 8) };
-            UiTheme.StyleInputControl(PasswordInput);
-            FormPanel.Children.Add(PasswordInput);
+            NewPassword = new PasswordField { Margin = new Thickness(0, 0, 0, 8) };
+            FormPanel.Children.Add(NewPassword);
 
             ErrorText = new TextBlock
             {
@@ -3558,11 +3679,47 @@ namespace AHU.CampusNetwork.Tray
                 }
             };
 
+            Deactivated += (s, e) => ConcealPasswords();
+            Closed += (s, e) =>
+            {
+                ConcealPasswords();
+                PasswordInput.Clear();
+            };
             RefreshCredentialState(false);
+        }
+
+        internal void ConcealPasswords()
+        {
+            SavedPassword.Conceal();
+            NewPassword.Conceal();
+        }
+
+        private string RevealSavedPassword()
+        {
+            if (CurrentState != CredentialReadStatus.Saved || FormPanel.Visibility == Visibility.Visible)
+                return null;
+            try
+            {
+                var credential = Program.ReadCredential(root);
+                using (credential.Password)
+                {
+                    if (credential.UserName.Trim() == DisplayedUserName)
+                        return credential.GetNetworkCredential().Password;
+                }
+            }
+            catch
+            {
+                // Refresh the account panel if the saved file was removed or became unreadable.
+            }
+            Program.InvalidateCredentialSummaryCache();
+            RefreshCredentialState(false);
+            return null;
         }
 
         private void SetFormVisible(bool visible)
         {
+            ConcealPasswords();
+            SavedPassword.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
             Visibility v = visible ? Visibility.Visible : Visibility.Collapsed;
             FormPanel.Visibility = v;
             formCard.Visibility = v;
@@ -3570,6 +3727,7 @@ namespace AHU.CampusNetwork.Tray
 
         private void RefreshCredentialState(bool showSavedBanner)
         {
+            ConcealPasswords();
             CredentialSummary summary = Program.ReadSavedCredentialSummary(root);
             CurrentState = summary.Status;
             DisplayedUserName = summary.UserName ?? "";
@@ -3586,7 +3744,7 @@ namespace AHU.CampusNetwork.Tray
                 statusBadgeText.Foreground = text;
                 statusBadgeText.Text = "已保存";
                 statusTitleText.Text = "已保存校园网账号";
-                statusDetailText.Text = "当前账号：" + DisplayedUserName + "\n密码状态：已加密保存（出于安全考虑不显示明文密码）";
+                statusDetailText.Text = "当前账号：" + DisplayedUserName + "\n校园网密码已加密保存";
                 savedSummaryActions.Visibility = Visibility.Visible;
                 ChangeButton.Visibility = Visibility.Visible;
                 SetFormVisible(false);
@@ -3644,16 +3802,16 @@ namespace AHU.CampusNetwork.Tray
 
         internal void CancelChange()
         {
-            PasswordInput.Clear();
             ErrorText.Visibility = Visibility.Collapsed;
             SetFormVisible(false);
+            PasswordInput.Clear();
             savedSummaryActions.Visibility = Visibility.Visible;
         }
 
         internal string TrySave(bool interactiveUi)
         {
+            ConcealPasswords();
             string userText = (UserNameBox.Text ?? "").Trim();
-            string passText = PasswordInput.Password ?? "";
             if (String.IsNullOrWhiteSpace(userText))
             {
                 string err = "请输入校园网账号。";
@@ -3662,22 +3820,20 @@ namespace AHU.CampusNetwork.Tray
                 UserNameBox.Focus();
                 return err;
             }
-            if (passText.Length == 0)
-            {
-                string err = CurrentState == CredentialReadStatus.Saved
-                    ? "请输入新密码（密码为空不会覆盖原有账号）。"
-                    : "请输入校园网密码。";
-                ErrorText.Text = err;
-                ErrorText.Visibility = Visibility.Visible;
-                PasswordInput.Focus();
-                return err;
-            }
-
             try
             {
-                using (SecureString secure = new SecureString())
+                using (SecureString secure = PasswordInput.SecurePassword)
                 {
-                    foreach (char c in passText) secure.AppendChar(c);
+                    if (secure.Length == 0)
+                    {
+                        string err = CurrentState == CredentialReadStatus.Saved
+                            ? "请输入新密码（密码为空不会覆盖原有账号）。"
+                            : "请输入校园网密码。";
+                        ErrorText.Text = err;
+                        ErrorText.Visibility = Visibility.Visible;
+                        PasswordInput.Focus();
+                        return err;
+                    }
                     secure.MakeReadOnly();
                     Runspace rs;
                     using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))

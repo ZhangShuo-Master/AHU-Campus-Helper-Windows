@@ -87,6 +87,14 @@ try {
     Assert-Equal 'credential missing state shows form' $true $ui.credMissingState
     Assert-Equal 'credential first-time save updates immediately' $true $ui.credFirstSaveOk
     Assert-Equal 'credential saved state shows username and hides password' $true $ui.credSavedShowsUserNotPass
+    Assert-Equal 'editable password survives visibility toggle' $true $ui.credInputToggle
+    Assert-Equal 'saved file excludes cleartext password' $true $ui.credEncrypted
+    Assert-Equal 'saved password reveal is temporary and read-only' $true $ui.credSavedToggle
+    Assert-Equal 'leaving the dialog masks the password' $true $ui.credMaskedOnLeave
+    Assert-Equal 'account change invalidates saved password reveal' $true $ui.credChangedAccountMasked
+    Assert-Equal 'visible edits save encrypted and reveal correctly' $true $ui.credReplacedToggle
+    Assert-Equal 'closing clears revealed password' $true $ui.credCloseConceals
+    Assert-Equal 'unreadable credentials cannot be revealed' $true $ui.credCorruptRevealBlocked
     Assert-Equal 'credential change prefills username with empty password' $true $ui.credChangePrefillsUserEmptyPass
     Assert-Equal 'credential empty password rejected and preserves file' $true $ui.credEmptyPasswordPreservesFile
     Assert-Equal 'credential cancel preserves existing file' $true $ui.credCancelPreservesFile

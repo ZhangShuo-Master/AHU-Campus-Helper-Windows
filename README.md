@@ -37,7 +37,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.6.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.7.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
 
 普通用户解压后直接双击 `安装.cmd` 即可完成安装，无需拉取源码、手动修改执行策略或手工编译：
 - 默认全新隔离安装到 `%LOCALAPPDATA%\AHUCampusHelper`（任务名 `AHUCampusHelper`，自启项 `AHUCampusHelperTray`），不改动旧版 `%LOCALAPPDATA%\CampusAutoLogin` 及旧任务。
@@ -56,7 +56,7 @@ Install-CampusAutoLogin -SourceRoot .\src -RootPath "$env:TEMP\CampusAutoLogin-I
 ## 正式运行
 
 1. 在目标校园网内构建并隔离安装。
-2. 通过托盘“账号管理”保存本人授权账号密码（DPAPI，绑定当前 Windows 用户；界面仅展示已保存账号，不回显密码明文）。
+2. 通过托盘“账号管理”保存本人授权的校园网账号和密码。密码由 Windows 当前用户的 DPAPI 加密保存，界面默认遮挡。点击密码右侧的眼睛可查看已保存或正在输入的密码，再次点击或切换到其他窗口即可隐藏。
 3. 托盘启动后台自动连接（Worker）；需要系统登录时运行一次校园网登录时由安装程序显式注册登录任务。
 4. 状态与独立心跳位于安装目录 `worker-state.json` / `worker-state.json.heartbeat.json`。
 5. 命令通过 `command.json` 单在途提交，必须匹配当前 `instanceId`；旧实例、过期、重复命令不会操作新实例。
