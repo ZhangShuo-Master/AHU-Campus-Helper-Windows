@@ -137,6 +137,12 @@ try {
         '{"schemaVersion":1,"worker":{"enabled":"true"}}',
         '{"schemaVersion":1,"worker":{"autoEnableWifiWhenNoBroadband":"true"}}',
         '{"schemaVersion":1,"worker":{"autoEnableWifiWhenNoBroadband":1}}',
+        '{"schemaVersion":1,"worker":{"autoEnableWifiDelaySeconds":-1}}',
+        '{"schemaVersion":1,"worker":{"autoEnableWifiDelaySeconds":3601}}',
+        '{"schemaVersion":1,"worker":{"autoEnableWifiDelaySeconds":"15"}}',
+        '{"schemaVersion":1,"worker":{"autoEnableWifiDelaySeconds":true}}',
+        '{"schemaVersion":1,"worker":{"autoEnableWifiDelaySeconds":1.5}}',
+        '{"schemaVersion":1,"worker":{"autoEnableWifiDelaySeconds":null}}',
         '{"schemaVersion":1,"worker":{"checkIntervalSeconds":14}}',
         '{"schemaVersion":1,"worker":{"retryBaseSeconds":60,"retryMaxSeconds":30}}',
         '{"schemaVersion":1,"worker":{"requestTimeoutSeconds":0}}',
@@ -144,6 +150,13 @@ try {
         '{"schemaVersion":2,"worker":{}}'
     )
     Assert-Equal 'default/upgrade autoEnableWifiWhenNoBroadband is false' $false $config.Worker.autoEnableWifiWhenNoBroadband
+    Assert-Equal 'default/upgrade autoEnableWifiDelaySeconds is 0' 0 $config.Worker.autoEnableWifiDelaySeconds
+    foreach ($validDelay in @(0, 5, 15, 30, 45, 60, 3600)) {
+        [IO.File]::WriteAllText($configPath, ('{{"schemaVersion":1,"worker":{{"autoEnableWifiDelaySeconds":{0}}}}}' -f $validDelay), [Text.UTF8Encoding]::new($false))
+        $parsedDelay = Get-CampusConfig $configPath
+        Assert-Equal ('valid autoEnableWifiDelaySeconds ' + $validDelay) 'Valid' $parsedDelay.State
+        Assert-Equal ('parsed autoEnableWifiDelaySeconds ' + $validDelay) $validDelay $parsedDelay.Worker.autoEnableWifiDelaySeconds
+    }
     foreach ($text in $invalidConfigs) {
         [IO.File]::WriteAllText($configPath, $text, [Text.UTF8Encoding]::new($false))
         Assert-Equal ('invalid config rejected: ' + $text) 'Invalid' (Get-CampusConfig $configPath).State
@@ -1202,14 +1215,17 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
             [bool]$ReconnectWifi = $true,
             [bool]$AutoEnable = $true,
             [string]$Profile = 'Synthetic-WiFi',
-            [bool]$Enabled = $true
+            [bool]$Enabled = $true,
+            $DelaySeconds = $null
         )
+        $delayFragment = if ($null -ne $DelaySeconds) { (',"autoEnableWifiDelaySeconds":{0}' -f [int]$DelaySeconds) } else { '' }
         [IO.File]::WriteAllText($Path,
-            ('{{"schemaVersion":1,"worker":{{"enabled":{0},"checkIntervalSeconds":30,"retryBaseSeconds":60,"retryMaxSeconds":900,"requestTimeoutSeconds":10,"networkReadyTimeoutSeconds":120,"checkAfterResume":true,"reconnectWifi":{1},"autoEnableWifiWhenNoBroadband":{2},"targetWifiProfile":"{3}"}}}}' -f
+            ('{{"schemaVersion":1,"worker":{{"enabled":{0},"checkIntervalSeconds":30,"retryBaseSeconds":60,"retryMaxSeconds":900,"requestTimeoutSeconds":10,"networkReadyTimeoutSeconds":120,"checkAfterResume":true,"reconnectWifi":{1},"autoEnableWifiWhenNoBroadband":{2}{4},"targetWifiProfile":"{3}"}}}}' -f
                 $(if ($Enabled) { 'true' } else { 'false' }),
                 $(if ($ReconnectWifi) { 'true' } else { 'false' }),
                 $(if ($AutoEnable) { 'true' } else { 'false' }),
-                $Profile), [Text.UTF8Encoding]::new($false))
+                $Profile,
+                $delayFragment), [Text.UTF8Encoding]::new($false))
     }
 
     function New-UsageSnapshot {
@@ -1563,32 +1579,37 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
         -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
     Assert-Equal 'event storm radio enable bounded to 1 attempt in cooldown' 1 $diagWlan.RadioEnableCount
 
-    # I. Manual Wi-Fi turn-off after On triggers backoff instead of immediately toggling back On
-    $state = New-WorkerState 'v103-manual-off-backoff'
-    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi'
-    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
-    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
-    $diagWlan.ConnectAccepted = $false
-    $diagWlan.ConnectOutcomeCode = 'ConnectFailed'
-    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; TurnedOff = $false }
-    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
-        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
-        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 2 `
-        -WaitForSignal {
-            param($Ms)
-            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
-            $ctx.Elapsed += $Ms
-            if (-not $ctx.TurnedOff -and $ctx.Elapsed -ge 5000) {
-                $ctx.TurnedOff = $true
-                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
-                $diagWlan.ProbeAnyReady = $false
-            }
-            return $null
-        } `
-        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
-    $ws = Read-WorkerState $state
-    Assert-Equal 'manual turn-off respects cooldown (0 immediate radio enables)' 0 $diagWlan.RadioEnableCount
-    Assert-Equal 'manual turn-off reason cooldown' 'SoftwareRadioOffManualCooldown' $ws.wlanReason
+    # I. Manual Wi-Fi turn-off with default (legacy omitted = 0s) or explicit 0s requests enable in the SAME round (no 60s wait)
+    foreach ($delayMode in @($null, 0)) {
+        $label = if ($null -eq $delayMode) { 'legacy-omitted' } else { 'explicit-0' }
+        $state = New-WorkerState ('v1013-manual-off-immediate-' + $label)
+        Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true $delayMode
+        $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+        $diagWlan.ConnectAccepted = $false
+        $diagWlan.ConnectOutcomeCode = 'ConnectFailed'
+        $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; TurnedOff = $false }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 2 `
+            -WaitForSignal {
+                param($Ms)
+                $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+                $ctx.Elapsed += $Ms
+                if (-not $ctx.TurnedOff -and $ctx.Elapsed -ge 5000) {
+                    $ctx.TurnedOff = $true
+                    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+                    $diagWlan.ProbeAnyReady = $false
+                }
+                return $null
+            } `
+            -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+        $ws = Read-WorkerState $state
+        Assert-Equal ($label + ' manual turn-off requests enable in same round') 1 $diagWlan.RadioEnableCount
+        Assert-Equal ($label + ' manual turn-off status EnablingRadio') 'EnablingRadio' $ws.wlanStatus
+        Assert-Equal ($label + ' manual turn-off zero fake failures') 0 $ws.wlanRadioEnableFailures
+        Assert-Equal ($label + ' effective delay reported as 0') 0 $ws.wlanAutoEnableDelaySeconds
+    }
 
     # J. Read-only Detect never calls TryEnableSoftwareRadio even when option is enabled + SoftwareOff
     $state = New-WorkerState 'v103-detect-readonly-no-enable'
@@ -1607,6 +1628,440 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
         -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
     Assert-Equal 'read-only Detect zero radio enable calls' 0 $diagWlan.RadioEnableCount
     Assert-Equal 'read-only Detect zero connect calls' 0 $diagWlan.RequestCount
+
+    # --- v1.0.13 auto-enable delay scheduling, event storm, hot-reload, failure separation, and radio state sync ---
+
+    # K. Shorter-than-poll delay (5s with 30s check interval) schedules exact 5s monotonic wake (not swallowed by 30s poll)
+    $state = New-WorkerState 'v1013-short-delay-5s'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 5
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $diagWlan.ConnectAccepted = $false
+    $diagWlan.ConnectOutcomeCode = 'ConnectFailed'
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; TurnedOff = $false; SnapAfterOff = $null }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 3 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if (-not $ctx.TurnedOff -and $ctx.Elapsed -ge 5000) {
+                $ctx.TurnedOff = $true
+                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+                $diagWlan.ProbeAnyReady = $false
+            }
+            if ($ctx.Elapsed -eq 30100 -and $null -eq $ctx.SnapAfterOff) {
+                $ctx.SnapAfterOff = Read-WorkerState $state
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $ws = Read-WorkerState $state
+    Assert-Equal '5s delay waits on off detection' 'SoftwareRadioOffAutoEnableDelay' $ctx.SnapAfterOff.wlanReason
+    Assert-Equal '5s delay phase WaitingDelay' 'WaitingDelay' $ctx.SnapAfterOff.wlanAutoEnablePhase
+    Assert-Equal '5s delay zero fake failure count' 0 $ctx.SnapAfterOff.wlanRadioEnableFailures
+    Assert-Equal '5s delay schedules 35000ms wake instead of 60000ms' 35000 $ctx.SnapAfterOff.nextCheckElapsedMs
+    Assert-Equal '5s delay fires at exact 35000ms' 35000 $ws.lastCheckElapsedMs
+    Assert-Equal '5s delay calls enable once after deadline' 1 $diagWlan.RadioEnableCount
+    Assert-Equal '5s delay status EnablingRadio after fire' 'EnablingRadio' $ws.wlanStatus
+    $events5s = @(Read-ActivityEvents $state)
+    Assert-Equal '5s delay logs SoftwareRadioOffAutoEnableDelay' $true ($events5s -contains 'WifiPolicy/SoftwareRadioOffAutoEnableDelay/Auto')
+    Assert-Equal '5s delay logs EnableRadio Requested' $true ($events5s -contains 'EnableRadio/Requested/Auto')
+
+    # L. Custom delays: 12s (< 30s) and 45s (> 30s check interval, must fire at 45s not 60s)
+    $state = New-WorkerState 'v1013-custom-delay-45s'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 45
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; EnablesAt30s = -1; NextAt30s = -1 }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 3 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if ($ctx.Elapsed -eq 30100 -and $ctx.EnablesAt30s -lt 0) {
+                $ctx.EnablesAt30s = $diagWlan.RadioEnableCount
+                $ctx.NextAt30s = (Read-WorkerState $state).nextCheckElapsedMs
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $ws = Read-WorkerState $state
+    Assert-Equal '45s custom delay still waiting at 30s check' 0 $ctx.EnablesAt30s
+    Assert-Equal '45s custom delay schedules next check at exact 45000ms' 45000 $ctx.NextAt30s
+    Assert-Equal '45s custom delay fires at exact 45000ms (not 60s)' 45000 $ws.lastCheckElapsedMs
+    Assert-Equal '45s custom delay enables once' 1 $diagWlan.RadioEnableCount
+
+    # M. Event storm during 15s delay MUST NOT postpone the 15s monotonic deadline
+    $state = New-WorkerState 'v1013-delay-event-storm'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 15
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; EnablesBeforeDeadline = -1; FireElapsed = -1 }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 8 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if ($diagWlan.RadioEnableCount -gt 0 -and $ctx.FireElapsed -lt 0) {
+                $ctx.FireElapsed = (Read-WorkerState $state).lastCheckElapsedMs
+            }
+            if ($ctx.Elapsed -eq 14500) { $ctx.EnablesBeforeDeadline = $diagWlan.RadioEnableCount }
+            if ($ctx.Elapsed -lt 14800 -and ($ctx.Elapsed % 1000) -eq 0) { return 'Network' }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'event storm zero enables before 15s deadline' 0 $ctx.EnablesBeforeDeadline
+    Assert-Equal 'event storm enables once at exact 15s deadline' 1 $diagWlan.RadioEnableCount
+    Assert-Equal 'event storm did not postpone 15s deadline' 15000 $ctx.FireElapsed
+
+    # N. Hot-reload setting changes during active delay (60s -> 0s fires immediately; disabling auto-enable cancels)
+    $state = New-WorkerState 'v1013-hot-reload-delay-to-0'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 60
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Changed = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 2 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if (-not $ctx.Changed -and $ctx.Elapsed -ge 5000) {
+                $ctx.Changed = $true
+                Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 0
+                return 'Network'
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'hot-reload 60s to 0s enables immediately' 1 $diagWlan.RadioEnableCount
+    Assert-Equal 'hot-reload 60s to 0s fires before 60s' $true ((Read-WorkerState $state).lastCheckElapsedMs -lt 15000)
+
+    $state = New-WorkerState 'v1013-hot-reload-disable-cancels-delay'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 10
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Disabled = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 2 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if (-not $ctx.Disabled -and $ctx.Elapsed -ge 4000) {
+                $ctx.Disabled = $true
+                Write-AutoEnableConfig $state.ConfigPath $true $false 'Synthetic-WiFi' $true 10
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'disabling autoEnable before deadline cancels enable' 0 $diagWlan.RadioEnableCount
+    Assert-Equal 'disabling autoEnable sets SoftwareRadioOff reason' 'SoftwareRadioOff' (Read-WorkerState $state).wlanReason
+
+    # O. Re-verify safety boundaries at deadline (broadband/airplane) & failure backoff separated from user delay
+    $state = New-WorkerState 'v1013-delay-deadline-reverify-broadband'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 10
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Usage = $evPppoeDisc }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $ctx.Usage } -MutexName $state.MutexName -MaxIterations 2 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if ($ctx.Elapsed -ge 5000) { $ctx.Usage = $evWired }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'broadband arrival before delay deadline cancels enable' 0 $diagWlan.RadioEnableCount
+    Assert-Equal 'broadband arrival sets SkippedBroadband' 'SkippedBroadband' (Read-WorkerState $state).wlanStatus
+
+    # Failure backoff (60s) separated from user delay (5s): real failure waits 60s, then retries without adding extra 5s
+    $state = New-WorkerState 'v1013-delay-vs-failure-backoff'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 5
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $diagWlan.EnableAccepted = $false
+    $diagWlan.EnableOutcomeCode = 'AccessDenied'
+    $diagWlan.EnableWin32Error = 5
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; EnablesAt35s = -1 }
+    # Iter 1 (t=0): starts 5s delay. Iter 2 (t=5s): tries & fails (AccessDenied -> 60s backoff until t=65s).
+    # Iter 3 (t=35s): still in 60s failure backoff (0 extra tries). Iter 4 (t=65s): backoff expires -> retries directly (2nd try)!
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 4 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if ($ctx.Elapsed -eq 35100 -and $ctx.EnablesAt35s -lt 0) { $ctx.EnablesAt35s = $diagWlan.RadioEnableCount }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $ws = Read-WorkerState $state
+    Assert-Equal 'failure backoff holds at 1 try during 60s window' 1 $ctx.EnablesAt35s
+    Assert-Equal 'failure backoff retries directly after 60s without extra 5s' 2 $diagWlan.RadioEnableCount
+    Assert-Equal 'failure backoff increments real failure count' 2 $ws.wlanRadioEnableFailures
+    Assert-Equal 'failure backoff status RadioEnableFailed' 'RadioEnableFailed' $ws.wlanStatus
+
+    # P. Requirement 2: External recovery with route updates worker-state.json wlanRadioState=On (no manual retry) AND handles turn-off AGAIN
+    $state = New-WorkerState 'v1013-external-recovery-sync-and-reoff'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 15
+    $mutRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($route)
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ctx = @{
+        Clock = [DateTime]::UtcNow; Elapsed = [long]0; Phase = 0
+        SnapOff = $null; SnapRecovered = $null; SnapReOff = $null
+    }
+    # Iter 1 (t=0): routed + Radio On
+    # Iter 2 (t=30s): SoftwareOff + NoUsableRoute -> enters 15s delay (deadline t=45s), wlanRadioState=SoftwareOff
+    # Before t=45s (at t=35s): external switch turns Radio On + route recovers (InternetAvailable) + Network event
+    # Iter 3 (t=37.5s): routed + Radio On -> MUST update worker-state.json wlanRadioState=On & log Radio/On without manual retry!
+    # At t=42s: external switch turns SoftwareOff AGAIN + NoUsableRoute + Network event
+    # Iter 4 (t=44.5s): NoUsableRoute + SoftwareOff -> enters fresh 15s delay (deadline t=59.5s), wlanRadioState=SoftwareOff
+    # Iter 5 (t=59.5s): delay expires -> calls TryEnableSoftwareRadio once!
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutRoute -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 5 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if ($ctx.Phase -eq 0 -and $ctx.Elapsed -ge 10000) {
+                $ctx.Phase = 1
+                $mutRoute.Current = $down
+                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+                $diagWlan.ProbeAnyReady = $false
+            } elseif ($ctx.Phase -eq 1 -and $ctx.Elapsed -ge 35000) {
+                $ctx.Phase = 2
+                $ctx.SnapOff = Read-WorkerState $state
+                $mutRoute.Current = $route
+                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                $diagWlan.ProbeAnyReady = $true
+                return 'Network'
+            } elseif ($ctx.Phase -eq 2 -and $ctx.Elapsed -ge 42000) {
+                $ctx.Phase = 3
+                $ctx.SnapRecovered = Read-WorkerState $state
+                $mutRoute.Current = $down
+                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+                $diagWlan.ProbeAnyReady = $false
+                return 'Network'
+            } elseif ($ctx.Phase -eq 3 -and $ctx.Elapsed -ge 46000 -and $null -eq $ctx.SnapReOff) {
+                $ctx.SnapReOff = Read-WorkerState $state
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $wsFinal = Read-WorkerState $state
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+    Assert-Equal 'external recovery phase1 SoftwareOff recorded' 'SoftwareOff' $ctx.SnapOff.wlanRadioState
+    Assert-Equal 'external recovery phase2 updates wlanRadioState to On without manual retry' 'On' $ctx.SnapRecovered.wlanRadioState
+    Assert-Equal 'external recovery phase2 clears wlanStatus to Idle' 'Idle' $ctx.SnapRecovered.wlanStatus
+    Assert-Equal 'external recovery phase2 sets NetworkRecovered' 'NetworkRecovered' $ctx.SnapRecovered.wlanReason
+    Assert-Equal 'external recovery phase2 clears delay phase' 'Idle' $ctx.SnapRecovered.wlanAutoEnablePhase
+    Assert-Equal 'external recovery phase2 clears nextAttemptUtc' '' $ctx.SnapRecovered.wlanRadioEnableNextAttemptUtc
+    Assert-Equal 're-off after recovery sets wlanRadioState SoftwareOff' 'SoftwareOff' $ctx.SnapReOff.wlanRadioState
+    Assert-Equal 're-off after recovery enters fresh user delay' 'SoftwareRadioOffAutoEnableDelay' $ctx.SnapReOff.wlanReason
+    Assert-Equal 're-off after recovery enables at fresh deadline' 1 $diagWlan.RadioEnableCount
+    Assert-Equal 're-off final status EnablingRadio' 'EnablingRadio' $wsFinal.wlanStatus
+    $syncEvents = @(Read-ActivityEvents $state)
+    Assert-Equal 'activity log matches state with two Radio/SoftwareOff events' 2 @($syncEvents -eq 'Radio/SoftwareOff/Auto').Count
+    Assert-Equal 'activity log matches state with two Radio/On events' 2 @($syncEvents -eq 'Radio/On/Auto').Count
+
+    # Q. Requirement 2: Wired recovery while Wi-Fi stays SoftwareOff MUST NOT misjudge radio as On; turning Wi-Fi On while wired updates state without control action
+    $state = New-WorkerState 'v1013-wired-recovery-wifi-still-off'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 30
+    $mutRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($down)
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Stage = 0; SnapWiredOff = $null }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutRoute -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 3 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if ($ctx.Stage -eq 0 -and $ctx.Elapsed -ge 5000) {
+                $ctx.Stage = 1
+                # Wired Ethernet connects while Wi-Fi switch stays SoftwareOff
+                $mutRoute.Current = $route
+                return 'Network'
+            } elseif ($ctx.Stage -eq 1 -and $ctx.Elapsed -ge 15000) {
+                $ctx.Stage = 2
+                $ctx.SnapWiredOff = Read-WorkerState $state
+                # Now user flips Wi-Fi switch On while staying on wired Ethernet
+                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                $diagWlan.ProbeAnyReady = $true
+                return 'Network'
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $wsWiredOn = Read-WorkerState $state
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+    Assert-Equal 'wired recovery keeps wlanRadioState SoftwareOff (never falsely On)' 'SoftwareOff' $ctx.SnapWiredOff.wlanRadioState
+    Assert-Equal 'wired recovery sets Idle NetworkRecovered' 'NetworkRecovered' $ctx.SnapWiredOff.wlanReason
+    Assert-Equal 'wired wifi turned On updates wlanRadioState to On' 'On' $wsWiredOn.wlanRadioState
+    Assert-Equal 'wired wifi state sync triggers zero radio enables' 0 $diagWlan.RadioEnableCount
+    Assert-Equal 'wired wifi state sync triggers zero connect calls' 0 $diagWlan.RequestCount
+
+    # R. Requirement 2: Invalid/throwing probe & read-only Detect do not break state, delay schedule, or policy
+    $state = New-WorkerState 'v1013-invalid-probe-and-readonly-detect'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 15
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $roInst = [Guid]::NewGuid().ToString('N')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Step = 0; SnapAfterThrow = $null; SnapAfterDetect = $null }
+    # Iter 1 (t=0): SoftwareOff -> starts 15s delay (nextCheck=15000)
+    # At t=3s: ThrowOnProbe=$true + Network event -> Iter 2 (t=5.5s): probe throws -> must keep SoftwareOff, 0 connects, nextCheck=15000!
+    # At t=8s: ThrowOnProbe=$false + send Detect -> Iter 3 (t=8s): read-only Detect -> must NOT enable, nextCheck STILL 15000!
+    # Iter 4 (t=15s): deadline expires -> enables once!
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 4 -InstanceId $roInst `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if ($ctx.Step -eq 0 -and $ctx.Elapsed -ge 3000) {
+                $ctx.Step = 1
+                $diagWlan.ThrowOnProbe = $true
+                return 'Network'
+            } elseif ($ctx.Step -eq 1 -and $ctx.Elapsed -ge 8000) {
+                $ctx.Step = 2
+                $ctx.SnapAfterThrow = Read-WorkerState $state
+                $diagWlan.ThrowOnProbe = $false
+                $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                    -Action Detect -TargetInstanceId $roInst -Clock { $ctx.Clock }
+            } elseif ($ctx.Step -eq 2 -and $ctx.Elapsed -ge 10000 -and $null -eq $ctx.SnapAfterDetect) {
+                $ctx.SnapAfterDetect = Read-WorkerState $state
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $wsAfterAll = Read-WorkerState $state
+    Assert-Equal 'throwing probe preserves wlanRadioState SoftwareOff' 'SoftwareOff' $ctx.SnapAfterThrow.wlanRadioState
+    Assert-Equal 'throwing probe preserves 15s delay schedule' 15000 $ctx.SnapAfterThrow.nextCheckElapsedMs
+    Assert-Equal 'throwing probe never blindly connects' 0 $diagWlan.RequestCount
+    Assert-Equal 'read-only Detect preserves 15s delay schedule' 15000 $ctx.SnapAfterDetect.nextCheckElapsedMs
+    Assert-Equal 'delay still fires cleanly at exact 15s after throw and Detect' 15000 $wsAfterAll.lastCheckElapsedMs
+    Assert-Equal 'delay enables once after throw and Detect' 1 $diagWlan.RadioEnableCount
+
+    # S. Switching targetWifiProfile during active delay resets the delay cleanly for the new target
+    $state = New-WorkerState 'v1013-target-change-resets-delay'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 15
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Switched = $false; SnapAfterSwitch = $null }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 3 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if (-not $ctx.Switched -and $ctx.Elapsed -ge 5000) {
+                $ctx.Switched = $true
+                Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi-B' $true 15
+                return 'Network'
+            }
+            if ($ctx.Switched -and $ctx.Elapsed -ge 8000 -and $null -eq $ctx.SnapAfterSwitch) {
+                $ctx.SnapAfterSwitch = Read-WorkerState $state
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $wsSwitch = Read-WorkerState $state
+    Assert-Equal 'target change restarts 15s delay from switch check (22500ms)' 22500 $ctx.SnapAfterSwitch.nextCheckElapsedMs
+    Assert-Equal 'target change fires at new deadline' 22500 $wsSwitch.lastCheckElapsedMs
+    Assert-Equal 'target change enables with new profile' 'Synthetic-WiFi-B' $diagWlan.LastEnableProfile
+    Assert-Equal 'target change enables once' 1 $diagWlan.RadioEnableCount
+
+    # T. AirplaneMode turning On before delay deadline cancels enable cleanly
+    $state = New-WorkerState 'v1013-airplane-mode-cancels-delay'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 10
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0 }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 2 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if ($ctx.Elapsed -ge 5000) { $diagWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $wsAir = Read-WorkerState $state
+    Assert-Equal 'airplane mode before delay deadline zero enables' 0 $diagWlan.RadioEnableCount
+    Assert-Equal 'airplane mode before delay deadline phase BlockedAirplaneMode' 'BlockedAirplaneMode' $wsAir.wlanAutoEnablePhase
+
+    # U. Read-only Detect on routed recovery updates wlanRadioState without prematurely clearing policy state
+    $state = New-WorkerState 'v1013-detect-routed-readonly-policy'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 30
+    $mutRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($down)
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlan.ProbeAnyReady = $false
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $roRouteInst = [Guid]::NewGuid().ToString('N')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Sent = $false; SnapAfterDetect = $null }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutRoute -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 3 -InstanceId $roRouteInst `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
+            $ctx.Elapsed += $Ms
+            if (-not $ctx.Sent -and $ctx.Elapsed -ge 5000) {
+                $ctx.Sent = $true
+                $mutRoute.Current = $route
+                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                $diagWlan.ProbeAnyReady = $true
+                $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                    -Action Detect -TargetInstanceId $roRouteInst -Clock { $ctx.Clock }
+            } elseif ($ctx.Sent -and $ctx.Elapsed -ge 8000 -and $null -eq $ctx.SnapAfterDetect) {
+                $ctx.SnapAfterDetect = Read-WorkerState $state
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $wsAfterAuto = Read-WorkerState $state
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+    Assert-Equal 'routed Detect observes wlanRadioState On' 'On' $ctx.SnapAfterDetect.wlanRadioState
+    Assert-Equal 'routed Detect preserves policy wlanStatus RadioOff' 'RadioOff' $ctx.SnapAfterDetect.wlanStatus
+    Assert-Equal 'routed Detect preserves scheduled check' 30000 $ctx.SnapAfterDetect.nextCheckElapsedMs
+    Assert-Equal 'subsequent auto check transitions policy to Idle NetworkRecovered' 'NetworkRecovered' $wsAfterAuto.wlanReason
+    Assert-Equal 'subsequent auto check keeps wlanRadioState On' 'On' $wsAfterAuto.wlanRadioState
 
     $loginEntry = Get-Command (Join-Path $repoRoot 'src\Login.ps1')
     $workerEntry = Get-Command (Join-Path $repoRoot 'src\Worker.ps1')

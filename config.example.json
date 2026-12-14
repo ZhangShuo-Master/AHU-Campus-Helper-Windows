@@ -10,6 +10,7 @@
     "checkAfterResume": true,
     "reconnectWifi": false,
     "autoEnableWifiWhenNoBroadband": false,
+    "autoEnableWifiDelaySeconds": 0,
     "targetWifiProfile": ""
   },
   "app": {

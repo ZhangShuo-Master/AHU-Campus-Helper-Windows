@@ -77,7 +77,9 @@ namespace AHU.CampusNetwork.Tray
             { "WifiPolicy.OtherNetwork", "已有其他网络连接，不切换 Wi-Fi" },
             { "WifiPolicy.SkippedPaused", "自动连接未运行，跳过 Wi-Fi 重连" },
             { "WifiPolicy.SoftwareRadioOff", "Wi-Fi 已关闭，本次未自动打开" },
+            { "WifiPolicy.SoftwareRadioOffAutoEnableDelay", "Wi-Fi 已关闭，按设置延时等待自动开启" },
             { "WifiPolicy.SoftwareRadioOffManualCooldown", "Wi-Fi 刚关闭，稍后再尝试打开" },
+            { "WifiPolicy.WaitingRadioOn", "已请求打开 Wi-Fi，等待系统确认开关状态" },
             { "WifiPolicy.RadioEnableTimeout", "等待 Wi-Fi 开关打开超时，稍后重试" },
             { "WifiPolicy.Cooldown", "等待下一次 Wi-Fi 重试" },
             { "WifiPolicy.RadioOnWaitingConnect", "Wi-Fi 已打开，等待下次连接" },
@@ -310,6 +312,12 @@ namespace AHU.CampusNetwork.Tray
                 window.filter.SelectedIndex = 2;
                 results["activityFilter"] = window.grid.Items.Count == 1 &&
                     ((ActivityEntry)window.grid.Items[0]).Message.Contains("开关已关闭");
+                var delayEntry = ActivityEntry.Parse(json, json.Serialize(new { timeUtc = now.ToString("o"), component = "Activity",
+                    @event = "WifiPolicy", fields = new { status = "SoftwareRadioOffAutoEnableDelay", result = "Auto" } }));
+                var waitingEntry = ActivityEntry.Parse(json, json.Serialize(new { timeUtc = now.ToString("o"), component = "Activity",
+                    @event = "WifiPolicy", fields = new { status = "WaitingRadioOn", result = "Auto" } }));
+                results["activityAutoEnableDelayTraceable"] = delayEntry != null && delayEntry.Message.Contains("延时等待自动开启") &&
+                    waitingEntry != null && waitingEntry.Message.Contains("等待系统确认");
             }
             finally
             {

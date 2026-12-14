@@ -22,6 +22,7 @@ function New-DefaultCampusConfig {
             checkAfterResume = $true
             reconnectWifi = $false
             autoEnableWifiWhenNoBroadband = $false
+            autoEnableWifiDelaySeconds = 0
             targetWifiProfile = ''
         }
         App = [pscustomobject]@{
@@ -68,6 +69,7 @@ function Get-CampusConfig {
             retryMaxSeconds = @(1, 86400)
             requestTimeoutSeconds = @(1, 60)
             networkReadyTimeoutSeconds = @(1, 3600)
+            autoEnableWifiDelaySeconds = @(0, 3600)
         }
         foreach ($name in $integerRules.Keys) {
             if ($null -ne $raw.worker.PSObject.Properties[$name]) {

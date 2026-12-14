@@ -85,6 +85,9 @@ try {
     Assert-Equal 'loginScriptEnabled saved in app' $true $ui.loginScriptInApp
     Assert-Equal 'autoEnableWifiWhenNoBroadband control present' $true $ui.autoEnableControlExists
     Assert-Equal 'autoEnableWifiWhenNoBroadband saved default false' $true $ui.autoEnableSavedDefaultFalse
+    Assert-Equal 'autoEnableWifiDelaySeconds control present' $true $ui.autoEnableDelayControlExists
+    Assert-Equal 'autoEnableWifiDelaySeconds saved default 0' $true $ui.autoEnableDelaySavedDefaultZero
+    Assert-Equal 'autoEnableWifiDelaySeconds linkage, roundtrip, and validation' $true $ui.autoEnableDelayLinkageAndRoundtrip
     Assert-Equal 'settings unknown top-level field preserved' $true $ui.unknownFieldPreserved
     Assert-Equal 'settings unknown nested field preserved' $true $ui.unknownNestedFieldPreserved
     Assert-Equal 'settings legacy config compatible' $true $ui.legacyConfigCompatible
@@ -108,6 +111,7 @@ try {
     Assert-Equal 'status troubleshooting collapsed by default' $true $ui.statusTroubleshootingCollapsedByDefault
     Assert-Equal 'local activity timeline and truncated row handling' $true $ui.activityTimeline
     Assert-Equal 'filter includes archived radio events' $true $ui.activityFilter
+    Assert-Equal 'activity delay and waiting radio entries traceable' $true $ui.activityAutoEnableDelayTraceable
     Assert-Equal 'status scrollable and resizable' $true $ui.statusScrollableAndResizable
     Assert-Equal 'status ExternalAvailable honest and never claims campus logged in' $true $ui.statusExternalAvailableHonest
     Assert-Equal 'status OnlineExternalFailure clearly states external failure' $true $ui.statusOnlineExternalFailureClear
@@ -121,6 +125,7 @@ try {
     Assert-Equal 'tray status AccessDenied chinese' $true $ui.statusAccessDenied
     Assert-Equal 'tray status SystemRejected chinese' $true $ui.statusSystemRejected
     Assert-Equal 'tray status AirplaneModeOn chinese' $true $ui.statusAirplaneMode
+    Assert-Equal 'tray status auto-enable delay and recovery radio state' $true $ui.statusAutoEnableDelayAndRecovery
     Assert-Equal 'refresh button reads real state' $true $ui.refreshReadsState
     Assert-Equal 'single left click reopens a closed status window' $true $ui.closeReopen
     Assert-Equal 'single left click restores the same minimized window' $true $ui.trayLeftClickRestores

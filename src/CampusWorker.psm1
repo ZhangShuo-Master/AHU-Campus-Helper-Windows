@@ -38,21 +38,26 @@ function Invoke-CampusWlanRadioProbe {
         try {
             $probe = $WlanReconnector.ProbeRadioStateForProfile($ProfileName)
             if ($null -ne $probe) {
+                $stateText = [string]$probe.RadioState
                 return [pscustomobject]@{
                     Supported = $true
-                    RadioState = [string]$probe.RadioState
+                    Succeeded = $true
+                    RadioCredible = ($stateText -ne 'Unknown')
+                    RadioState = $stateText
                     AirplaneMode = [string]$probe.AirplaneMode
                     Win32Error = [uint32]$probe.Win32Error
                     InterfaceCount = [int]$probe.InterfaceCount
                     AnyInterfaceReady = [bool]$probe.AnyInterfaceReady
                     TargetProfileChecked = [bool]$probe.TargetProfileChecked
                     TargetProfileFound = [bool]$probe.TargetProfileFound
-                    DetailCode = if ($probe.DetailCode) { [string]$probe.DetailCode } else { [string]$probe.RadioState }
+                    DetailCode = if ($probe.DetailCode) { [string]$probe.DetailCode } else { $stateText }
                 }
             }
         } catch {
             return [pscustomobject]@{
                 Supported = $true
+                Succeeded = $false
+                RadioCredible = $false
                 RadioState = 'Unknown'
                 AirplaneMode = 'Unknown'
                 Win32Error = [uint32]0
@@ -68,24 +73,29 @@ function Invoke-CampusWlanRadioProbe {
         try {
             $probe = $WlanReconnector.ProbeRadioState()
             if ($null -ne $probe) {
+                $stateText = [string]$probe.RadioState
                 $airMode = if ($null -ne $probe.PSObject.Properties['AirplaneMode']) { [string]$probe.AirplaneMode } else { 'Unknown' }
                 $profChecked = if ($null -ne $probe.PSObject.Properties['TargetProfileChecked']) { [bool]$probe.TargetProfileChecked } else { $false }
                 $profFound = if ($null -ne $probe.PSObject.Properties['TargetProfileFound']) { [bool]$probe.TargetProfileFound } else { $false }
                 return [pscustomobject]@{
                     Supported = $true
-                    RadioState = [string]$probe.RadioState
+                    Succeeded = $true
+                    RadioCredible = ($stateText -ne 'Unknown')
+                    RadioState = $stateText
                     AirplaneMode = $airMode
                     Win32Error = [uint32]$probe.Win32Error
                     InterfaceCount = [int]$probe.InterfaceCount
                     AnyInterfaceReady = [bool]$probe.AnyInterfaceReady
                     TargetProfileChecked = $profChecked
                     TargetProfileFound = $profFound
-                    DetailCode = if ($probe.DetailCode) { [string]$probe.DetailCode } else { [string]$probe.RadioState }
+                    DetailCode = if ($probe.DetailCode) { [string]$probe.DetailCode } else { $stateText }
                 }
             }
         } catch {
             return [pscustomobject]@{
                 Supported = $true
+                Succeeded = $false
+                RadioCredible = $false
                 RadioState = 'Unknown'
                 AirplaneMode = 'Unknown'
                 Win32Error = [uint32]0
@@ -99,6 +109,8 @@ function Invoke-CampusWlanRadioProbe {
     }
     return [pscustomobject]@{
         Supported = $false
+        Succeeded = $false
+        RadioCredible = $false
         RadioState = 'Unknown'
         AirplaneMode = 'Unknown'
         Win32Error = [uint32]0
@@ -435,10 +447,15 @@ function Start-CampusWorker {
         $nextTargetRefresh = 0
         $targetVersion = ''
         $lastAutoEnableOption = $false
+        $lastAutoEnableDelaySeconds = 0
         $lastKnownRadioState = 'Unknown'
         $radioEnablePending = $false
         $radioEnableRequestedElapsed = [long]::MinValue
         $radioEnableDeadlineElapsed = [long]0
+        $radioEnableDelayActive = $false
+        $radioEnableDelayStartElapsed = [long]-1
+        $radioEnableDelayUntilElapsed = [long]0
+        $radioEnableDelayCompleted = $false
         $radioEnableFailures = 0
         $radioEnableCooldownUntilElapsed = [long]0
         $lastAutoEnabledConfirmed = $false
@@ -467,6 +484,7 @@ function Start-CampusWorker {
             wlanRadioState = 'Unknown'
             wlanNextAttemptUtc = ''
             wlanAutoEnablePhase = 'Idle'
+            wlanAutoEnableDelaySeconds = 0
             wlanRadioEnableFailures = 0
             wlanRadioEnableLastAttemptUtc = ''
             wlanRadioEnableNextAttemptUtc = ''
@@ -645,14 +663,20 @@ function Start-CampusWorker {
                     elseif ($retention -eq 'Unavailable' -and $targetToKeep) { Write-CampusActivity $journal WifiTarget Unavailable -Changed }
                 }
                 $currentAutoEnable = if ($null -ne $effectiveConfig -and $null -ne $effectiveConfig.Worker -and $null -ne $effectiveConfig.Worker.PSObject.Properties['autoEnableWifiWhenNoBroadband']) { [bool]$effectiveConfig.Worker.autoEnableWifiWhenNoBroadband } else { $false }
-                if ($configReliable -and $currentTargetProfile -cne $lastWlanTargetProfile) {
+                $currentAutoEnableDelaySeconds = if ($null -ne $effectiveConfig -and $null -ne $effectiveConfig.Worker -and $null -ne $effectiveConfig.Worker.PSObject.Properties['autoEnableWifiDelaySeconds']) { [int]$effectiveConfig.Worker.autoEnableWifiDelaySeconds } else { 0 }
+                $state.wlanAutoEnableDelaySeconds = $currentAutoEnableDelaySeconds
+                if ($configReliable -and -not $readOnlyThisCheck -and $currentTargetProfile -cne $lastWlanTargetProfile) {
                     $hadPreviousProfile = -not [string]::IsNullOrEmpty($lastWlanTargetProfile)
                     $lastWlanTargetProfile = $currentTargetProfile
                     $wlanFailures = 0
                     $wlanCooldownUntilElapsed = 0
                     $radioEnablePending = $false
+                    $radioEnableDelayActive = $false
+                    $radioEnableDelayStartElapsed = [long]-1
+                    $radioEnableDelayUntilElapsed = [long]0
+                    $radioEnableDelayCompleted = $false
                     $radioEnableFailures = 0
-                    $radioEnableCooldownUntilElapsed = 0
+                    $radioEnableCooldownUntilElapsed = [long]0
                     $lastAutoEnabledConfirmed = $false
                     $state.wlanFailures = 0
                     $state.wlanNextAttemptUtc = ''
@@ -666,83 +690,117 @@ function Start-CampusWorker {
                         $state.lastWlanOutcome = ''
                     }
                 }
-                if ($configReliable -and $currentAutoEnable -ne $lastAutoEnableOption) {
+                if ($configReliable -and -not $readOnlyThisCheck -and $currentAutoEnable -ne $lastAutoEnableOption) {
                     $lastAutoEnableOption = $currentAutoEnable
                     $radioEnablePending = $false
+                    $radioEnableDelayActive = $false
+                    $radioEnableDelayStartElapsed = [long]-1
+                    $radioEnableDelayUntilElapsed = [long]0
+                    $radioEnableDelayCompleted = $false
                     $radioEnableFailures = 0
-                    $radioEnableCooldownUntilElapsed = 0
+                    $radioEnableCooldownUntilElapsed = [long]0
                     $lastAutoEnabledConfirmed = $false
                     $state.wlanRadioEnableFailures = 0
                     $state.wlanRadioEnableNextAttemptUtc = ''
-                    if (-not $currentAutoEnable -and $state.wlanStatus -in @('EnablingRadio', 'RadioOnWaitingConnect', 'RadioEnableFailed')) {
+                    if (-not $currentAutoEnable -and ($state.wlanStatus -in @('EnablingRadio', 'RadioOnWaitingConnect', 'RadioEnableFailed') -or ($state.wlanStatus -eq 'RadioOff' -and $state.wlanReason -eq 'SoftwareRadioOffAutoEnableDelay'))) {
                         $state.wlanStatus = 'Idle'
                         $state.wlanReason = 'None'
                         $state.wlanAutoEnablePhase = 'Idle'
+                        $state.wlanNextAttemptUtc = ''
+                    }
+                }
+                if ($configReliable -and -not $readOnlyThisCheck -and $currentAutoEnableDelaySeconds -ne $lastAutoEnableDelaySeconds) {
+                    $lastAutoEnableDelaySeconds = $currentAutoEnableDelaySeconds
+                    if ($radioEnableDelayActive) {
+                        if ($currentAutoEnableDelaySeconds -le 0) {
+                            $radioEnableDelayActive = $false
+                            $radioEnableDelayStartElapsed = [long]-1
+                            $radioEnableDelayUntilElapsed = [long]0
+                        } else {
+                            $radioEnableDelayUntilElapsed = $radioEnableDelayStartElapsed + ([long]$currentAutoEnableDelaySeconds * 1000L)
+                        }
                     }
                 }
 
                 $radioEnableConfirmedThisCheck = $false
                 $radioProbe = $null
-                if ($detection.Kind -eq 'NoUsableRoute' -or $manualWlanThisCheck) {
+                $shouldProbeRadio = ($detection.Kind -eq 'NoUsableRoute' -or $manualWlanThisCheck -or
+                    $WlanReconnector -isnot [AHU.CampusNetwork.NativeCampusWlanReconnector] -or
+                    $RouteProvider -is [AHU.CampusNetwork.WindowsCampusRouteProvider])
+                if ($shouldProbeRadio) {
                     $radioProbe = Invoke-CampusWlanRadioProbe -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
-                    if ($radioProbe.Supported) {
-                        Write-CampusActivity $journal Radio $radioProbe.RadioState -Changed
-                        $state.wlanAirplaneMode = $radioProbe.AirplaneMode
-                        if ($lastKnownRadioState -in $radioOffStates -and $radioProbe.RadioState -eq 'On') {
+                    if ($radioProbe.Supported -and $radioProbe.Succeeded) {
+                        if ($radioProbe.AirplaneMode -ne 'Unknown' -or $state.wlanAirplaneMode -eq 'Unknown') {
+                            $state.wlanAirplaneMode = $radioProbe.AirplaneMode
+                        }
+                        if ($radioProbe.RadioCredible) {
+                            Write-CampusActivity $journal Radio $radioProbe.RadioState -Changed
+                            $state.wlanRadioState = $radioProbe.RadioState
+                            $manualWlanRadioState = $radioProbe.RadioState
                             if (-not $readOnlyThisCheck) {
-                                $wlanFailures = 0
-                                $wlanCooldownUntilElapsed = 0
-                                $state.wlanFailures = 0
-                                $state.wlanNextAttemptUtc = ''
-                                if ($radioEnablePending) {
-                                    $radioEnablePending = $false
+                                if ($lastKnownRadioState -in $radioOffStates -and $radioProbe.RadioState -eq 'On') {
+                                    $wlanFailures = 0
+                                    $wlanCooldownUntilElapsed = 0
+                                    $radioEnableDelayActive = $false
+                                    $radioEnableDelayStartElapsed = [long]-1
+                                    $radioEnableDelayUntilElapsed = [long]0
+                                    $radioEnableDelayCompleted = $false
                                     $radioEnableFailures = 0
-                                    $radioEnableCooldownUntilElapsed = $currentElapsed + 60000
-                                    $lastAutoEnabledConfirmed = $true
-                                    $radioEnableConfirmedThisCheck = $true
+                                    $radioEnableCooldownUntilElapsed = [long]0
+                                    $state.wlanFailures = 0
+                                    $state.wlanNextAttemptUtc = ''
                                     $state.wlanRadioEnableFailures = 0
                                     $state.wlanRadioEnableNextAttemptUtc = ''
-                                    $state.wlanAutoEnablePhase = 'RadioOnWaitingConnect'
-                                    try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnableConfirmed' -Fields @{ status = 'RadioOnWaitingConnect'; result = 'RadioOn'; reason = 'ConfirmedAfterAsyncEnable' } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                                    if ($radioEnablePending) {
+                                        $radioEnablePending = $false
+                                        $lastAutoEnabledConfirmed = $true
+                                        $radioEnableConfirmedThisCheck = $true
+                                        if ($detection.Kind -eq 'NoUsableRoute') {
+                                            $state.wlanAutoEnablePhase = 'RadioOnWaitingConnect'
+                                        }
+                                        try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnableConfirmed' -Fields @{ status = 'RadioOnWaitingConnect'; result = 'RadioOn'; reason = 'ConfirmedAfterAsyncEnable' } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                                    }
                                 }
+                                $lastKnownRadioState = $radioProbe.RadioState
                             }
-                        } elseif ($lastKnownRadioState -eq 'On' -and $radioProbe.RadioState -eq 'SoftwareOff' -and -not $radioEnablePending -and $currentAutoEnable -and -not $readOnlyThisCheck) {
-                            $radioEnableFailures++
-                            $manualOffBackoffMs = Get-CampusWlanBackoffMs $radioEnableFailures
-                            $radioEnableCooldownUntilElapsed = $currentElapsed + $manualOffBackoffMs
-                            $lastAutoEnabledConfirmed = $false
-                            $state.wlanRadioEnableFailures = $radioEnableFailures
-                            $state.wlanRadioEnableNextAttemptUtc = ConvertTo-UtcText ($currentTime.AddMilliseconds($manualOffBackoffMs))
+                        } else {
+                            if ($manualWlanThisCheck -and $state.wlanRadioState -eq 'Unknown') {
+                                $manualWlanRadioState = 'Unknown'
+                            }
+                            if ($detection.Kind -eq 'NoUsableRoute' -and $state.wlanRadioState -eq 'Unknown') {
+                                Write-CampusActivity $journal Radio 'Unknown' -Changed
+                            }
                         }
-                        if (-not $readOnlyThisCheck) {
-                            $lastKnownRadioState = $radioProbe.RadioState
-                        }
-                        $state.wlanRadioState = $radioProbe.RadioState
-                        $manualWlanRadioState = $radioProbe.RadioState
                     }
                 }
 
                 if ($detection.Kind -ne 'NoUsableRoute') {
-                    $hadWlanIssue = ($wlanFailures -gt 0 -or $wlanCooldownUntilElapsed -gt 0 -or $radioEnablePending -or $radioEnableFailures -gt 0 -or
-                        $state.wlanStatus -in @('RequestAccepted', 'Failed', 'Cooldown', 'RadioOff', 'Unavailable', 'ProfileNotFound', 'EnablingRadio', 'RadioOnWaitingConnect', 'RadioEnableFailed', 'SkippedBroadband'))
-                    $wlanFailures = 0
-                    $wlanCooldownUntilElapsed = 0
-                    $radioEnablePending = $false
-                    $radioEnableFailures = 0
-                    $radioEnableCooldownUntilElapsed = 0
-                    $lastAutoEnabledConfirmed = $false
-                    $state.wlanFailures = 0
-                    $state.wlanNextAttemptUtc = ''
-                    $state.wlanRadioEnableFailures = 0
-                    $state.wlanRadioEnableNextAttemptUtc = ''
-                    $state.wlanAutoEnablePhase = 'Idle'
-                    $state.broadbandState = 'None'
-                    if ($hadWlanIssue) {
-                        $state.wlanStatus = 'Idle'
-                        $state.wlanReason = 'NetworkRecovered'
-                    } elseif ($state.wlanStatus -ne 'Idle') {
-                        $state.wlanStatus = 'Idle'
-                        $state.wlanReason = 'None'
+                    if (-not $readOnlyThisCheck) {
+                        $hadWlanIssue = ($wlanFailures -gt 0 -or $wlanCooldownUntilElapsed -gt 0 -or $radioEnablePending -or $radioEnableDelayActive -or $radioEnableFailures -gt 0 -or
+                            $state.wlanStatus -in @('RequestAccepted', 'Failed', 'Cooldown', 'RadioOff', 'Unavailable', 'ProfileNotFound', 'EnablingRadio', 'RadioOnWaitingConnect', 'RadioEnableFailed', 'SkippedBroadband'))
+                        $wlanFailures = 0
+                        $wlanCooldownUntilElapsed = 0
+                        $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
+                        $radioEnableFailures = 0
+                        $radioEnableCooldownUntilElapsed = [long]0
+                        $lastAutoEnabledConfirmed = $false
+                        $state.wlanFailures = 0
+                        $state.wlanNextAttemptUtc = ''
+                        $state.wlanRadioEnableFailures = 0
+                        $state.wlanRadioEnableNextAttemptUtc = ''
+                        $state.wlanAutoEnablePhase = 'Idle'
+                        $state.broadbandState = 'None'
+                        if ($hadWlanIssue) {
+                            $state.wlanStatus = 'Idle'
+                            $state.wlanReason = 'NetworkRecovered'
+                        } elseif ($state.wlanStatus -ne 'Idle') {
+                            $state.wlanStatus = 'Idle'
+                            $state.wlanReason = 'None'
+                        }
                     }
                     if ($manualWlanThisCheck) {
                         if ($detection.Kind -eq 'CandidateForRecheck') {
@@ -758,12 +816,20 @@ function Start-CampusWorker {
                     $state.broadbandState = $networkUsage.Kind
                     if (-not $configReliable) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $manualWlanOutcome = 'ConfigUnreliable'
                         $manualWlanReason = 'ConfigUnreliable'
                         $state.wlanStatus = 'Unavailable'
                         $state.wlanReason = 'ConfigUnreliable'
                     } elseif (-not $effectiveConfig.Worker.reconnectWifi) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $manualWlanOutcome = 'Disabled'
                         $manualWlanReason = 'WlanDisabled'
                         $state.wlanStatus = 'Disabled'
@@ -771,6 +837,10 @@ function Start-CampusWorker {
                         $state.wlanNextAttemptUtc = ''
                     } elseif ([string]::IsNullOrWhiteSpace($currentTargetProfile)) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $manualWlanOutcome = 'NoTargetProfile'
                         $manualWlanReason = 'NoTargetProfile'
                         $state.wlanStatus = 'NoTargetProfile'
@@ -780,8 +850,12 @@ function Start-CampusWorker {
                         $wlanFailures = 0
                         $wlanCooldownUntilElapsed = 0
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $radioEnableFailures = 0
-                        $radioEnableCooldownUntilElapsed = 0
+                        $radioEnableCooldownUntilElapsed = [long]0
                         $lastAutoEnabledConfirmed = $false
                         $state.wlanFailures = 0
                         $state.wlanNextAttemptUtc = ''
@@ -792,8 +866,12 @@ function Start-CampusWorker {
                         $state.wlanStatus = if ($networkUsage.HasActiveBroadband) { 'SkippedBroadband' } else { 'SkippedOtherNetwork' }
                         $state.wlanReason = $networkUsage.DetailCode
                         $state.wlanAutoEnablePhase = if ($networkUsage.HasActiveBroadband -or $networkUsage.StatusUnknown) { 'DeferredBroadband' } else { 'DeferredOtherNetwork' }
-                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.AirplaneMode -eq 'On') {
+                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.Succeeded -and $radioProbe.AirplaneMode -eq 'On') {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $manualWlanOutcome = 'AirplaneModeOn'
                         $manualWlanReason = 'AirplaneModeOn'
                         $manualWlanWin32Error = $radioProbe.Win32Error
@@ -802,7 +880,7 @@ function Start-CampusWorker {
                         $state.wlanAutoEnablePhase = 'BlockedAirplaneMode'
                         $state.lastWlanOutcome = 'RadioOff'
                         $state.wlanNextAttemptUtc = ''
-                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and ($radioProbe.RadioState -in $radioOffStates -or -not $radioProbe.AnyInterfaceReady)) {
+                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.Succeeded -and ($radioProbe.RadioState -in $radioOffStates -or -not $radioProbe.AnyInterfaceReady)) {
                         $manualWlanOutcome = $radioProbe.DetailCode
                         $manualWlanReason = $radioProbe.DetailCode
                         $manualWlanWin32Error = $radioProbe.Win32Error
@@ -870,34 +948,58 @@ function Start-CampusWorker {
                     $proceedToConnect = $false
                     if (-not $configReliable) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $state.wlanStatus = 'Unavailable'
                         $state.wlanReason = 'ConfigUnreliable'
                         $state.wlanAutoEnablePhase = 'Idle'
                         $state.wlanNextAttemptUtc = ''
+                        $state.wlanRadioEnableNextAttemptUtc = ''
                     } elseif (-not $effectiveConfig.Worker.enabled -or $automaticPaused) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $state.wlanStatus = 'SkippedPaused'
                         $state.wlanReason = 'WorkerPaused'
                         $state.wlanAutoEnablePhase = 'Idle'
                         $state.wlanNextAttemptUtc = ''
+                        $state.wlanRadioEnableNextAttemptUtc = ''
                     } elseif (-not $effectiveConfig.Worker.reconnectWifi) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $state.wlanStatus = 'Disabled'
                         $state.wlanReason = 'WlanDisabled'
                         $state.wlanAutoEnablePhase = 'Idle'
                         $state.wlanNextAttemptUtc = ''
+                        $state.wlanRadioEnableNextAttemptUtc = ''
                     } elseif ([string]::IsNullOrWhiteSpace($currentTargetProfile)) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $state.wlanStatus = 'NoTargetProfile'
                         $state.wlanReason = 'NoTargetProfile'
                         $state.wlanAutoEnablePhase = 'Idle'
                         $state.wlanNextAttemptUtc = ''
+                        $state.wlanRadioEnableNextAttemptUtc = ''
                     } elseif ($networkUsage.HasOtherActiveNetwork) {
                         $wlanFailures = 0
                         $wlanCooldownUntilElapsed = 0
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $radioEnableFailures = 0
-                        $radioEnableCooldownUntilElapsed = 0
+                        $radioEnableCooldownUntilElapsed = [long]0
                         $lastAutoEnabledConfirmed = $false
                         $state.wlanFailures = 0
                         $state.wlanRadioEnableFailures = 0
@@ -906,28 +1008,43 @@ function Start-CampusWorker {
                         $state.wlanReason = $networkUsage.DetailCode
                         $state.wlanAutoEnablePhase = if ($networkUsage.HasActiveBroadband -or $networkUsage.StatusUnknown) { 'DeferredBroadband' } else { 'DeferredOtherNetwork' }
                         $state.wlanNextAttemptUtc = ''
-                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.AirplaneMode -eq 'On') {
+                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.Succeeded -and $radioProbe.AirplaneMode -eq 'On') {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $state.wlanStatus = 'RadioOff'
                         $state.wlanReason = 'AirplaneModeOn'
                         $state.wlanAutoEnablePhase = 'BlockedAirplaneMode'
                         $state.lastWlanOutcome = 'RadioOff'
                         $state.wlanNextAttemptUtc = ''
-                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.RadioState -in @('HardwareOff', 'NoInterface', 'ServiceUnavailable', 'AccessDenied')) {
+                        $state.wlanRadioEnableNextAttemptUtc = ''
+                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.Succeeded -and $radioProbe.RadioState -in @('HardwareOff', 'NoInterface', 'ServiceUnavailable', 'AccessDenied')) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $state.wlanStatus = if ($radioProbe.RadioState -eq 'HardwareOff') { 'RadioOff' } else { 'Unavailable' }
                         $state.wlanReason = $radioProbe.DetailCode
                         $state.wlanAutoEnablePhase = if ($radioProbe.RadioState -eq 'HardwareOff') { 'BlockedHardwareOff' } else { 'Idle' }
                         $state.lastWlanOutcome = $state.wlanStatus
                         $state.wlanNextAttemptUtc = ''
-                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.RadioState -eq 'SoftwareOff') {
+                        $state.wlanRadioEnableNextAttemptUtc = ''
+                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and $radioProbe.Succeeded -and $radioProbe.RadioState -eq 'SoftwareOff') {
                         if (-not $currentAutoEnable) {
                             $radioEnablePending = $false
+                            $radioEnableDelayActive = $false
+                            $radioEnableDelayStartElapsed = [long]-1
+                            $radioEnableDelayUntilElapsed = [long]0
+                            $radioEnableDelayCompleted = $false
                             $state.wlanStatus = 'RadioOff'
                             $state.wlanReason = 'SoftwareRadioOff'
                             $state.wlanAutoEnablePhase = 'Idle'
                             $state.lastWlanOutcome = 'RadioOff'
                             $state.wlanNextAttemptUtc = ''
+                            $state.wlanRadioEnableNextAttemptUtc = ''
                         } elseif ($radioEnablePending) {
                             if ($currentElapsed -lt $radioEnableDeadlineElapsed) {
                                 $state.wlanStatus = 'EnablingRadio'
@@ -937,6 +1054,10 @@ function Start-CampusWorker {
                                 $state.wlanNextAttemptUtc = ''
                             } else {
                                 $radioEnablePending = $false
+                                $radioEnableDelayActive = $false
+                                $radioEnableDelayStartElapsed = [long]-1
+                                $radioEnableDelayUntilElapsed = [long]0
+                                $radioEnableDelayCompleted = $true
                                 $radioEnableFailures++
                                 $radioBackoffMs = Get-CampusWlanBackoffMs $radioEnableFailures
                                 $radioEnableCooldownUntilElapsed = $currentElapsed + $radioBackoffMs
@@ -950,14 +1071,19 @@ function Start-CampusWorker {
                                 try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'RadioEnableFailed'; result = 'RadioEnableTimeout'; reason = 'RadioEnableTimeout'; attempts = $radioEnableFailures; errorType = 'Timeout' } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
                             }
                         } elseif ($currentElapsed -lt $radioEnableCooldownUntilElapsed) {
-                            if ($state.wlanStatus -ne 'RadioEnableFailed') {
-                                $state.wlanStatus = 'RadioOff'
-                                $state.wlanReason = if ($radioEnableFailures -gt 0) { 'SoftwareRadioOffManualCooldown' } else { 'SoftwareRadioOff' }
+                            $radioEnableDelayActive = $false
+                            if ($state.wlanStatus -notin @('RadioEnableFailed', 'ProfileNotFound')) {
+                                $state.wlanStatus = 'RadioEnableFailed'
+                                $state.wlanReason = 'RadioEnableFailed'
                                 $state.wlanAutoEnablePhase = 'Cooldown'
-                                $state.lastWlanOutcome = 'RadioOff'
+                                $state.lastWlanOutcome = 'RadioEnableFailed'
                             }
                             $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
                         } elseif ($radioProbe.TargetProfileChecked -and -not $radioProbe.TargetProfileFound) {
+                            $radioEnableDelayActive = $false
+                            $radioEnableDelayStartElapsed = [long]-1
+                            $radioEnableDelayUntilElapsed = [long]0
+                            $radioEnableDelayCompleted = $true
                             $radioEnableFailures++
                             $radioBackoffMs = Get-CampusWlanBackoffMs $radioEnableFailures
                             $radioEnableCooldownUntilElapsed = $currentElapsed + $radioBackoffMs
@@ -970,86 +1096,156 @@ function Start-CampusWorker {
                             $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
                             try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'ProfileNotFound'; result = 'ProfileNotFound'; reason = 'ProfileNotFound'; attempts = $radioEnableFailures; errorType = 'SoftwareOff' } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
                         } else {
-                            Write-CampusActivity $journal EnableRadio Requested
-                            $enableResult = Invoke-CampusWlanRadioEnable -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
-                            Write-CampusActivity $journal EnableRadio $enableResult.OutcomeCode
-                            if (-not $enableResult.Supported) {
-                                $state.wlanStatus = 'RadioOff'
-                                $state.wlanReason = 'SoftwareRadioOff'
-                                $state.wlanAutoEnablePhase = 'Idle'
-                                $state.lastWlanOutcome = 'RadioOff'
-                                $state.wlanNextAttemptUtc = ''
-                            } elseif ($enableResult.AlreadyOn) {
-                                Write-CampusActivity $journal Radio On -Changed
-                                $radioEnablePending = $false
-                                $lastKnownRadioState = 'On'
-                                $state.wlanRadioState = 'On'
-                                $radioEnableConfirmedThisCheck = $true
-                                $state.wlanAutoEnablePhase = 'RadioOnWaitingConnect'
-                                $proceedToConnect = $true
-                            } elseif ($enableResult.Accepted) {
-                                $radioEnablePending = $true
-                                $radioEnableRequestedElapsed = $currentElapsed
-                                $radioEnableDeadlineElapsed = $currentElapsed + $RadioEnableWaitTimeoutMs
-                                $state.wlanRadioEnableLastAttemptUtc = ConvertTo-UtcText $currentTime
-                                $state.wlanRadioEnableNextAttemptUtc = ''
-                                $state.wlanStatus = 'EnablingRadio'
-                                $state.wlanReason = 'RadioEnableRequested'
-                                $state.wlanAutoEnablePhase = 'EnablingRadio'
-                                $state.lastWlanOutcome = 'EnablingRadio'
-                                $state.wlanNextAttemptUtc = ''
-                                try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'EnablingRadio'; result = 'RadioEnableRequested'; reason = 'RadioEnableRequested'; attempts = $radioEnableFailures; errorType = 'Win32_0' } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
-                            } elseif ($enableResult.OutcomeCode -eq 'AirplaneModeOn') {
-                                $state.wlanAirplaneMode = 'On'
-                                $state.wlanStatus = 'RadioOff'
-                                $state.wlanReason = 'AirplaneModeOn'
-                                $state.wlanAutoEnablePhase = 'BlockedAirplaneMode'
-                                $state.lastWlanOutcome = 'RadioOff'
-                                $state.wlanNextAttemptUtc = ''
-                                try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'RadioOff'; result = 'AirplaneModeOn'; reason = 'AirplaneModeOn'; attempts = $radioEnableFailures; errorType = ('Win32_' + $enableResult.Win32Error) } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
-                            } elseif ($enableResult.OutcomeCode -eq 'HardwareRadioOff') {
-                                $lastKnownRadioState = 'HardwareOff'
-                                $state.wlanRadioState = 'HardwareOff'
-                                $state.wlanStatus = 'RadioOff'
-                                $state.wlanReason = 'HardwareRadioOff'
-                                $state.wlanAutoEnablePhase = 'BlockedHardwareOff'
-                                $state.lastWlanOutcome = 'RadioOff'
-                                $state.wlanNextAttemptUtc = ''
-                                try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'RadioOff'; result = 'HardwareRadioOff'; reason = 'HardwareRadioOff'; attempts = $radioEnableFailures; errorType = ('Win32_' + $enableResult.Win32Error) } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
-                            } elseif ($enableResult.OutcomeCode -eq 'ProfileNotFound') {
-                                $radioEnableFailures++
-                                $radioBackoffMs = Get-CampusWlanBackoffMs $radioEnableFailures
-                                $radioEnableCooldownUntilElapsed = $currentElapsed + $radioBackoffMs
-                                $state.wlanRadioEnableLastAttemptUtc = ConvertTo-UtcText $currentTime
-                                $state.wlanRadioEnableFailures = $radioEnableFailures
-                                $state.wlanRadioEnableNextAttemptUtc = ConvertTo-UtcText ($currentTime.AddMilliseconds($radioBackoffMs))
-                                $state.wlanStatus = 'ProfileNotFound'
-                                $state.wlanReason = 'ProfileNotFound'
-                                $state.wlanAutoEnablePhase = 'Failed'
-                                $state.lastWlanOutcome = 'ProfileNotFound'
-                                $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
-                                try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'ProfileNotFound'; result = 'ProfileNotFound'; reason = 'ProfileNotFound'; attempts = $radioEnableFailures; errorType = ('Win32_' + $enableResult.Win32Error) } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                            $shouldEnableRadio = $true
+                            if ($currentAutoEnableDelaySeconds -gt 0 -and -not $radioEnableDelayCompleted) {
+                                if (-not $radioEnableDelayActive) {
+                                    $radioEnableDelayActive = $true
+                                    $radioEnableDelayStartElapsed = $currentElapsed
+                                    $radioEnableDelayUntilElapsed = $currentElapsed + ([long]$currentAutoEnableDelaySeconds * 1000L)
+                                }
+                                if ($currentElapsed -lt $radioEnableDelayUntilElapsed) {
+                                    $shouldEnableRadio = $false
+                                    $remainingDelayMs = $radioEnableDelayUntilElapsed - $currentElapsed
+                                    $state.wlanStatus = 'RadioOff'
+                                    $state.wlanReason = 'SoftwareRadioOffAutoEnableDelay'
+                                    $state.wlanAutoEnablePhase = 'WaitingDelay'
+                                    $state.lastWlanOutcome = 'RadioOff'
+                                    $state.wlanRadioEnableNextAttemptUtc = ConvertTo-UtcText ($currentTime.AddMilliseconds($remainingDelayMs))
+                                    $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
+                                } else {
+                                    $radioEnableDelayActive = $false
+                                    $radioEnableDelayStartElapsed = [long]-1
+                                    $radioEnableDelayUntilElapsed = [long]0
+                                    $radioEnableDelayCompleted = $true
+                                }
                             } else {
-                                $radioEnableFailures++
-                                $radioBackoffMs = Get-CampusWlanBackoffMs $radioEnableFailures
-                                $radioEnableCooldownUntilElapsed = $currentElapsed + $radioBackoffMs
-                                $state.wlanRadioEnableLastAttemptUtc = ConvertTo-UtcText $currentTime
-                                $state.wlanRadioEnableFailures = $radioEnableFailures
-                                $state.wlanRadioEnableNextAttemptUtc = ConvertTo-UtcText ($currentTime.AddMilliseconds($radioBackoffMs))
-                                $state.wlanStatus = 'RadioEnableFailed'
-                                $state.wlanReason = $enableResult.OutcomeCode
-                                $state.wlanAutoEnablePhase = if ($enableResult.OutcomeCode -in @('AccessDenied', 'SystemRejected')) { $enableResult.OutcomeCode } else { 'Failed' }
-                                $state.lastWlanOutcome = 'RadioEnableFailed'
-                                $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
-                                try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'RadioEnableFailed'; result = $enableResult.OutcomeCode; reason = $enableResult.OutcomeCode; attempts = $radioEnableFailures; errorType = ('Win32_' + $enableResult.Win32Error) } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                                $radioEnableDelayActive = $false
+                                $radioEnableDelayStartElapsed = [long]-1
+                                $radioEnableDelayUntilElapsed = [long]0
                             }
+                            if ($shouldEnableRadio) {
+                                Write-CampusActivity $journal EnableRadio Requested
+                                $enableResult = Invoke-CampusWlanRadioEnable -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
+                                Write-CampusActivity $journal EnableRadio $enableResult.OutcomeCode
+                                if (-not $enableResult.Supported) {
+                                    $state.wlanStatus = 'RadioOff'
+                                    $state.wlanReason = 'SoftwareRadioOff'
+                                    $state.wlanAutoEnablePhase = 'Idle'
+                                    $state.lastWlanOutcome = 'RadioOff'
+                                    $state.wlanNextAttemptUtc = ''
+                                    $state.wlanRadioEnableNextAttemptUtc = ''
+                                } elseif ($enableResult.AlreadyOn) {
+                                    Write-CampusActivity $journal Radio On -Changed
+                                    $radioEnablePending = $false
+                                    $radioEnableDelayActive = $false
+                                    $radioEnableDelayStartElapsed = [long]-1
+                                    $radioEnableDelayUntilElapsed = [long]0
+                                    $radioEnableDelayCompleted = $false
+                                    $lastKnownRadioState = 'On'
+                                    $state.wlanRadioState = 'On'
+                                    $radioEnableConfirmedThisCheck = $true
+                                    $state.wlanAutoEnablePhase = 'RadioOnWaitingConnect'
+                                    $state.wlanRadioEnableNextAttemptUtc = ''
+                                    $proceedToConnect = $true
+                                } elseif ($enableResult.Accepted) {
+                                    $radioEnablePending = $true
+                                    $radioEnableDelayActive = $false
+                                    $radioEnableDelayStartElapsed = [long]-1
+                                    $radioEnableDelayUntilElapsed = [long]0
+                                    $radioEnableDelayCompleted = $true
+                                    $radioEnableRequestedElapsed = $currentElapsed
+                                    $radioEnableDeadlineElapsed = $currentElapsed + $RadioEnableWaitTimeoutMs
+                                    $state.wlanRadioEnableLastAttemptUtc = ConvertTo-UtcText $currentTime
+                                    $state.wlanRadioEnableNextAttemptUtc = ''
+                                    $state.wlanStatus = 'EnablingRadio'
+                                    $state.wlanReason = 'RadioEnableRequested'
+                                    $state.wlanAutoEnablePhase = 'EnablingRadio'
+                                    $state.lastWlanOutcome = 'EnablingRadio'
+                                    $state.wlanNextAttemptUtc = ''
+                                    try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'EnablingRadio'; result = 'RadioEnableRequested'; reason = 'RadioEnableRequested'; attempts = $radioEnableFailures; errorType = 'Win32_0' } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                                } elseif ($enableResult.OutcomeCode -eq 'AirplaneModeOn') {
+                                    $radioEnableDelayCompleted = $false
+                                    $state.wlanAirplaneMode = 'On'
+                                    $state.wlanStatus = 'RadioOff'
+                                    $state.wlanReason = 'AirplaneModeOn'
+                                    $state.wlanAutoEnablePhase = 'BlockedAirplaneMode'
+                                    $state.lastWlanOutcome = 'RadioOff'
+                                    $state.wlanNextAttemptUtc = ''
+                                    $state.wlanRadioEnableNextAttemptUtc = ''
+                                    try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'RadioOff'; result = 'AirplaneModeOn'; reason = 'AirplaneModeOn'; attempts = $radioEnableFailures; errorType = ('Win32_' + $enableResult.Win32Error) } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                                } elseif ($enableResult.OutcomeCode -eq 'HardwareRadioOff') {
+                                    $radioEnableDelayCompleted = $false
+                                    $lastKnownRadioState = 'HardwareOff'
+                                    $state.wlanRadioState = 'HardwareOff'
+                                    $state.wlanStatus = 'RadioOff'
+                                    $state.wlanReason = 'HardwareRadioOff'
+                                    $state.wlanAutoEnablePhase = 'BlockedHardwareOff'
+                                    $state.lastWlanOutcome = 'RadioOff'
+                                    $state.wlanNextAttemptUtc = ''
+                                    $state.wlanRadioEnableNextAttemptUtc = ''
+                                    try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'RadioOff'; result = 'HardwareRadioOff'; reason = 'HardwareRadioOff'; attempts = $radioEnableFailures; errorType = ('Win32_' + $enableResult.Win32Error) } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                                } elseif ($enableResult.OutcomeCode -eq 'ProfileNotFound') {
+                                    $radioEnableDelayCompleted = $true
+                                    $radioEnableFailures++
+                                    $radioBackoffMs = Get-CampusWlanBackoffMs $radioEnableFailures
+                                    $radioEnableCooldownUntilElapsed = $currentElapsed + $radioBackoffMs
+                                    $state.wlanRadioEnableLastAttemptUtc = ConvertTo-UtcText $currentTime
+                                    $state.wlanRadioEnableFailures = $radioEnableFailures
+                                    $state.wlanRadioEnableNextAttemptUtc = ConvertTo-UtcText ($currentTime.AddMilliseconds($radioBackoffMs))
+                                    $state.wlanStatus = 'ProfileNotFound'
+                                    $state.wlanReason = 'ProfileNotFound'
+                                    $state.wlanAutoEnablePhase = 'Failed'
+                                    $state.lastWlanOutcome = 'ProfileNotFound'
+                                    $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
+                                    try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'ProfileNotFound'; result = 'ProfileNotFound'; reason = 'ProfileNotFound'; attempts = $radioEnableFailures; errorType = ('Win32_' + $enableResult.Win32Error) } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                                } else {
+                                    $radioEnableDelayCompleted = $true
+                                    $radioEnableFailures++
+                                    $radioBackoffMs = Get-CampusWlanBackoffMs $radioEnableFailures
+                                    $radioEnableCooldownUntilElapsed = $currentElapsed + $radioBackoffMs
+                                    $state.wlanRadioEnableLastAttemptUtc = ConvertTo-UtcText $currentTime
+                                    $state.wlanRadioEnableFailures = $radioEnableFailures
+                                    $state.wlanRadioEnableNextAttemptUtc = ConvertTo-UtcText ($currentTime.AddMilliseconds($radioBackoffMs))
+                                    $state.wlanStatus = 'RadioEnableFailed'
+                                    $state.wlanReason = $enableResult.OutcomeCode
+                                    $state.wlanAutoEnablePhase = if ($enableResult.OutcomeCode -in @('AccessDenied', 'SystemRejected')) { $enableResult.OutcomeCode } else { 'Failed' }
+                                    $state.lastWlanOutcome = 'RadioEnableFailed'
+                                    $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
+                                    try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'RadioEnableFailed'; result = $enableResult.OutcomeCode; reason = $enableResult.OutcomeCode; attempts = $radioEnableFailures; errorType = ('Win32_' + $enableResult.Win32Error) } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
+                                }
+                            }
+                        }
+                    } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and (-not $radioProbe.Succeeded -or ($radioProbe.RadioState -eq 'Unknown' -and ($radioEnablePending -or $radioEnableDelayActive -or $lastKnownRadioState -in $radioOffStates)))) {
+                        # Inconclusive or failed radio probe: keep existing delay/policy tracking instead of blindly connecting.
+                        if ($radioEnablePending -and $currentElapsed -ge $radioEnableDeadlineElapsed) {
+                            $radioEnablePending = $false
+                            $radioEnableDelayActive = $false
+                            $radioEnableDelayStartElapsed = [long]-1
+                            $radioEnableDelayUntilElapsed = [long]0
+                            $radioEnableDelayCompleted = $true
+                            $radioEnableFailures++
+                            $radioBackoffMs = Get-CampusWlanBackoffMs $radioEnableFailures
+                            $radioEnableCooldownUntilElapsed = $currentElapsed + $radioBackoffMs
+                            $state.wlanRadioEnableFailures = $radioEnableFailures
+                            $state.wlanRadioEnableNextAttemptUtc = ConvertTo-UtcText ($currentTime.AddMilliseconds($radioBackoffMs))
+                            $state.wlanStatus = 'RadioEnableFailed'
+                            $state.wlanReason = 'RadioEnableTimeout'
+                            $state.wlanAutoEnablePhase = 'Cooldown'
+                            $state.lastWlanOutcome = 'RadioEnableFailed'
+                            $state.wlanNextAttemptUtc = $state.wlanRadioEnableNextAttemptUtc
+                            try { Write-CampusLog -Path $LogPath -Component Worker -Event 'WlanRadioEnable' -Fields @{ status = 'RadioEnableFailed'; result = 'RadioEnableTimeout'; reason = 'RadioEnableTimeout'; attempts = $radioEnableFailures; errorType = 'Timeout' } -MaxFileSizeMb $effectiveConfig.Logging.maxFileSizeMb } catch { }
                         }
                     } elseif ($null -ne $radioProbe -and $radioProbe.Supported -and -not $radioProbe.AnyInterfaceReady) {
                         $radioEnablePending = $false
+                        $radioEnableDelayActive = $false
+                        $radioEnableDelayStartElapsed = [long]-1
+                        $radioEnableDelayUntilElapsed = [long]0
+                        $radioEnableDelayCompleted = $false
                         $state.wlanStatus = 'Unavailable'
                         $state.wlanReason = $radioProbe.DetailCode
                         $state.lastWlanOutcome = 'Unavailable'
                         $state.wlanNextAttemptUtc = ''
+                        $state.wlanRadioEnableNextAttemptUtc = ''
                     } else {
                         $proceedToConnect = $true
                     }
@@ -1111,13 +1307,8 @@ function Start-CampusWorker {
                 if ($manualWlanThisCheck) {
                     Write-CampusActivity $journal Connect $manualWlanOutcome Manual -Attempts $wlanFailures
                 } elseif ($detection.Kind -ne 'NoUsableRoute') {
-                    $journal.Seen.Remove('WifiPolicy')
-                    # Observe the switch even on wired connections. This observation is
-                    # deliberately separate from the state used by the reconnect policy.
-                    if ($WlanReconnector -isnot [AHU.CampusNetwork.NativeCampusWlanReconnector] -or
-                        $RouteProvider -is [AHU.CampusNetwork.WindowsCampusRouteProvider]) {
-                        $observed = Invoke-CampusWlanRadioProbe -WlanReconnector $WlanReconnector
-                        if ($observed.Supported) { Write-CampusActivity $journal Radio $observed.RadioState -Changed }
+                    if (-not $readOnlyThisCheck) {
+                        $journal.Seen.Remove('WifiPolicy')
                     }
                 } elseif (-not $readOnlyThisCheck) {
                     $wifiPolicy = switch ($state.wlanStatus) {
@@ -1253,6 +1444,12 @@ function Start-CampusWorker {
                     $radioPollMs = if ($remainingRadioMs -le 0) { 200 } else { [Math]::Min($RadioEnablePollIntervalMs, $remainingRadioMs) }
                     if (($currentElapsed + $radioPollMs) -lt $nextCheckElapsed) {
                         $nextCheckElapsed = $currentElapsed + $radioPollMs
+                    }
+                }
+                if ($radioEnableDelayActive) {
+                    $delayTargetElapsed = if ($radioEnableDelayUntilElapsed -gt $currentElapsed) { $radioEnableDelayUntilElapsed } else { $currentElapsed + 2000 }
+                    if ($delayTargetElapsed -lt $nextCheckElapsed) {
+                        $nextCheckElapsed = $delayTargetElapsed
                     }
                 }
                 $nextCheck = $currentTime.AddMilliseconds([Math]::Max(0, $nextCheckElapsed - $currentElapsed))

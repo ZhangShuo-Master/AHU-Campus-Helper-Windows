@@ -33,6 +33,7 @@ namespace AHU.CampusNetwork.Tests
         public bool ProbeProfileFound { get; set; }
         public string ProbeDetailCode { get; set; }
         public uint ProbeWin32Error { get; set; }
+        public bool ThrowOnProbe { get; set; }
         public bool EnableAccepted { get; set; }
         public bool EnableAlreadyOn { get; set; }
         public string EnableOutcomeCode { get; set; }
@@ -66,6 +67,7 @@ namespace AHU.CampusNetwork.Tests
         public CampusWlanProbeResult ProbeRadioStateForProfile(string profileName)
         {
             ProbeCount++;
+            if (ThrowOnProbe) throw new InvalidOperationException("Simulated probe failure.");
             bool checkedProf = ProbeCheckProfile && !String.IsNullOrWhiteSpace(profileName);
             bool foundProf = ProbeProfileFound;
             return new CampusWlanProbeResult

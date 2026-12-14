@@ -10,7 +10,7 @@
 
 在“设置 → 校园 Wi-Fi”中选择已保存的目标网络，勾选“断网时自动尝试连接校园 Wi-Fi”，保存设置。开启后台自动登录并保持助手运行。助手仅为选中的网络保存一份加密连接配置。升级时，若已启用此功能且目标仍保存在 Windows 中，后台会自动保存该配置。
 
-Windows 忘记该网络后，助手会在没有其他有效连接时尝试使用临时配置，沿用原网络的名称和安全设置，不把它重新加入 Windows 已知网络列表。打开“连接记录”可查看临时配置使用情况。若还希望自动打开已关闭的 Wi-Fi 开关，请同时勾选“无宽带时自动开启 Wi-Fi”。
+Windows 忘记该网络后，助手会在没有其他有效连接时尝试使用临时配置，沿用原网络的名称和安全设置，不把它重新加入 Windows 已知网络列表。打开“连接记录”可查看临时配置使用情况。若还希望自动打开已关闭的 Wi-Fi 开关，请同时勾选“无宽带时自动开启 Wi-Fi”，并可按需设置“Wi-Fi 关闭后的自动开启时间”（默认立即开启，可选 5/15/30/60 秒或自定义 0–3600 秒；旧配置缺省按 0 秒处理）。外部手动恢复 Wi-Fi 后，后台状态文件与连接记录会同步更新，无需手动点击重试。
 
 若 Windows 和助手都没有该网络配置，请先在 Windows 中连接一次，然后重新保存助手设置。信号、系统权限及网络安全配置仍会影响连接。关闭自动重连或清空目标网络并保存可删除助手的当前副本。卸载时会清理该副本。副本使用当前 Windows 用户的 DPAPI 加密，存放在安装目录的 `wifi-target.bin`，不请求明文 Wi-Fi 密钥，不随安装包或诊断报告导出。
 
@@ -63,7 +63,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.12.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.13.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
 
 普通用户解压后直接双击 `安装.cmd` 即可完成安装，无需拉取源码、手动修改执行策略或手工编译：
 - 默认全新隔离安装到 `%LOCALAPPDATA%\AHUCampusHelper`（任务名 `AHUCampusHelper`，自启项 `AHUCampusHelperTray`），不改动旧版 `%LOCALAPPDATA%\CampusAutoLogin` 及旧任务。

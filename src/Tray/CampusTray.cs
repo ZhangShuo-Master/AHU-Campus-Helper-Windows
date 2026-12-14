@@ -554,20 +554,70 @@ namespace AHU.CampusNetwork.Tray
                 results["autoEnableControlExists"] = settings.Controls.ContainsKey("autoEnableWifiWhenNoBroadband");
                 results["autoEnableSavedDefaultFalse"] = ((Dictionary<string, object>)saved["worker"]).ContainsKey("autoEnableWifiWhenNoBroadband") &&
                     !Convert.ToBoolean(((Dictionary<string, object>)saved["worker"])["autoEnableWifiWhenNoBroadband"]);
+                results["autoEnableDelayControlExists"] = settings.Controls.ContainsKey("autoEnableWifiDelaySeconds") &&
+                    settings.AutoEnableDelayPreset != null && settings.AutoEnableDelayPreset.Items.Count == 6;
+                results["autoEnableDelaySavedDefaultZero"] = ((Dictionary<string, object>)saved["worker"]).ContainsKey("autoEnableWifiDelaySeconds") &&
+                    Convert.ToInt32(((Dictionary<string, object>)saved["worker"])["autoEnableWifiDelaySeconds"]) == 0;
                 results["unknownFieldPreserved"] = saved.ContainsKey("unknownTop");
                 var savedWorker = saved.ContainsKey("worker") ? saved["worker"] as Dictionary<string, object> : null;
                 results["unknownNestedFieldPreserved"] = savedWorker != null && savedWorker.ContainsKey("unknownNested");
 
-                // Legacy config compatibility: missing autoEnableWifiWhenNoBroadband and logging section
+                // Legacy config compatibility: missing autoEnableWifiWhenNoBroadband, autoEnableWifiDelaySeconds, and logging section
                 string savedAfterValid = ReadTextShared(configPath);
-                File.WriteAllText(configPath, "{\"schemaVersion\":1,\"unknownLegacy\":\"keep\",\"worker\":{\"enabled\":true,\"checkIntervalSeconds\":30},\"app\":{\"closeToTray\":true}}", new UTF8Encoding(false));
+                File.WriteAllText(configPath, "{\"schemaVersion\":1,\"unknownLegacy\":\"keep\",\"worker\":{\"enabled\":true,\"checkIntervalSeconds\":30,\"reconnectWifi\":true,\"autoEnableWifiWhenNoBroadband\":false},\"app\":{\"closeToTray\":true}}", new UTF8Encoding(false));
                 var legacySettings = new SettingsWindow(root, false);
                 bool legacyDefaultsOk = ((CheckBox)legacySettings.Controls["autoEnableWifiWhenNoBroadband"]).IsChecked == false &&
+                    ((CheckBox)legacySettings.Controls["reconnectWifi"]).IsChecked == true &&
+                    legacySettings.AutoEnableDelayPreset.SelectedIndex == 0 &&
+                    ((TextBox)legacySettings.Controls["autoEnableWifiDelaySeconds"]).Text == "0" &&
+                    !legacySettings.AutoEnableDelayPreset.IsEnabled &&
                     ((TextBox)legacySettings.Controls["retentionDays"]).Text == "14" &&
                     ((TextBox)legacySettings.Controls["maxFileSizeMb"]).Text == "5";
                 string legacySaveErr = SettingsWindow.Save(root, legacySettings.ConfigValues, legacySettings.Controls, legacySettings.Profiles, false);
                 var legacySaved = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
-                results["legacyConfigCompatible"] = legacyDefaultsOk && legacySaveErr == null && legacySaved.ContainsKey("unknownLegacy");
+                var legacySavedWorker = legacySaved["worker"] as Dictionary<string, object>;
+                results["legacyConfigCompatible"] = legacyDefaultsOk && legacySaveErr == null && legacySaved.ContainsKey("unknownLegacy") &&
+                    legacySavedWorker != null && Convert.ToBoolean(legacySavedWorker["reconnectWifi"]) &&
+                    !Convert.ToBoolean(legacySavedWorker["autoEnableWifiWhenNoBroadband"]) &&
+                    Convert.ToInt32(legacySavedWorker["autoEnableWifiDelaySeconds"]) == 0;
+
+                // Delay linkage, preset & custom roundtrip, and invalid delay rejection preserving file
+                ((CheckBox)legacySettings.Controls["autoEnableWifiWhenNoBroadband"]).IsChecked = true;
+                bool linkageEnabled = legacySettings.AutoEnableDelayPreset.IsEnabled && legacySettings.Controls["autoEnableWifiDelaySeconds"].IsEnabled;
+                ((CheckBox)legacySettings.Controls["reconnectWifi"]).IsChecked = false;
+                bool linkageDisabledWithoutReconnect = !legacySettings.AutoEnableDelayPreset.IsEnabled;
+                ((CheckBox)legacySettings.Controls["reconnectWifi"]).IsChecked = true;
+                legacySettings.AutoEnableDelayPreset.SelectedIndex = 2; // 15 秒
+                bool presetSelectedOk = ((TextBox)legacySettings.Controls["autoEnableWifiDelaySeconds"]).Text == "15" &&
+                    legacySettings.AutoEnableDelayCustomPanel.Visibility == Visibility.Collapsed;
+                string presetSaveErr = SettingsWindow.Save(root, legacySettings.ConfigValues, legacySettings.Controls, legacySettings.Profiles, false);
+                var reopenedPreset = new SettingsWindow(root, false);
+                bool presetRoundtripOk = presetSaveErr == null && reopenedPreset.AutoEnableDelayPreset.SelectedIndex == 2 &&
+                    ((TextBox)reopenedPreset.Controls["autoEnableWifiDelaySeconds"]).Text == "15" &&
+                    reopenedPreset.AutoEnableDelayPreset.IsEnabled;
+
+                reopenedPreset.AutoEnableDelayPreset.SelectedIndex = 5; // 自定义秒数
+                bool customPanelShown = reopenedPreset.AutoEnableDelayCustomPanel.Visibility == Visibility.Visible;
+                ((TextBox)reopenedPreset.Controls["autoEnableWifiDelaySeconds"]).Text = "45";
+                string customSaveErr = SettingsWindow.Save(root, reopenedPreset.ConfigValues, reopenedPreset.Controls, reopenedPreset.Profiles, false);
+                var reopenedCustom = new SettingsWindow(root, false);
+                bool customRoundtripOk = customSaveErr == null && reopenedCustom.AutoEnableDelayPreset.SelectedIndex == 5 &&
+                    reopenedCustom.AutoEnableDelayCustomPanel.Visibility == Visibility.Visible &&
+                    ((TextBox)reopenedCustom.Controls["autoEnableWifiDelaySeconds"]).Text == "45";
+
+                string configBeforeBadDelay = ReadTextShared(configPath);
+                ((TextBox)reopenedCustom.Controls["autoEnableWifiDelaySeconds"]).Text = "-1";
+                string negDelayErr = SettingsWindow.Save(root, reopenedCustom.ConfigValues, reopenedCustom.Controls, reopenedCustom.Profiles, false);
+                ((TextBox)reopenedCustom.Controls["autoEnableWifiDelaySeconds"]).Text = "3601";
+                string highDelayErr = SettingsWindow.Save(root, reopenedCustom.ConfigValues, reopenedCustom.Controls, reopenedCustom.Profiles, false);
+                ((TextBox)reopenedCustom.Controls["autoEnableWifiDelaySeconds"]).Text = "abc";
+                string textDelayErr = SettingsWindow.Save(root, reopenedCustom.ConfigValues, reopenedCustom.Controls, reopenedCustom.Profiles, false);
+                bool badDelayRejected = negDelayErr != null && negDelayErr.Contains("0 到 3600") &&
+                    highDelayErr != null && highDelayErr.Contains("0 到 3600") &&
+                    textDelayErr != null && textDelayErr.Contains("0 到 3600") &&
+                    configBeforeBadDelay == ReadTextShared(configPath);
+                results["autoEnableDelayLinkageAndRoundtrip"] = linkageEnabled && linkageDisabledWithoutReconnect &&
+                    presetSelectedOk && presetRoundtripOk && customPanelShown && customRoundtripOk && badDelayRejected;
 
                 // Restore previous valid config and verify Cancel leaves config.json untouched
                 File.WriteAllText(configPath, savedAfterValid, new UTF8Encoding(false));
@@ -584,6 +634,18 @@ namespace AHU.CampusNetwork.Tray
                 results["statusAccessDenied"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioEnableFailed" }, { "wlanReason", "AccessDenied" } }).Contains("权限失败");
                 results["statusSystemRejected"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioEnableFailed" }, { "wlanReason", "SystemRejected" } }).Contains("系统拒绝");
                 results["statusAirplaneMode"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "RadioOff" }, { "wlanReason", "AirplaneModeOn" } }).Contains("飞行模式");
+                string delayStatusText = FormatWlanStatusLine(new Dictionary<string, object> {
+                    { "wlanStatus", "RadioOff" }, { "wlanReason", "SoftwareRadioOffAutoEnableDelay" },
+                    { "wlanRadioEnableNextAttemptUtc", DateTime.UtcNow.AddSeconds(15).ToString("o") }
+                });
+                string recoveredRadioOnText = FormatWlanStatusLine(new Dictionary<string, object> {
+                    { "wlanStatus", "Idle" }, { "wlanReason", "NetworkRecovered" }, { "wlanRadioState", "On" }
+                });
+                string recoveredRadioOffText = FormatWlanStatusLine(new Dictionary<string, object> {
+                    { "wlanStatus", "Idle" }, { "wlanReason", "NetworkRecovered" }, { "wlanRadioState", "SoftwareOff" }
+                });
+                results["statusAutoEnableDelayAndRecovery"] = delayStatusText.Contains("按设置延时等待自动开启") && delayStatusText.Contains("预计开启时间") &&
+                    recoveredRadioOnText == "空闲（网络已恢复）" && recoveredRadioOffText.Contains("网络已恢复") && recoveredRadioOffText.Contains("开关已关闭");
 
                 // 4. CredentialWindow: missing, masked, revealed, replaced and unreadable
                 string syntheticUser1 = "synthetic-ui-user1";
@@ -1307,6 +1369,7 @@ namespace AHU.CampusNetwork.Tray
             switch (reason)
             {
                 case "SoftwareRadioOff": return "Windows Wi-Fi 开关已关闭";
+                case "SoftwareRadioOffAutoEnableDelay": return "Windows Wi-Fi 开关已关闭（等待按设定延时自动开启）";
                 case "SoftwareRadioOffManualCooldown": return "Windows Wi-Fi 开关已关闭（冷却等待中）";
                 case "HardwareRadioOff": return "硬件无线开关已关闭（软件无法开启）";
                 case "AirplaneModeOn": return "Windows 飞行模式已开启";
@@ -1395,6 +1458,11 @@ namespace AHU.CampusNetwork.Tray
                         summary = "飞行模式已开启（不自动关闭飞行模式，已跳过）";
                     else if (wlanReason == "HardwareRadioOff")
                         summary = "硬件无线开关已关闭（软件不可控，已跳过）";
+                    else if (wlanReason == "SoftwareRadioOffAutoEnableDelay")
+                    {
+                        summary = "Windows Wi-Fi 开关已关闭（按设置延时等待自动开启）";
+                        if (!String.IsNullOrEmpty(nextRadioDisplay)) summary += "，预计开启时间 " + nextRadioDisplay;
+                    }
                     else if (wlanReason == "SoftwareRadioOffManualCooldown")
                     {
                         summary = "Windows Wi-Fi 开关已关闭（冷却等待中，避免反复触发）";
@@ -1433,7 +1501,12 @@ namespace AHU.CampusNetwork.Tray
                         : "已有其他有效物理连接，不抢占";
                     break;
                 default:
-                    if (wlanReason == "NetworkRecovered") summary = "空闲（网络已恢复）";
+                    if (wlanReason == "NetworkRecovered")
+                    {
+                        if (radio == "SoftwareOff") summary = "空闲（网络已恢复；Windows Wi-Fi 开关已关闭）";
+                        else if (radio == "HardwareOff") summary = "空闲（网络已恢复；硬件无线开关已关闭）";
+                        else summary = "空闲（网络已恢复）";
+                    }
                     else if (wlanReason == "TargetProfileChanged") summary = "空闲（目标 Wi-Fi 已更新）";
                     else if (radio == "SoftwareOff") summary = "空闲（Windows Wi-Fi 开关已关闭）";
                     else if (radio == "HardwareOff") summary = "空闲（飞行模式或硬件开关已关闭）";
@@ -1587,6 +1660,13 @@ namespace AHU.CampusNetwork.Tray
             tech.Add("最近心跳（本地）：" + hbLocal + "   下次检测：" + FormatLocalDateTimeFull(nextCheckUtc, "无"));
             if (!String.IsNullOrEmpty(nextAllowedUtc))
                 tech.Add("下次允许提交（本地）：" + FormatLocalDateTimeFull(nextAllowedUtc, "无"));
+            string wlanStatusTech = GetString(state, "wlanStatus");
+            string wlanRadioTech = GetString(state, "wlanRadioState");
+            string wlanPhaseTech = GetString(state, "wlanAutoEnablePhase");
+            if (!String.IsNullOrEmpty(wlanStatusTech) || !String.IsNullOrEmpty(wlanRadioTech))
+                tech.Add("Wi-Fi 状态：" + (String.IsNullOrEmpty(wlanStatusTech) ? "无" : wlanStatusTech) +
+                    "   开关：" + (String.IsNullOrEmpty(wlanRadioTech) ? "Unknown" : wlanRadioTech) +
+                    (String.IsNullOrEmpty(wlanPhaseTech) ? "" : "   自动开启阶段：" + wlanPhaseTech));
             if (!String.IsNullOrEmpty(instanceId))
                 tech.Add("后台实例标识：" + instanceId);
             tech.Add("安装目录：" + rootPath);
@@ -3109,6 +3189,9 @@ namespace AHU.CampusNetwork.Tray
     {
         internal readonly Dictionary<string, Control> Controls = new Dictionary<string, Control>();
         internal readonly ComboBox Profiles;
+        internal readonly ComboBox AutoEnableDelayPreset;
+        internal readonly StackPanel AutoEnableDelayCustomPanel;
+        internal readonly TextBlock AutoEnableDelayHint;
         internal readonly Button SaveButton;
         internal readonly Button CancelButton;
         internal readonly ScrollViewer MainScrollViewer;
@@ -3266,6 +3349,117 @@ namespace AHU.CampusNetwork.Tray
 
             addBool(wifiStack, "autoEnableWifiWhenNoBroadband", "无宽带时自动开启 Wi-Fi",
                 "仅在开启上方自动重连、已选目标校园 Wi-Fi、未使用有线/宽带拨号且未开飞行模式时尝试开启系统 Wi-Fi 开关。", worker, false);
+
+            var delayHeader = new TextBlock
+            {
+                Text = "Wi-Fi 关闭后的自动开启时间",
+                Foreground = UiTheme.TextPrimary,
+                Margin = new Thickness(22, 6, 0, 4)
+            };
+            wifiStack.Children.Add(delayHeader);
+
+            int[] delayPresets = new[] { 0, 5, 15, 30, 60 };
+            string[] delayLabels = new[] { "立即开启（0 秒）", "5 秒", "15 秒", "30 秒", "60 秒", "自定义秒数" };
+            int initialDelay = 0;
+            bool initialDelayParsed = false;
+            string initialDelayRaw = "0";
+            if (worker.ContainsKey("autoEnableWifiDelaySeconds") && worker["autoEnableWifiDelaySeconds"] != null)
+            {
+                initialDelayRaw = Convert.ToString(worker["autoEnableWifiDelaySeconds"], CultureInfo.InvariantCulture).Trim();
+                initialDelayParsed = Int32.TryParse(initialDelayRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out initialDelay);
+            }
+            else
+            {
+                initialDelayParsed = true;
+            }
+            int initialPresetIndex = initialDelayParsed ? Array.IndexOf(delayPresets, initialDelay) : -1;
+            bool isCustomDelay = initialPresetIndex < 0;
+
+            var delayRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(22, 0, 0, 4)
+            };
+            AutoEnableDelayPreset = new ComboBox { IsEditable = false, Width = 170 };
+            UiTheme.StyleInputControl(AutoEnableDelayPreset);
+            foreach (string label in delayLabels) AutoEnableDelayPreset.Items.Add(label);
+            AutoEnableDelayPreset.SelectedIndex = isCustomDelay ? delayPresets.Length : initialPresetIndex;
+            delayRow.Children.Add(AutoEnableDelayPreset);
+
+            var delayBox = new TextBox
+            {
+                Width = 88,
+                Text = initialDelayParsed ? initialDelay.ToString(CultureInfo.InvariantCulture) : initialDelayRaw
+            };
+            UiTheme.StyleInputControl(delayBox);
+            delayBox.VerticalAlignment = VerticalAlignment.Center;
+            Controls["autoEnableWifiDelaySeconds"] = delayBox;
+
+            AutoEnableDelayCustomPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(10, 0, 0, 0),
+                Visibility = isCustomDelay ? Visibility.Visible : Visibility.Collapsed
+            };
+            AutoEnableDelayCustomPanel.Children.Add(delayBox);
+            AutoEnableDelayCustomPanel.Children.Add(new TextBlock
+            {
+                Text = "秒（0–3600）",
+                Foreground = UiTheme.TextSecondary,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            });
+            delayRow.Children.Add(AutoEnableDelayCustomPanel);
+            wifiStack.Children.Add(delayRow);
+
+            AutoEnableDelayPreset.SelectionChanged += (s, e) =>
+            {
+                int idx = AutoEnableDelayPreset.SelectedIndex;
+                if (idx >= 0 && idx < delayPresets.Length)
+                {
+                    delayBox.Text = delayPresets[idx].ToString(CultureInfo.InvariantCulture);
+                    AutoEnableDelayCustomPanel.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    AutoEnableDelayCustomPanel.Visibility = Visibility.Visible;
+                    if (IsLoaded && delayBox.IsEnabled)
+                    {
+                        delayBox.Focus();
+                        delayBox.SelectAll();
+                    }
+                }
+            };
+
+            AutoEnableDelayHint = UiTheme.CreateHintText("");
+            AutoEnableDelayHint.Margin = new Thickness(22, 0, 0, 6);
+            wifiStack.Children.Add(AutoEnableDelayHint);
+
+            Action refreshAutoEnableDelayUi = () =>
+            {
+                bool reconnectOn = ((CheckBox)Controls["reconnectWifi"]).IsChecked == true;
+                bool autoEnableOn = ((CheckBox)Controls["autoEnableWifiWhenNoBroadband"]).IsChecked == true;
+                bool active = reconnectOn && autoEnableOn;
+                AutoEnableDelayPreset.IsEnabled = active;
+                delayBox.IsEnabled = active;
+                if (active)
+                {
+                    AutoEnableDelayHint.Text = "检测到 Wi-Fi 软件开关关闭且无有线/拨号宽带时，按此时间自动尝试开启。设为“立即开启”会在同一轮直接请求开启，自定义范围 0–3600 秒。";
+                }
+                else if (!reconnectOn)
+                {
+                    AutoEnableDelayHint.Text = "需先勾选上方“断网时自动尝试连接校园 Wi-Fi”和“无宽带时自动开启 Wi-Fi”后生效；当前已保留设置值。";
+                }
+                else
+                {
+                    AutoEnableDelayHint.Text = "需先勾选上方“无宽带时自动开启 Wi-Fi”后生效；当前已保留设置值。";
+                }
+            };
+            ((CheckBox)Controls["reconnectWifi"]).Checked += (s, e) => refreshAutoEnableDelayUi();
+            ((CheckBox)Controls["reconnectWifi"]).Unchecked += (s, e) => refreshAutoEnableDelayUi();
+            ((CheckBox)Controls["autoEnableWifiWhenNoBroadband"]).Checked += (s, e) => refreshAutoEnableDelayUi();
+            ((CheckBox)Controls["autoEnableWifiWhenNoBroadband"]).Unchecked += (s, e) => refreshAutoEnableDelayUi();
+            refreshAutoEnableDelayUi();
             contentStack.Children.Add(UiTheme.CreateCard(wifiStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
 
             // --- Group 3: 启动与通知 ---
@@ -3361,6 +3555,8 @@ namespace AHU.CampusNetwork.Tray
                     ErrorText.Visibility = Visibility.Visible;
                     if (!String.IsNullOrEmpty(badKey) && AdvancedKeys.Contains(badKey))
                         AdvancedExpander.IsExpanded = true;
+                    if (badKey == "autoEnableWifiDelaySeconds")
+                        AutoEnableDelayCustomPanel.Visibility = Visibility.Visible;
                     if (!String.IsNullOrEmpty(badKey) && Controls.ContainsKey(badKey))
                     {
                         Controls[badKey].Focus();
@@ -3408,11 +3604,14 @@ namespace AHU.CampusNetwork.Tray
             invalidKey = null;
             try
             {
-                int checkInterval, retryBase, retryMax, reqTimeout, netReadyTimeout, retentionDays, maxFileSizeMb;
+                int checkInterval, retryBase, retryMax, reqTimeout, netReadyTimeout, retentionDays, maxFileSizeMb, autoEnableDelay;
                 string err;
 
                 err = ValidateNumericField(controls, "checkIntervalSeconds", "常规检测间隔", 15, 300, "秒", out checkInterval);
                 if (err != null) { invalidKey = "checkIntervalSeconds"; return err; }
+
+                err = ValidateNumericField(controls, "autoEnableWifiDelaySeconds", "Wi-Fi 关闭后的自动开启时间", 0, 3600, "秒", out autoEnableDelay);
+                if (err != null) { invalidKey = "autoEnableWifiDelaySeconds"; return err; }
 
                 err = ValidateNumericField(controls, "retryBaseSeconds", "失败后首次重试等待", 1, 86400, "秒", out retryBase);
                 if (err != null) { invalidKey = "retryBaseSeconds"; return err; }
@@ -3445,7 +3644,7 @@ namespace AHU.CampusNetwork.Tray
                 var logging = (values.ContainsKey("logging") && values["logging"] is Dictionary<string, object>)
                     ? (Dictionary<string, object>)values["logging"] : new Dictionary<string, object>();
 
-                var workerKeys = new HashSet<string> { "enabled", "checkIntervalSeconds", "retryBaseSeconds", "retryMaxSeconds", "requestTimeoutSeconds", "networkReadyTimeoutSeconds", "checkAfterResume", "reconnectWifi", "autoEnableWifiWhenNoBroadband", "targetWifiProfile" };
+                var workerKeys = new HashSet<string> { "enabled", "checkIntervalSeconds", "retryBaseSeconds", "retryMaxSeconds", "requestTimeoutSeconds", "networkReadyTimeoutSeconds", "checkAfterResume", "reconnectWifi", "autoEnableWifiWhenNoBroadband", "autoEnableWifiDelaySeconds", "targetWifiProfile" };
                 var appKeys = new HashSet<string> { "startWithWindows", "loginScriptEnabled", "startWorkerOnLaunch", "closeToTray", "showNotifications" };
                 var loggingKeys = new HashSet<string> { "retentionDays", "maxFileSizeMb" };
 
