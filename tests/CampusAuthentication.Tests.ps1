@@ -154,6 +154,87 @@ try {
     Assert-Equal 'client MAC submitted' $true ($loginPath.Contains('wlan_user_mac=AABBCCDDEEFF'))
     Assert-NoSecrets $state
 
+    $state = New-State 'late-offline-recheck'
+    Set-Record $state {
+        param($Record)
+        $Record.pending = $true
+        $Record.outcome = 'Unconfirmed'
+        $Record.consecutiveFailures = 7
+        $Record.attemptId = [Guid]::NewGuid().ToString('N')
+        $Record.lastAttemptUtc = [DateTime]::UtcNow.AddHours(-4).ToString('o')
+        $Record.cooldownUntilUtc = [DateTime]::UtcNow.AddHours(-4).AddSeconds(15).ToString('o')
+    }
+    $before = $script:server.LoginRequestCount
+    $result = Invoke-TestAuth $state
+    Assert-Equal 'hours-old pending does not start another 900s delay' 'Accepted' $result.Outcome
+    Assert-Equal 'late probe sends once' ($before + 1) $script:server.LoginRequestCount
+
+    $state = New-State 'missing-pending-deadline'
+    Set-Record $state {
+        param($Record)
+        $Record.pending = $true
+        $Record.outcome = 'Unconfirmed'
+        $Record.consecutiveFailures = 7
+        $Record.lastAttemptUtc = [DateTime]::UtcNow.AddHours(-4).ToString('o')
+    }
+    $result = Invoke-TestAuth $state
+    Assert-Equal 'old pending missing deadline uses real attempt' 'Accepted' $result.Outcome
+    Set-Record $state {
+        param($Record)
+        $Record.pending = $true
+        $Record.lastAttemptUtc = [DateTime]::UtcNow.AddSeconds(-2).ToString('o')
+    }
+    $result = Invoke-TestAuth $state
+    Assert-Equal 'fresh pending missing deadline still guarded' 'UnconfirmedCooldown' $result.Outcome
+    Assert-Equal 'missing deadline no duplicate' ($before + 2) $script:server.LoginRequestCount
+
+    $state = New-State 'manual-script'
+    $direct = @{
+        ConfigPath = $state.ConfigPath; CredentialPath = $state.CredentialPath; RecordPath = $state.RecordPath
+        RouteProvider = $script:provider; HttpClient = $script:client; MutexName = $state.MutexName
+    }
+    Set-Record $state {
+        param($Record)
+        $Record.outcome = 'Unconfirmed'
+        $Record.lastReason = 'UnconfirmedOfflineBackoff'
+        $Record.consecutiveFailures = 7
+        $Record.cooldownUntilUtc = [DateTime]::UtcNow.AddSeconds(860).ToString('o')
+    }
+    $before = $script:server.LoginRequestCount
+    $result = Invoke-CampusAuthentication @direct -EntryPoint Startup
+    Assert-Equal 'startup does not skip auto delay' 'Cooldown' $result.Outcome
+    $result = Invoke-CampusAuthentication @direct -EntryPoint Manual
+    Assert-Equal 'manual script can skip auto delay without resume' 'Accepted' $result.Outcome
+    Set-Record $state {
+        param($Record)
+        $Record.paused = $true
+        $Record.outcome = 'Rejected'
+        $Record.pauseCredentialVersion = (Get-FileHash $state.CredentialPath).Hash.ToLowerInvariant()
+    }
+    $result = Invoke-CampusAuthentication @direct -EntryPoint Manual
+    Assert-Equal 'script does not lift explicit rejection' 'Paused' $result.Outcome
+    Assert-Equal 'manual script sent just once' ($before + 1) $script:server.LoginRequestCount
+
+    $state = New-State 'manual-pending'
+    $manual = @{
+        ConfigPath = $state.ConfigPath; CredentialPath = $state.CredentialPath; RecordPath = $state.RecordPath
+        RouteProvider = $script:provider; HttpClient = $script:client; MutexName = $state.MutexName
+        EntryPoint = 'Manual'; ExplicitResume = $true
+    }
+    $script:server.LoginCloseWithoutResponse = $true
+    $before = $script:server.LoginRequestCount
+    $result = Invoke-TestAuth $state
+    $script:server.LoginCloseWithoutResponse = $false
+    Assert-Equal 'transport failure reason' 'LoginResponseUnavailable' $result.Reason
+    $result = Invoke-CampusAuthentication @manual
+    Assert-Equal 'rapid click respects pending guard' 'UnconfirmedCooldown' $result.Outcome
+    $later = [DateTime]::UtcNow.AddSeconds(20)
+    $result = Invoke-CampusAuthentication @manual -Clock { $later }
+    Assert-Equal 'click after short guard retries pending' 'Accepted' $result.Outcome
+    $result = Invoke-CampusAuthentication @manual -Clock { $later }
+    Assert-Equal 'double click respects successful login guard' 'Cooldown' $result.Outcome
+    Assert-Equal 'only original and one manual request' ($before + 2) $script:server.LoginRequestCount
+
     $state = New-State 'missing-config'
     Remove-Item -LiteralPath $state.ConfigPath -Confirm:$false
     $before = $script:server.LoginRequestCount
@@ -433,6 +514,11 @@ try {
     Assert-Equal 'route change before record zero logins' $before $script:server.LoginRequestCount
 
     $state = New-State 'route-change-after-record'
+    Set-Record $state {
+        param($Record)
+        $Record.outcome = 'Unconfirmed'
+        $Record.consecutiveFailures = 7
+    }
     $before = $script:server.LoginRequestCount
     $result = Invoke-TestAuth $state -Provider (New-AuthProvider @($route, $route, $route, $route, $changedRoute))
     Assert-Equal 'route change after record outcome' 'DetectionSkipped' $result.Outcome
@@ -440,6 +526,11 @@ try {
     Assert-Equal 'route change after record zero logins' $before $script:server.LoginRequestCount
     $record = Get-Content -LiteralPath $state.RecordPath -Raw | ConvertFrom-Json
     Assert-Equal 'route change after record clears pending' $false $record.pending
+    $snapshot = Get-CampusAuthenticationSnapshot -RecordPath $state.RecordPath -MutexName $state.MutexName
+    Assert-Equal 'interrupted send eligible for recovery' $true $snapshot.NeedsRecovery
+    $confirmation = Confirm-CampusAuthenticationOnline -RecordPath $state.RecordPath -MutexName $state.MutexName -ExpectedAttemptId $snapshot.AttemptId -InternetOnly
+    Assert-Equal 'interrupted send recovery' $true $confirmation.Updated
+    Assert-Equal 'interrupted send recovery clears count' 0 (Get-Content $state.RecordPath -Raw | ConvertFrom-Json).consecutiveFailures
 
     $state = New-State 'pending-online-mismatch'
     Set-Record $state {
@@ -522,6 +613,41 @@ try {
     Assert-Equal 'clock rollback deadline does not move' $firstDeadline ([string]$record.cooldownUntilUtc)
     Assert-Equal 'clock rollback corrected marker' $true $record.clockRollbackCorrected
     Assert-Equal 'clock rollback second zero submissions' 0 $result.Submissions
+    Assert-Equal 'clock change reason available to UI' 'ClockRollbackClamped' $result.Reason
+
+    foreach ($entry in @('Worker', 'Manual')) {
+        $state = New-State ('pending-clock-' + $entry)
+        $t = [DateTime]::UtcNow
+        Set-Record $state {
+            param($Record)
+            $Record.pending = $true
+            $Record.attemptId = [Guid]::NewGuid().ToString('N')
+            $Record.outcome = 'Unconfirmed'
+            $Record.lastAttemptUtc = $t.AddSeconds(55).ToString('o')
+            $Record.cooldownUntilUtc = $t.AddSeconds(70).ToString('o')
+            $Record.consecutiveFailures = 7
+        }
+        $clockArgs = @{
+            ConfigPath = $state.ConfigPath; CredentialPath = $state.CredentialPath; RecordPath = $state.RecordPath
+            RouteProvider = $script:provider; HttpClient = $script:client; MutexName = $state.MutexName
+            EntryPoint = $entry
+        }
+        $before = $script:server.LoginRequestCount
+        $result = Invoke-CampusAuthentication @clockArgs -Clock { $t }
+        Assert-Equal "$entry clock rollback guard" 'ClockRollbackClamped' $result.Reason
+        $snapshot = Get-CampusAuthenticationSnapshot -RecordPath $state.RecordPath -MutexName $state.MutexName
+        $confirmation = Confirm-CampusAuthenticationOnline -RecordPath $state.RecordPath -MutexName $state.MutexName -ExpectedAttemptId $snapshot.AttemptId -Clock { $t.AddSeconds(5) } -InternetOnly:($entry -eq 'Manual')
+        Assert-Equal "$entry clock recovery" $true $confirmation.Updated
+        $saved = Get-Content $state.RecordPath -Raw | ConvertFrom-Json
+        Assert-Equal "$entry recovery clears clock flag" $false $saved.clockRollbackCorrected
+        Assert-Equal "$entry recovery resets failures" 0 $saved.consecutiveFailures
+        Assert-Equal "$entry preserves only remaining ten seconds" $t.AddSeconds(15).ToString('o') $confirmation.CooldownUntilUtc
+        $result = Invoke-CampusAuthentication @clockArgs -Clock { $t.AddSeconds(8) }
+        Assert-Equal "$entry remaining short guard" 0 $result.Submissions
+        $result = Invoke-CampusAuthentication @clockArgs -Clock { $t.AddSeconds(65) }
+        Assert-Equal "$entry can submit 60s after recovery" 1 $result.Submissions
+        Assert-Equal "$entry single request after recovery" ($before + 1) $script:server.LoginRequestCount
+    }
 
     $state = New-State 'invalid-config'
     '{bad' | Set-Content -LiteralPath $state.ConfigPath -Encoding UTF8

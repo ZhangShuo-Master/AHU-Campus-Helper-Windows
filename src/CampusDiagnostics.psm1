@@ -87,7 +87,11 @@ function Write-CampusLoginActivity {
     if ($Result.Submissions -gt 0) {
         Write-CampusActivity $Journal Login Submitted $Source -TimeUtc $Result.SubmittedUtc
     }
-    Write-CampusActivity $Journal Login $Result.Outcome $Source -Changed:($Source -eq 'Auto' -and $Result.Submissions -eq 0)
+    $status = $Result.Outcome
+    if ($Result.Reason -in @('LoginResponseUnavailable', 'LoginResponseUnknown', 'UnconfirmedOfflineBackoff', 'ClockRollbackClamped')) {
+        $status = $Result.Reason
+    }
+    Write-CampusActivity $Journal Login $status $Source -Changed:($Source -eq 'Auto' -and $Result.Submissions -eq 0)
 }
 
 function Export-CampusDiagnostics {

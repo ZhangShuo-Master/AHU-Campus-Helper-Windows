@@ -795,6 +795,36 @@ namespace AHU.CampusNetwork.Tray
                         nonOnlineHonest = false;
                 }
                 results["statusOtherStagesHonestAndFriendly"] = onlineOk && nonOnlineHonest;
+                var waiting = makeLiveState("AuthenticationNeeded");
+                waiting["lastAuthOutcome"] = "Cooldown";
+                waiting["lastReason"] = "UnconfirmedOfflineBackoff";
+                waiting["nextAllowedUtc"] = DateTime.UtcNow.AddMinutes(12).ToString("o");
+                var retryAccount = new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = "test" };
+                var retryVm = BuildStatusViewModel(waiting, true, true, retryAccount, null, "", root);
+                waiting["lastAuthOutcome"] = "UnconfirmedCooldown";
+                waiting["lastReason"] = "PendingAttemptCooldown";
+                var pendingVm = BuildStatusViewModel(waiting, true, true, retryAccount, null, "", root);
+                var shortGuard = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "UnconfirmedCooldown" });
+                results["retryGuidance"] = retryVm.SummaryGuidance.Contains("现在也可以点击")
+                    && pendingVm.SummaryGuidance.Contains("复查") && shortGuard.Message.Contains("未再次提交");
+                results["pendingTooltip"] = pendingVm.TrayTooltipText.Contains("正在确认") && !pendingVm.HighlightLoginPrimary
+                    && retryVm.TrayTooltipText.Contains("等待重试") && retryVm.HighlightLoginPrimary;
+                foreach (string outcome in new[] { "Accepted", "AlreadyOnline" })
+                {
+                    waiting["lastAuthOutcome"] = outcome;
+                    waiting["lastReason"] = outcome;
+                    var acceptedVm = BuildStatusViewModel(waiting, true, true, retryAccount, null, "", root);
+                    results["confirming" + outcome] = acceptedVm.TrayTooltipText.Contains("正在确认")
+                        && !acceptedVm.HighlightLoginPrimary && acceptedVm.BadgeText == "正在确认";
+                }
+                waiting["lastAuthOutcome"] = "Cooldown";
+                waiting["lastReason"] = "ClockRollbackClamped";
+                var clockVm = BuildStatusViewModel(waiting, true, true, retryAccount, null, "", root);
+                var clockFeedback = FormatCommandFeedback("Authenticate", new CommandWaitResult {
+                    Outcome = "UnconfirmedCooldown", Reason = "ClockRollbackClamped", NextAttemptUtc = nowIso });
+                results["clockChangeGuidance"] = clockVm.TrayTooltipText.Contains("系统时间")
+                    && clockVm.SummaryGuidance.Contains("本次未提交") && !clockVm.HighlightLoginPrimary
+                    && clockFeedback.Message.Contains("系统时间") && !clockFeedback.Message.Contains("已发送");
 
                 // 5d. Stopped worker with old Online stage -> must NOT claim logged in, preserves technical details in troubleshooting
                 File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object>
@@ -1643,7 +1673,7 @@ namespace AHU.CampusNetwork.Tray
                     vm.Tone = StatusTone.Success;
                     vm.Headline = "当前网络可上网";
                     vm.BadgeText = "暂无需校园网登录";
-                    vm.SummaryGuidance = "当前网络可直接访问互联网，暂无需校园网登录。外部连通性判断仅用于防止重复登录，未提交校园网认证。";
+                    vm.SummaryGuidance = "当前网络可直接访问互联网，暂无需校园网登录。网络可用时，助手会停止重试。";
                     vm.TrayTooltipText = "校园网助手 - 当前网络可上网";
                     break;
 
@@ -1684,16 +1714,37 @@ namespace AHU.CampusNetwork.Tray
                         vm.SummaryGuidance = "当前校园网未登录且无法上网。你可以点击“登录校园网”手动登录，或恢复自动连接。";
                         vm.TrayTooltipText = "校园网助手 - 校园网未登录（已暂停）";
                     }
-                    else if (authOutcome == "Cooldown" || authOutcome == "UnconfirmedCooldown" || authOutcome == "UnconfirmedBackoff" || authOutcome == "Unconfirmed")
+                    else if (lastReason == "ClockRollbackClamped")
+                    {
+                        vm.Tone = StatusTone.Info;
+                        vm.Headline = "系统时间发生变化，等待复查";
+                        vm.BadgeText = "等待复查";
+                        vm.SummaryGuidance = ClockChangeGuidance(nextAllowedUtc);
+                        vm.TrayTooltipText = "校园网助手 - 系统时间变化，等待复查";
+                        vm.HighlightLoginPrimary = false;
+                    }
+                    else if (authOutcome == "Accepted" || authOutcome == "AlreadyOnline")
+                    {
+                        vm.Tone = StatusTone.Info;
+                        vm.Headline = "校园网已响应，等待检测上网状态";
+                        vm.BadgeText = "正在确认";
+                        vm.SummaryGuidance = "校园网已接受登录或返回已在线。可以点击“检测校园网”查看最新状态。";
+                        vm.TrayTooltipText = "校园网助手 - 校园网已响应，正在确认";
+                        vm.HighlightLoginPrimary = false;
+                    }
+                    else if (authOutcome == "Cooldown" || authOutcome == "UnconfirmedCooldown" || authOutcome == "UnconfirmedBackoff" || authOutcome == "Unconfirmed" || authOutcome == "UnconfirmedStatusUnknown")
                     {
                         string nextTry = FormatTimeForDisplay(nextAllowedUtc);
+                        bool backoff = lastReason == "UnconfirmedOfflineBackoff" || authOutcome == "UnconfirmedBackoff";
+                        string when = String.IsNullOrEmpty(nextTry) ? "稍后" : nextTry;
                         vm.Tone = StatusTone.Warning;
-                        vm.Headline = "校园网未登录，等待自动重试";
-                        vm.BadgeText = "等待重试";
-                        vm.SummaryGuidance = String.IsNullOrEmpty(nextTry)
-                            ? "刚刚尝试过登录校园网，正在短暂冷却等待，稍后会自动重试。"
-                            : "刚刚尝试过登录校园网，正在短暂冷却等待（预计下次允许尝试：" + nextTry + "），也可稍后手动重试。";
-                        vm.TrayTooltipText = "校园网助手 - 校园网未登录，等待重试";
+                        vm.Headline = backoff ? "校园网未登录，等待自动重试" : "正在确认校园网登录结果";
+                        vm.BadgeText = backoff ? "等待重试" : "等待复查";
+                        vm.SummaryGuidance = backoff
+                            ? "预计 " + when + " 自动重试。现在也可以点击“登录校园网”，无需重连 Wi-Fi。"
+                            : "已发送登录请求，预计 " + when + " 复查。为避免重复登录，确认期间不会重复提交。";
+                        vm.TrayTooltipText = backoff ? "校园网助手 - 校园网未登录，等待重试" : "校园网助手 - 正在确认校园网登录结果";
+                        vm.HighlightLoginPrimary = backoff;
                     }
                     else
                     {
@@ -2153,6 +2204,13 @@ namespace AHU.CampusNetwork.Tray
             }
         }
 
+        private static string ClockChangeGuidance(string deadline)
+        {
+            string when = FormatTimeForDisplay(deadline);
+            return "检测到系统时间变化。为避免重复登录，本次未提交，" +
+                (String.IsNullOrEmpty(when) ? "稍后复查。" : "预计 " + when + " 复查。");
+        }
+
         internal static CommandFeedback FormatCommandFeedback(string action, CommandWaitResult result)
         {
             string title = GetActionTitle(action);
@@ -2282,7 +2340,11 @@ namespace AHU.CampusNetwork.Tray
                 switch (outcome)
                 {
                     case "Accepted":
-                        return new CommandFeedback { Title = title, Message = "校园网登录成功，现在可以正常上网。", Icon = MessageBoxImage.Information, WaitResult = result };
+                        return new CommandFeedback { Title = title, Message = "校园网登录成功。可点击“检测校园网”确认当前能否上网。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "InternetRestored":
+                        return new CommandFeedback { Title = title, Message = "网络已恢复可用，校园网登录结果尚未确认，已停止重试。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "InternetAvailable":
+                        return new CommandFeedback { Title = title, Message = "复查时网络已可用，无需登录校园网，本次未提交。", Icon = MessageBoxImage.Information, WaitResult = result };
                     case "ConfirmedOnline":
                         return new CommandFeedback { Title = title, Message = "已确认校园网登录成功并在线。", Icon = MessageBoxImage.Information, WaitResult = result };
                     case "AlreadyOnline":
@@ -2312,10 +2374,13 @@ namespace AHU.CampusNetwork.Tray
                     case "UnconfirmedCooldown":
                     case "UnconfirmedBackoff":
                     {
+                        if (result.Reason == "ClockRollbackClamped")
+                            return new CommandFeedback { Title = title, Message = ClockChangeGuidance(result.NextAttemptUtc), Icon = MessageBoxImage.Information, WaitResult = result };
                         string nextText = (result != null && !String.IsNullOrEmpty(result.NextAttemptUtc)) ? FormatTimeForDisplay(result.NextAttemptUtc) : "";
-                        string msg = String.IsNullOrEmpty(nextText)
-                            ? "距离上次登录尝试时间较短，正在短暂等待冷却，请稍后再试。"
-                            : "距离上次登录尝试时间较短，正在短暂等待冷却（预计下次可尝试：" + nextText + "）。";
+                        string when = String.IsNullOrEmpty(nextText) ? "稍后" : nextText;
+                        string msg = outcome == "UnconfirmedBackoff" || result.Reason == "UnconfirmedOfflineBackoff"
+                            ? "上次登录尚未成功，预计 " + when + " 自动重试。也可以点击“登录校园网”立即尝试。"
+                            : "已发送登录请求，预计 " + when + " 复查。为避免重复登录，本次未再次提交。";
                         return new CommandFeedback { Title = title, Message = msg, Icon = MessageBoxImage.Information, WaitResult = result };
                     }
                     case "Unconfirmed":

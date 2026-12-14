@@ -14,6 +14,14 @@ Windows 忘记该网络后，助手会在没有其他有效连接时尝试使用
 
 若 Windows 和助手都没有该网络配置，请先在 Windows 中连接一次，然后重新保存助手设置。信号、系统权限及网络安全配置仍会影响连接。关闭自动重连或清空目标网络并保存可删除助手的当前副本。卸载时会清理该副本。副本使用当前 Windows 用户的 DPAPI 加密，存放在安装目录的 `wifi-target.bin`，不请求明文 Wi-Fi 密钥，不随安装包或诊断报告导出。
 
+## 掉线后如何重试
+
+Wi-Fi 已连接但无法上网时，助手会复查校园网是否明确未登录。开启自动登录且满足登录条件后，首次检测到掉线就会尝试登录。若未收到明确回复，会先等待 15 秒复查，避免重复提交。复查仍未登录时按设置间隔自动重试，也可直接点击“登录校园网”提前尝试。检测到可以上网后，助手会清除这次掉线的失败计数和自动重试等待。能上网不代表已确认校园网登录成功。
+
+“检测校园网”只检查状态。“重试校园 Wi-Fi”用于无线网络断开时重新连接，不会直接提交账号密码。若校园网明确拒绝登录，自动登录会暂停，请核对账号和密码。
+
+手动检测或重连 Wi-Fi 时，已到期的自动检查会在操作完成后尽快补跑。若系统时间向前回调，助手会等待最多 15 秒防止重复提交。托盘提示会区分等待确认和等待重试。独立脚本 `Invoke-CampusAuthentication.ps1` 可提前重试，但不会自动解除账号被拒绝后的暂停。
+
 ## 查看连接记录
 
 在主窗口的“运行概况”旁点击“连接记录”，也可以右键托盘图标选择“连接记录”。窗口按本地时间倒序显示最近 500 条记录。按网络检测、Wi-Fi、校园网认证或助手筛选，选中后可按 Ctrl+C 复制。
@@ -55,7 +63,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.10.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.12.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
 
 普通用户解压后直接双击 `安装.cmd` 即可完成安装，无需拉取源码、手动修改执行策略或手工编译：
 - 默认全新隔离安装到 `%LOCALAPPDATA%\AHUCampusHelper`（任务名 `AHUCampusHelper`，自启项 `AHUCampusHelperTray`），不改动旧版 `%LOCALAPPDATA%\CampusAutoLogin` 及旧任务。

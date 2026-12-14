@@ -273,9 +273,11 @@ function Invoke-CampusStartupLogin {
     }
     $budgetMs = [long]($configRead.Worker.networkReadyTimeoutSeconds * 1000)
     $requestMs = [int]($configRead.Worker.requestTimeoutSeconds * 1000)
-    $snapshot = Get-CampusAuthenticationSnapshot -RecordPath $RecordPath
     $lastDetection = $null
     while ($true) {
+        # A concurrent worker may have submitted while we were waiting for a route.
+        # Capture the attempt before this probe, never after it.
+        $snapshot = Get-CampusAuthenticationSnapshot -RecordPath $RecordPath
         $remaining = $budgetMs - (& $elapsed)
         if ($remaining -le 0) { break }
         $probeTimeout = [Math]::Max(1, [Math]::Min($requestMs, [int]($remaining / 2)))
@@ -303,12 +305,17 @@ function Invoke-CampusStartupLogin {
         }
     }
 
-    if ($null -ne $lastDetection -and (Test-WorkerDetectionOnline $lastDetection)) {
-        if ($snapshot.Pending) { $null = Confirm-CampusAuthenticationOnline -RecordPath $RecordPath -ExpectedAttemptId $snapshot.AttemptId -Clock $Now }
+    if ($null -ne $lastDetection -and ((Test-WorkerDetectionOnline $lastDetection) -or $lastDetection.Kind -eq 'InternetAvailable')) {
+        $internetOnly = $lastDetection.Kind -eq 'InternetAvailable'
+        if ($snapshot.AttemptId -and $snapshot.NeedsRecovery) {
+            $confirmation = Confirm-CampusAuthenticationOnline -RecordPath $RecordPath -ExpectedAttemptId $snapshot.AttemptId -Clock $Now -InternetOnly:$internetOnly
+            if ($confirmation.Updated) { Write-CampusActivity $journal Login $confirmation.Outcome Startup }
+        }
         $stopwatch.Stop()
         return [pscustomobject]@{
-            Outcome = 'ConfirmedOnline'; Submissions = 0; WaitedSeconds = ((& $elapsed) / 1000.0)
-            DetectionKind = $lastDetection.Kind; Reason = 'PortalAlreadyOnline'
+            Outcome = if ($internetOnly) { 'InternetAvailable' } else { 'ConfirmedOnline' }
+            Submissions = 0; WaitedSeconds = ((& $elapsed) / 1000.0)
+            DetectionKind = $lastDetection.Kind; Reason = $lastDetection.Reason
         }
     }
 
@@ -412,6 +419,7 @@ function Start-CampusWorker {
         $lastCheckElapsed = [long]::MinValue
         $lastInternetElapsed = [long]::MinValue
         $nextCheckElapsed = 0
+        $checkRequested = $false
         $debounceUntilElapsed = 0
         $lastState = 'Unknown'
         $lastValidConfig = $null
@@ -500,6 +508,7 @@ function Start-CampusWorker {
         while (-not $stopped) {
             $currentElapsed = & $elapsed
             $currentTime = & $Now
+            $scheduledCheck = $nextCheckElapsed
             $command = Read-CampusWorkerCommand $CommandPath
             if ($null -ne $command -and [string]$command.commandId -ne $lastSeenCommandId) {
                 $lastSeenCommandId = [string]$command.commandId
@@ -524,9 +533,9 @@ function Start-CampusWorker {
                                 } else { $commandOutcome = $resume.Outcome }
                             }
                             'Stop' { $commandOutcome = 'Stopped'; $stopped = $true }
-                            'Detect' { $nextCheckElapsed = $currentElapsed; $readOnlyCheck = $true; $pendingCommand = $command }
-                            'Authenticate' { $nextCheckElapsed = $currentElapsed; $forceManualAuthentication = $true; $pendingCommand = $command }
-                            'ReconnectWifi' { $nextCheckElapsed = $currentElapsed; $forceManualWlanRetry = $true; $suppressAuthThisCheck = $true; $pendingCommand = $command }
+                            'Detect' { $readOnlyCheck = $true; $pendingCommand = $command }
+                            'Authenticate' { $forceManualAuthentication = $true; $pendingCommand = $command }
+                            'ReconnectWifi' { $forceManualWlanRetry = $true; $suppressAuthThisCheck = $true; $pendingCommand = $command }
                         }
                     }
                 }
@@ -573,7 +582,8 @@ function Start-CampusWorker {
             $mode = if (-not $configReliable) { 'ConfigUnreliable' } elseif ($effectiveConfig.Worker.enabled) { 'Enabled' } else { 'Disabled' }
             Write-CampusActivity $journal Policy $mode -Changed
 
-            if ($currentElapsed -ge $nextCheckElapsed) {
+            if ($null -ne $pendingCommand -or $checkRequested -or $currentElapsed -ge $nextCheckElapsed) {
+                $checkRequested = $false
                 $iterations++
                 $lastCheckElapsed = $currentElapsed
                 $readOnlyThisCheck = $readOnlyCheck
@@ -1132,14 +1142,28 @@ function Start-CampusWorker {
                     $auth = Invoke-CampusAuthentication -ConfigPath $ConfigPath -CredentialPath $CredentialPath -RecordPath $RecordPath `
                         -RouteProvider $RouteProvider -HttpClient $HttpClient -LockWaitSeconds 5 -Clock $Now `
                         -EntryPoint $(if ($manualThisCheck) { 'Manual' } else { 'Worker' }) -RequireCandidate -ExplicitResume:$manualThisCheck -StatusTimeoutMs $timeoutMs -InternetTimeoutMs $timeoutMs
-                } elseif (Test-WorkerDetectionOnline $detection) {
-                    $confirmation = if (-not $readOnlyThisCheck -and -not $suppressAuth -and $snapshot.Pending) { Confirm-CampusAuthenticationOnline -RecordPath $RecordPath -ExpectedAttemptId $snapshot.AttemptId -Clock $Now } else { $null }
-                    $auth = [pscustomobject]@{
-                        Outcome = if ($null -ne $confirmation -and $confirmation.Outcome -eq 'ConfirmedOnline') { 'ConfirmedOnline' } else { 'AlreadyOnline' }
-                        Submissions = 0; Pending = $false; Paused = $snapshot.Paused
-                        CooldownUntilUtc = if ($null -ne $confirmation -and $confirmation.Updated) { ConvertTo-UtcText ((& $Now).AddSeconds(15)) } else { '' }
-                        Reason = 'PortalAlreadyOnline'
+                    if ($auth.DetectionKind -eq 'InternetAvailable') {
+                        $state.networkStage = 'ExternalAvailable'
+                        $state.lastDetectionKind = $auth.DetectionKind
+                        Write-CampusActivity $journal Detection InternetAvailable $source -Changed
+                    } elseif ($auth.Outcome -eq 'ConfirmedOnline') {
+                        $state.networkStage = 'Online'
+                        $state.lastDetectionKind = $auth.DetectionKind
                     }
+                } elseif ((Test-WorkerDetectionOnline $detection) -or $detection.Kind -eq 'InternetAvailable') {
+                    $internetOnly = $detection.Kind -eq 'InternetAvailable'
+                    $confirmation = $null
+                    if (-not $readOnlyThisCheck -and -not $suppressAuth -and $snapshot.AttemptId -and $snapshot.NeedsRecovery) {
+                        $confirmation = Confirm-CampusAuthenticationOnline -RecordPath $RecordPath -ExpectedAttemptId $snapshot.AttemptId -Clock $Now -InternetOnly:$internetOnly
+                    }
+                    $updated = $null -ne $confirmation -and $confirmation.Updated
+                    $auth = [pscustomobject]@{
+                        Outcome = if ($internetOnly) { 'DetectionOnly' } elseif ($updated -and $snapshot.Pending) { 'ConfirmedOnline' } else { 'AlreadyOnline' }
+                        Submissions = 0; Pending = ($snapshot.Pending -and -not $updated); Paused = $snapshot.Paused
+                        CooldownUntilUtc = if ($updated) { $confirmation.CooldownUntilUtc } else { $snapshot.CooldownUntilUtc }
+                        Reason = if ($internetOnly) { 'OfflineButExternalReady' } else { 'PortalAlreadyOnline' }
+                    }
+                    if ($updated -and $internetOnly) { Write-CampusActivity $journal Login InternetRestored $source }
                 } else {
                     $auth = [pscustomobject]@{
                         Outcome = 'DetectionOnly'; Submissions = 0; Pending = $snapshot.Pending; Paused = $snapshot.Paused
@@ -1155,8 +1179,18 @@ function Start-CampusWorker {
                 }
                 $state.lastAuthOutcome = $auth.Outcome
                 $state.lastReason = $auth.Reason
+                # The command reports its own result separately. Render the current
+                # login wait from the ledger without writing it or resubmitting.
+                if (($readOnlyThisCheck -or $suppressAuth) -and $detection.Kind -eq 'CandidateForRecheck' -and
+                    $snapshot.CooldownUntilUtc -and [DateTime]::Parse($snapshot.CooldownUntilUtc,
+                        [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() -gt (& $Now)) {
+                    $state.lastReason = $snapshot.LastReason
+                    $state.lastAuthOutcome = if ($snapshot.Pending) { 'UnconfirmedCooldown' }
+                        elseif ($snapshot.Outcome -in @('Accepted', 'AlreadyOnline')) { $snapshot.Outcome }
+                        else { 'Cooldown' }
+                }
                 $state.paused = ($auth.Paused -or $automaticPaused)
-                $state.nextAllowedUtc = if ($authRan) { $auth.CooldownUntilUtc } elseif ($auth.CooldownUntilUtc) { $auth.CooldownUntilUtc } else { $snapshot.CooldownUntilUtc }
+                $state.nextAllowedUtc = $auth.CooldownUntilUtc
                 $totalSubmissions += $auth.Submissions
                 $state.totalSubmissions = $totalSubmissions
                 if ($null -ne $pendingCommand) {
@@ -1199,12 +1233,20 @@ function Start-CampusWorker {
                 $nextCheckElapsed = $currentElapsed + [Math]::Max(1000, $intervalMs)
                 $debounceStartedElapsed = -1
                 $debounceUntilElapsed = 0
-                $pendingCooldown = if ($auth.Pending) { $auth.CooldownUntilUtc } else { '' }
+                # A read-only command must not postpone an already scheduled automatic check.
+                if ($readOnlyThisCheck -or $suppressAuth) {
+                    # Run an overdue poll separately after publishing the command ACK.
+                    $resumeAt = if ($scheduledCheck -gt $currentElapsed) { $scheduledCheck } else { $currentElapsed + 200 }
+                    $nextCheckElapsed = [Math]::Min([long]$nextCheckElapsed, [long]$resumeAt)
+                }
+                $pendingCooldown = if ($auth.Pending -or $auth.Outcome -in @('Cooldown', 'UnconfirmedBackoff')) { $auth.CooldownUntilUtc } else { '' }
                 if ($pendingCooldown) {
                     $allowed = [DateTime]::Parse($pendingCooldown, [Globalization.CultureInfo]::InvariantCulture,
                         [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
                     $allowedMs = ($allowed - $currentTime).TotalMilliseconds
-                    if ($allowedMs -gt 0 -and $allowedMs -le 15000) { $nextCheckElapsed = $currentElapsed + [int]$allowedMs }
+                    if ($allowedMs -gt 0 -and ($currentElapsed + $allowedMs) -lt $nextCheckElapsed) {
+                        $nextCheckElapsed = $currentElapsed + [long][Math]::Ceiling($allowedMs)
+                    }
                 }
                 if ($radioEnablePending) {
                     $remainingRadioMs = $radioEnableDeadlineElapsed - $currentElapsed
@@ -1239,7 +1281,7 @@ function Start-CampusWorker {
                     break
                 }
                 if ($signaled -eq 'Command') {
-                    $nextCheckElapsed = $currentElapsed
+                    $checkRequested = $true
                     break
                 }
                 if ($signaled) {

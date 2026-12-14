@@ -191,6 +191,16 @@ try {
             $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
         }
         if ($script:waitMode -eq 'signal' -and -not $script:signalSent -and ($script:clock - $script:waitStarted).TotalSeconds -ge 5) { $script:signalSent = $true; return 'Command' }
+        if ($script:waitMode -eq 'detect-at-deadline' -and -not $script:commandSent -and $script:elapsedMs -ge 30000) {
+            $script:commandSent = $true
+            $script:elapsedMs += 10
+            $script:clock = $script:clock.AddMilliseconds(10)
+            $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+            $current = Get-Content -LiteralPath $script:activeStatePath -Raw | ConvertFrom-Json
+            $null = Send-CampusWorkerCommand -CommandPath (Join-Path (Split-Path -Parent $script:activeStatePath) 'command.json') `
+                -StatePath $script:activeStatePath -Action Detect -TargetInstanceId $current.instanceId -Clock { $script:clock }
+            return 'Command'
+        }
         if ($script:waitMode -eq 'event' -and -not $script:signalSent -and ($script:clock - $script:waitStarted).TotalSeconds -ge 5) { $script:signalSent = $true; return 'Network' }
         if ($script:waitMode -eq 'resume' -and -not $script:signalSent -and ($script:clock - $script:waitStarted).TotalSeconds -ge 5) { $script:signalSent = $true; return 'Resume' }
         if ($script:waitMode -eq 'continuous-event' -and ($script:clock - $script:waitStarted).TotalSeconds -lt 10) { return 'Network' }
@@ -307,12 +317,44 @@ try {
     Assert-Equal 'startup online pending no login' $before $script:server.LoginRequestCount
     $record = Get-Content -LiteralPath $state.RecordPath -Raw | ConvertFrom-Json
     Assert-Equal 'startup online pending cleared' $false $record.pending
+    Assert-Equal 'startup writes confirmed recovery' $true (@(Read-ActivityEvents $state) -contains 'Login/ConfirmedOnline/Startup')
     $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
 
     $down = [AHU.CampusNetwork.CampusRouteSnapshot]::new()
     $down.InterfaceIndex = 13; $down.InterfaceName = 'down'; $down.InterfaceType = 6; $down.OperationalStatus = 0
     $down.SourceIPv4 = '127.0.0.1'; $down.IsPhysicalAdapter = $true
     $downProvider = [AHU.CampusNetwork.Tests.LoopbackRouteProvider]::new([AHU.CampusNetwork.CampusRouteSnapshot[]]@($down))
+    $state = New-WorkerState 'startup-recovery-during-wait'
+    $waitingProvider = [AHU.CampusNetwork.Tests.LoopbackRouteProvider]::new([AHU.CampusNetwork.CampusRouteSnapshot[]]@($down, $route))
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $script:elapsedMs = 0
+    $script:waitingPath = $state.RecordPath
+    $script:waitingRecord = & (@(Get-Module CampusAuthentication)[0]) { New-AuthRecord }
+    $script:waitingRecord.attemptId = [Guid]::NewGuid().ToString('N')
+    $script:waitingRecord.outcome = 'Unconfirmed'
+    $script:waitingRecord.consecutiveFailures = 7
+    $before = $script:server.LoginRequestCount
+    $startup = Invoke-CampusStartupLogin -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath -RecordPath $state.RecordPath `
+        -RouteProvider $waitingProvider -HttpClient $script:client -ElapsedMilliseconds { $script:elapsedMs } -Sleep {
+            param($Ms)
+            $script:elapsedMs += $Ms
+            Write-CampusAtomicJson $script:waitingPath $script:waitingRecord
+        }
+    Assert-Equal 'startup refreshes snapshot after network wait' 0 (Read-CampusJson $state.RecordPath).consecutiveFailures
+    Assert-Equal 'startup internet recovery activity' $true (@(Read-ActivityEvents $state) -contains 'Login/InternetRestored/Startup')
+    foreach ($needsReset in @($true, $false)) {
+        $state = New-WorkerState "startup-recovery-in-lock-$needsReset"
+        if ($needsReset) { Write-CampusAtomicJson $state.RecordPath $script:waitingRecord }
+        $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+        $script:server.RestoreInternetAfterProbe = $true
+        $startup = Invoke-CampusStartupLogin -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath -RecordPath $state.RecordPath `
+            -RouteProvider $script:provider -HttpClient $script:client
+        $expected = if ($needsReset) { 'InternetRestored' } else { 'InternetAvailable' }
+        Assert-Equal 'startup success when internet recovers at recheck' $expected $startup.Outcome
+        Assert-Equal 'startup recovery in lock recorded' $true (@(Read-ActivityEvents $state) -contains "Login/$expected/Startup")
+    }
+    Assert-Equal 'startup recovery never sends login' $before $script:server.LoginRequestCount
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
     $state = New-WorkerState 'startup-wait'
     Write-TestConfig $state.ConfigPath $true 30 10 6
     $script:clock = [DateTime]::UtcNow
@@ -557,9 +599,80 @@ $m.Dispose()
     Assert-Equal 'worker recovers during long backoff' 'Online' $workerState.networkStage
     Assert-Equal 'worker recovery no new login' ($before + 1) $script:server.LoginRequestCount
     Assert-Equal 'worker recovery outcome' 'AlreadyOnline' $workerState.lastAuthOutcome
+    Assert-Equal 'confirmed recovery drops long backoff' '' $workerState.nextAllowedUtc
     $script:server.LoginCloseWithoutResponse = $false
     $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
     $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+
+    # Reproduce the previous day's unanswered login surviving hours of internet access.
+    foreach ($pending in @($true, $false)) {
+        $state = New-WorkerState "internet-recovered-$pending"
+        $script:activeStatePath = $state.StatePath
+        $script:waitMode = ''
+        $record = & (@(Get-Module CampusAuthentication)[0]) { New-AuthRecord }
+        $record.attemptId = [Guid]::NewGuid().ToString('N')
+        $record.pending = $pending
+        $record.outcome = 'Unconfirmed'
+        $record.consecutiveFailures = 7
+        $record.lastAttemptUtc = [DateTime]::UtcNow.AddHours(-4).ToString('o')
+        $record.cooldownUntilUtc = if ($pending) { [DateTime]::UtcNow.AddHours(-3).ToString('o') } else { [DateTime]::UtcNow.AddMinutes(14).ToString('o') }
+        $record.lastReason = if ($pending) { 'UnconfirmedReply' } else { 'UnconfirmedOfflineBackoff' }
+        Write-CampusAtomicJson $state.RecordPath $record
+        $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+        $before = $script:server.LoginRequestCount
+        $null = Start-TestWorker $state 1
+        $workerState = Read-WorkerState $state
+        Assert-Equal 'internet alone does not imply campus login' 'ExternalAvailable' $workerState.networkStage
+        Assert-Equal 'usable internet avoids authentication' $before $script:server.LoginRequestCount
+        Assert-Equal 'no stale deadline displayed' '' $workerState.nextAllowedUtc
+        $saved = Read-CampusJson $state.RecordPath
+        Assert-Equal 'internet recovery clears unresolved attempt' $false $saved.pending
+        Assert-Equal 'internet recovery resets failure count' 0 $saved.consecutiveFailures
+        Assert-Equal 'internet recovery not marked authenticated' 'InternetRestored' $saved.lastReason
+        $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+        $null = Start-TestWorker $state 1
+        Assert-Equal 'next outage first valid probe submits once' ($before + 1) $script:server.LoginRequestCount
+    }
+    $state = New-WorkerState 'manual-during-backoff'
+    $script:activeStatePath = $state.StatePath
+    $script:waitMode = 'command-authenticate'
+    $record.lastAttemptUtc = [DateTime]::UtcNow.AddSeconds(-40).ToString('o')
+    Write-CampusAtomicJson $state.RecordPath $record
+    $before = $script:server.LoginRequestCount
+    $null = Start-TestWorker $state 2
+    $workerState = Read-WorkerState $state
+    Assert-Equal 'manual click bypasses auto backoff' 'Accepted' $workerState.lastCommandOutcome
+    Assert-Equal 'no automatic duplicate during backoff' ($before + 1) $script:server.LoginRequestCount
+    Assert-Equal 'submission came from click' $true (@(Read-ActivityEvents $state) -contains 'Login/Submitted/Manual')
+    foreach ($mode in @('backoff','pending','accepted')) {
+        $state = New-WorkerState "detect-preserves-$mode"
+        $script:activeStatePath = $state.StatePath
+        $script:waitMode = 'command-detect'
+        $before = $script:server.LoginRequestCount
+        if ($mode -eq 'backoff') { Write-CampusAtomicJson $state.RecordPath $record }
+        $script:server.LoginCloseWithoutResponse = $mode -eq 'pending'
+        $null = Start-TestWorker $state 2
+        $ws = Read-WorkerState $state
+        $expected = switch ($mode) { 'backoff' { 'Cooldown' } 'pending' { 'UnconfirmedCooldown' } 'accepted' { 'Accepted' } }
+        Assert-Equal "detect preserves $mode" $expected $ws.lastAuthOutcome
+        Assert-Equal "detect preserves $mode reason" (Read-CampusJson $state.RecordPath).lastReason $ws.lastReason
+        Assert-Equal "detect still acknowledged during $mode" 'Detected' $ws.lastCommandOutcome
+        Assert-Equal "detect does not submit during $mode" ($before + [int]($mode -ne 'backoff')) $script:server.LoginRequestCount
+        Assert-Equal "detect preserves previous schedule during $mode" $(if ($mode -eq 'pending') { 15000 } else { 30000 }) $ws.nextCheckElapsedMs
+    }
+    $script:server.LoginCloseWithoutResponse = $false
+    $state = New-WorkerState 'detect-deadline'
+    $script:activeStatePath = $state.StatePath
+    $script:waitMode = 'detect-at-deadline'
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $before = $script:server.LoginRequestCount
+    $null = Start-TestWorker $state 3
+    $ws = Read-WorkerState $state
+    Assert-Equal 'overdue auto check follows read-only command after 200ms' 30210 $ws.lastCheckElapsedMs
+    Assert-Equal 'overdue command is read-only' $false (@(Read-ActivityEvents $state) -contains 'Login/Submitted/Manual')
+    Assert-Equal 'overdue check automatically submitted once' ($before + 1) $script:server.LoginRequestCount
+    Assert-Equal 'overdue check logged as automatic' $true (@(Read-ActivityEvents $state) -contains 'Login/Submitted/Auto')
+    $script:waitMode = ''
 
     $state = New-WorkerState 'post-submit-disk-failure'
     $script:activeStatePath = $state.StatePath
@@ -1080,6 +1193,7 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
     Assert-Equal 'manual ReconnectWifi on CandidateForRecheck zero wlan connects' 0 $diagWlan.RequestCount
     Assert-Equal 'manual ReconnectWifi on CandidateForRecheck outcome' 'NetworkAlreadyConnected' $ws.lastWlanRetryResult.outcome
     Assert-Equal 'manual ReconnectWifi on CandidateForRecheck commandId' $cCand.commandId $ws.lastWlanRetryResult.commandId
+    Assert-Equal 'first turn wifi command leaves initial automatic check due' 200 $ws.nextCheckElapsedMs
 
     # --- v1.0.3 auto-enable Wi-Fi when no broadband, PPPoE/wired deferral, async wait, failures, and rate-limiting ---
     function Write-AutoEnableConfig {

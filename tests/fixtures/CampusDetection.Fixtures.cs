@@ -167,6 +167,7 @@ namespace AHU.CampusNetwork.Tests
         public ConcurrentQueue<string> remoteEndPoints = new ConcurrentQueue<string>();
         public byte[] StatusBody { get; set; }
         public byte[] InternetBody { get; set; }
+        public bool RestoreInternetAfterProbe { get; set; }
         public byte[] LoginBody { get; set; }
         public bool LoginRedirect { get; set; }
         public bool LoginCloseWithoutResponse { get; set; }
@@ -258,6 +259,11 @@ namespace AHU.CampusNetwork.Tests
                     int status = isStatus ? StatusCode : (isLogin ? LoginStatusCode : InternetStatusCode);
                     if (status == 0) status = redirect ? 302 : 200;
                     byte[] body = isStatus ? StatusBody : (isLogin ? LoginBody : InternetBody);
+                    if (!isStatus && !isLogin && RestoreInternetAfterProbe)
+                    {
+                        RestoreInternetAfterProbe = false;
+                        InternetBody = Encoding.ASCII.GetBytes("Microsoft Connect Test");
+                    }
                     if (OversizedBody) body = new byte[65537];
                     string locationHeader = redirect ? "\r\nLocation: http://www.msftconnecttest.com/connecttest.txt" : "";
                     string headers = "HTTP/1.1 " + status + (status == 200 ? " OK" : " Test") + "\r\n" +

@@ -26,7 +26,7 @@ try {
         -RouteProvider ([AHU.CampusNetwork.WindowsCampusRouteProvider]::new()) `
         -HttpClient ([AHU.CampusNetwork.CampusHttpClient]::new())
     $code = switch ($result.Outcome) {
-        { $_ -in @('Accepted', 'AlreadyOnline', 'ConfirmedOnline', 'InternetAvailable', 'Cooldown', 'Paused') } { 0 }
+        { $_ -in @('Accepted', 'AlreadyOnline', 'ConfirmedOnline', 'InternetAvailable', 'InternetRestored', 'Cooldown', 'Paused') } { 0 }
         'Rejected' { 1 }
         { $_ -in @('CredentialUnavailable', 'CredentialChanged') } { 2 }
         { $_ -in @('NetworkReadyTimeout', 'DetectionSkipped', 'BudgetExhausted') } { 3 }

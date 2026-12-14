@@ -20,7 +20,7 @@ Import-Module (Join-Path $root 'CampusConfig.psm1') -Force
 $configPath = Join-Path $root 'config.json'
 $journal = New-CampusActivity $configPath (Get-CampusConfig $configPath).Logging.maxFileSizeMb
 Write-CampusActivity $journal Command Authenticate Manual
-$result = Invoke-CampusAuthentication -ConfigPath $configPath `
+$result = Invoke-CampusAuthentication -EntryPoint Manual -ConfigPath $configPath `
     -CredentialPath (Join-Path $root 'credential.xml') -RecordPath (Join-Path $root 'auth-record.json') `
     -RouteProvider ([AHU.CampusNetwork.WindowsCampusRouteProvider]::new()) `
     -HttpClient ([AHU.CampusNetwork.CampusHttpClient]::new()) `

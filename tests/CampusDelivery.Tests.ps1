@@ -66,6 +66,11 @@ try {
     Assert-Equal 'tray menu order and grouping' $true $ui.trayMenuOrderAndGrouping
     Assert-Equal 'tray menu excludes Worker jargon' $true $ui.trayMenuNoWorkerJargon
     Assert-Equal 'command feedback translated to Chinese' $true $ui.commandFeedbackTranslated
+    Assert-Equal 'separate manual retry and pending protection guidance' $true $ui.retryGuidance
+    Assert-Equal 'pending tooltip and primary action' $true $ui.pendingTooltip
+    Assert-Equal 'accepted tooltip and primary action' $true $ui.confirmingAccepted
+    Assert-Equal 'already online tooltip and primary action' $true $ui.confirmingAlreadyOnline
+    Assert-Equal 'clock change status and feedback' $true $ui.clockChangeGuidance
     Assert-Equal 'settings layout scrollable' $true $ui.scrollable
     Assert-Equal 'settings interactive control count' $true ($ui.controlCount -ge 18)
     Assert-Equal 'settings advanced section collapsed by default' $true $ui.settingsAdvancedCollapsedByDefault

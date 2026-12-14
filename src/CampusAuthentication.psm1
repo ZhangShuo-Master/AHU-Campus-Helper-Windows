@@ -6,6 +6,7 @@ Import-Module (Join-Path $moduleRoot 'CampusDetection.psm1') -Force
 Import-Module (Join-Path $moduleRoot 'CampusNetwork.psm1') -Force
 Import-Module (Join-Path $moduleRoot 'CampusStorage.psm1') -Force
 Import-Module (Join-Path $moduleRoot 'CampusConfig.psm1') -Force
+$script:confirmationSeconds = 15
 
 function New-AuthRecord {
     return [pscustomobject]@{
@@ -114,7 +115,7 @@ function Get-AuthConfig {
     }
     $config = [pscustomobject]@{
         schemaVersion = 1
-        cooldownSeconds = 15
+        cooldownSeconds = $script:confirmationSeconds
         retryBaseSeconds = $read.Worker.retryBaseSeconds
         retryMaxSeconds = $read.Worker.retryMaxSeconds
         requestTimeoutSeconds = $read.Worker.requestTimeoutSeconds
@@ -163,6 +164,37 @@ function Test-DetectionConfirmedOnline {
         $Detection.Kind -in @('AlreadyOnline', 'OnlineExternalFailure'))
 }
 
+function Test-AuthRecoveryNeeded {
+    param($Record)
+    return (-not $Record.paused -and ($Record.pending -or $Record.outcome -eq 'Unconfirmed' -or
+        $Record.consecutiveFailures -gt 0 -or $Record.clockRollbackCorrected))
+}
+
+# Called under the authentication mutex, only after a validated detection.
+# Internet access ends an outage but does not prove the portal accepted a login.
+function Reset-AuthAfterRecovery {
+    param($Record, [DateTime]$Now, [bool]$PortalOnline)
+    if (-not (Test-AuthRecoveryNeeded $Record)) { return $false }
+    # Keep only the remaining duplicate guard, including for old clock-corrected records.
+    $deadline = [DateTime]::MinValue
+    if (($Record.pending -or $Record.clockRollbackCorrected) -and $Record.cooldownUntilUtc) {
+        $deadline = [DateTime]::Parse($Record.cooldownUntilUtc, [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    } elseif ($Record.pending -and $Record.lastAttemptUtc) {
+        $deadline = [DateTime]::Parse($Record.lastAttemptUtc, [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime().AddSeconds($script:confirmationSeconds)
+    }
+    $limit = $Now.AddSeconds($script:confirmationSeconds)
+    if ($deadline -gt $limit) { $deadline = $limit }
+    $Record.cooldownUntilUtc = if ($deadline -gt $Now) { ConvertTo-UtcText $deadline } else { '' }
+    $Record.clockRollbackCorrected = $false
+    $Record.pending = $false
+    $Record.consecutiveFailures = 0
+    $Record.outcome = if ($PortalOnline) { 'ConfirmedOnline' } else { 'None' }
+    $Record.lastReason = if ($PortalOnline) { 'PendingAttemptConfirmedOnline' } else { 'InternetRestored' }
+    return $true
+}
+
 function Test-AuthRouteMatches {
     param($Route, $Detection)
 
@@ -185,7 +217,7 @@ function Invoke-CampusAuthentication {
         [ValidateRange(0, 120)][int]$LockWaitSeconds = 0,
         [ValidateRange(1, 60000)][int]$StatusTimeoutMs = 8000,
         [ValidateRange(1, 60000)][int]$InternetTimeoutMs = 5000,
-        [ValidateSet('Startup', 'Worker', 'Manual')][string]$EntryPoint = 'Manual',
+        [ValidateSet('Startup', 'Worker', 'Manual', 'Automatic')][string]$EntryPoint = 'Automatic',
         [switch]$RequireCandidate,
         [switch]$ExplicitResume,
         [scriptblock]$RemainingBudgetMs = $null,
@@ -264,10 +296,19 @@ function Invoke-CampusAuthentication {
             $lastAttempt = [DateTime]::Parse($record.lastAttemptUtc, [Globalization.CultureInfo]::InvariantCulture,
                 [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
         }
-        if (-not $record.clockRollbackCorrected -and
-            (($cooldownUntil -gt $now.AddSeconds($config.retryMaxSeconds)) -or
-             ($lastAttempt -gt $now -and $cooldownUntil -gt $now))) {
-            $cooldownUntil = $now.AddSeconds($config.retryMaxSeconds)
+        # Older pending records may lack a deadline. Reconstruct it from the
+        # actual attempt so a stale record cannot start a new wait hours later.
+        if ($record.pending -and -not $record.cooldownUntilUtc -and $record.lastAttemptUtc) {
+            $cooldownUntil = $lastAttempt.AddSeconds($config.cooldownSeconds)
+            $record.cooldownUntilUtc = ConvertTo-UtcText $cooldownUntil
+        }
+        $guardLimit = $now.AddSeconds($config.cooldownSeconds)
+        $maxDeadline = $now.AddSeconds([Math]::Max([int]$config.retryMaxSeconds, $config.cooldownSeconds))
+        $shortGuard = $record.pending -or $record.clockRollbackCorrected -or $record.outcome -ne 'Unconfirmed'
+        if (($shortGuard -and $cooldownUntil -gt $guardLimit) -or $cooldownUntil -gt $maxDeadline -or
+            (-not $record.clockRollbackCorrected -and $lastAttempt -gt $now -and $cooldownUntil -gt $guardLimit)) {
+            # A backwards clock step must never manufacture a full failure backoff.
+            $cooldownUntil = $guardLimit
             $record.cooldownUntilUtc = ConvertTo-UtcText $cooldownUntil
             $record.clockRollbackCorrected = $true
             $record.lastReason = 'ClockRollbackClamped'
@@ -318,22 +359,21 @@ function Invoke-CampusAuthentication {
             -StatusTimeoutMs $probeTimeout -InternetTimeoutMs $probeTimeout -SkipInternetWhenOnline
         $result.DetectionKind = $detection.Kind
         $result.CredentialVersion = $credentialVersion
-        if (Test-DetectionConfirmedOnline $detection) {
-            if ($record.pending) {
-                $record.pending = $false
-                $record.outcome = 'ConfirmedOnline'
-                $record.lastReason = 'PendingAttemptConfirmedOnline'
-                $record.consecutiveFailures = 0
+        $portalOnline = Test-DetectionConfirmedOnline $detection
+        if ($portalOnline -or $detection.Kind -eq 'InternetAvailable') {
+            $recovered = Reset-AuthAfterRecovery $record (& $Clock) $portalOnline
+            if ($recovered) {
                 try { Write-AuthRecord $RecordPath $record } catch {
                     $result.Outcome = 'RecordUnavailable'
                     $result.Reason = 'AuthenticationRecordWriteFailed'
                     return $result
                 }
             }
-            $result.Outcome = 'ConfirmedOnline'
+            $result.Outcome = if ($portalOnline) { 'ConfirmedOnline' } elseif ($recovered) { 'InternetRestored' } else { 'InternetAvailable' }
             $result.Pending = $record.pending
             $result.Paused = $record.paused
-            $result.Reason = 'PortalAlreadyOnline'
+            $result.Reason = if ($portalOnline) { 'PortalAlreadyOnline' } elseif ($recovered) { 'InternetRestored' } else { 'OfflineButExternalReady' }
+            $result.CooldownUntilUtc = $record.cooldownUntilUtc
             return $result
         }
         if ($detection.Kind -ne 'CandidateForRecheck') {
@@ -341,6 +381,16 @@ function Invoke-CampusAuthentication {
             $result.Pending = $record.pending
             $result.Paused = $record.paused
             $result.Reason = $detection.Reason
+            return $result
+        }
+        # A user click may skip failure backoff only after the short confirmation
+        # window and the fresh lock-protected offline check above.
+        $manualRetry = $EntryPoint -eq 'Manual'
+        if ($record.clockRollbackCorrected -and $cooldownUntil -gt $now) {
+            $result.Outcome = if ($record.pending) { 'UnconfirmedCooldown' } else { 'Cooldown' }
+            $result.Pending = $record.pending
+            $result.CooldownUntilUtc = $record.cooldownUntilUtc
+            $result.Reason = 'ClockRollbackClamped'
             return $result
         }
         if ($record.pending) {
@@ -351,28 +401,34 @@ function Invoke-CampusAuthentication {
                 $result.Reason = 'PendingAttemptCooldown'
                 return $result
             }
-            # The short confirmation window has elapsed with offline evidence: back off, never resend here.
+            # Count from the original confirmation deadline, not the next usable
+            # probe, which can arrive hours later after sleep or an outage.
             $delay = Get-AuthRetrySeconds $config $record.consecutiveFailures $detection.Kind
-            $record.pending = $false
-            $record.outcome = 'Unconfirmed'
-            $record.lastReason = 'UnconfirmedOfflineBackoff'
-            $record.cooldownUntilUtc = ConvertTo-UtcText ($now.AddSeconds($delay))
-            try { Write-AuthRecord $RecordPath $record } catch {
-                $result.Outcome = 'RecordUnavailable'
-                $result.Reason = 'AuthenticationRecordWriteFailed'
+            $anchor = if ($cooldownUntil -gt $lastAttempt) { $cooldownUntil } elseif ($record.lastAttemptUtc) { $lastAttempt } else { $now }
+            $retryAt = $anchor.AddSeconds($delay)
+            if (-not $manualRetry -and -not $record.clockRollbackCorrected -and $retryAt -gt $now) {
+                $record.pending = $false
+                $record.outcome = 'Unconfirmed'
+                $record.lastReason = 'UnconfirmedOfflineBackoff'
+                $record.cooldownUntilUtc = ConvertTo-UtcText $retryAt
+                try { Write-AuthRecord $RecordPath $record } catch {
+                    $result.Outcome = 'RecordUnavailable'
+                    $result.Reason = 'AuthenticationRecordWriteFailed'
+                    return $result
+                }
+                $result.Outcome = 'UnconfirmedBackoff'
+                $result.CooldownUntilUtc = $record.cooldownUntilUtc
+                $result.Reason = 'UnconfirmedOfflineBackoff'
                 return $result
             }
-            $result.Outcome = 'UnconfirmedBackoff'
-            $result.Pending = $false
-            $result.CooldownUntilUtc = $record.cooldownUntilUtc
-            $result.Reason = 'UnconfirmedOfflineBackoff'
-            return $result
         }
-        if ($cooldownUntil -gt $now) {
+        $failureBackoff = -not $record.pending -and $record.outcome -eq 'Unconfirmed' -and
+            $record.lastReason -eq 'UnconfirmedOfflineBackoff'
+        if ($cooldownUntil -gt $now -and -not ($manualRetry -and $failureBackoff)) {
             $result.Outcome = 'Cooldown'
             $result.Pending = $record.pending
             $result.CooldownUntilUtc = $record.cooldownUntilUtc
-            $result.Reason = 'SubmissionCooldown'
+            $result.Reason = if ($failureBackoff) { 'UnconfirmedOfflineBackoff' } else { 'SubmissionCooldown' }
             return $result
         }
         if (-not $credentialVersion) {
@@ -570,18 +626,16 @@ function Invoke-CampusAuthentication {
         $postDetection = Get-CampusNetworkDetection -RouteProvider $RouteProvider -HttpClient $HttpClient `
             -StatusTimeoutMs $postProbeTimeout -InternetTimeoutMs $postProbeTimeout -SkipInternetWhenOnline
         $record.consecutiveFailures++
-        if (Test-DetectionConfirmedOnline $postDetection) {
-            $record.pending = $false
-            $record.outcome = 'ConfirmedOnline'
-            $record.lastReason = 'UnconfirmedReplyConfirmedOnline'
-            $record.consecutiveFailures = 0
-            $result.Outcome = 'ConfirmedOnline'
+        $portalOnline = Test-DetectionConfirmedOnline $postDetection
+        if ($portalOnline -or $postDetection.Kind -eq 'InternetAvailable') {
+            $null = Reset-AuthAfterRecovery $record (& $Clock) $portalOnline
+            $result.Outcome = if ($portalOnline) { 'ConfirmedOnline' } else { 'InternetRestored' }
             $result.Pending = $false
         } else {
             $delay = [int]$config.cooldownSeconds
             $record.pending = $true
             $record.outcome = 'Unconfirmed'
-            $record.lastReason = 'UnconfirmedReply'
+            $record.lastReason = if ($loginFailure) { 'LoginResponseUnavailable' } else { 'LoginResponseUnknown' }
             $record.cooldownUntilUtc = ConvertTo-UtcText ((& $Clock).AddSeconds($delay))
             $result.Outcome = if ($postDetection.State -eq 'Unknown') { 'UnconfirmedStatusUnknown' } else { 'UnconfirmedCooldown' }
             $result.Pending = $true
@@ -594,7 +648,7 @@ function Invoke-CampusAuthentication {
         $result.CooldownUntilUtc = $record.cooldownUntilUtc
         $result.Paused = $record.paused
         $result.DetectionKind = $postDetection.Kind
-        $result.Reason = 'UnconfirmedReply'
+        $result.Reason = $record.lastReason
         return $result
     } finally {
         $url = $null
@@ -616,14 +670,16 @@ function Get-CampusAuthenticationSnapshot {
     $owned = $false
     try {
         try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
-        if (-not $owned) { return [pscustomobject]@{ State = 'Busy'; AttemptId = ''; Pending = $false; Paused = $false; CooldownUntilUtc = ''; Outcome = 'LockBusy' } }
+        if (-not $owned) { return [pscustomobject]@{ State = 'Busy'; AttemptId = ''; Pending = $false; Paused = $false; CooldownUntilUtc = ''; Outcome = 'LockBusy'; NeedsRecovery = $false; LastReason = '' } }
         $read = Read-AuthRecord $RecordPath
         if ($read.State -eq 'Corrupt') {
-            return [pscustomobject]@{ State = 'Corrupt'; AttemptId = ''; Pending = $false; Paused = $false; CooldownUntilUtc = ''; Outcome = 'RecordCorrupt' }
+            return [pscustomobject]@{ State = 'Corrupt'; AttemptId = ''; Pending = $false; Paused = $false; CooldownUntilUtc = ''; Outcome = 'RecordCorrupt'; NeedsRecovery = $false; LastReason = '' }
         }
         return [pscustomobject]@{
             State = $read.State; AttemptId = $read.Record.attemptId; Pending = $read.Record.pending; Paused = $read.Record.paused
             CooldownUntilUtc = $read.Record.cooldownUntilUtc; Outcome = $read.Record.outcome
+            NeedsRecovery = Test-AuthRecoveryNeeded $read.Record
+            LastReason = $read.Record.lastReason
         }
     } finally {
         if ($owned) { $mutex.ReleaseMutex() }
@@ -636,6 +692,7 @@ function Confirm-CampusAuthenticationOnline {
     param(
         [Parameter(Mandatory)][string]$RecordPath,
         [Parameter(Mandatory)][string]$ExpectedAttemptId,
+        [switch]$InternetOnly,
         [string]$MutexName = 'Local\CampusAutoLogin-172-16-253-3',
         [scriptblock]$Clock = $null
     )
@@ -648,18 +705,17 @@ function Confirm-CampusAuthenticationOnline {
         if (-not $owned) { return [pscustomobject]@{ Outcome = 'LockBusy'; Updated = $false } }
         $read = Read-AuthRecord $RecordPath
         if ($read.State -eq 'Corrupt') { return [pscustomobject]@{ Outcome = 'RecordCorrupt'; Updated = $false } }
-        if (-not $read.Record.pending -or $read.Record.attemptId -ne $ExpectedAttemptId) {
+        $record = $read.Record
+        if ($record.attemptId -ne $ExpectedAttemptId -or
+            -not (Reset-AuthAfterRecovery $record (& $Clock) (-not $InternetOnly))) {
             return [pscustomobject]@{ Outcome = 'RecordChanged'; Updated = $false }
         }
-        $record = $read.Record
-        $record.pending = $false
-        $record.outcome = 'ConfirmedOnline'
-        $record.lastReason = 'PendingAttemptConfirmedOnline'
-        $record.consecutiveFailures = 0
-        $record.cooldownUntilUtc = ConvertTo-UtcText ((& $Clock).AddSeconds(15))
         try { Write-AuthRecord $RecordPath $record }
         catch { return [pscustomobject]@{ Outcome = 'RecordUnavailable'; Updated = $false } }
-        return [pscustomobject]@{ Outcome = 'ConfirmedOnline'; Updated = $true }
+        return [pscustomobject]@{
+            Outcome = if ($InternetOnly) { 'InternetRestored' } else { 'ConfirmedOnline' }
+            Updated = $true; CooldownUntilUtc = $record.cooldownUntilUtc
+        }
     } finally {
         if ($owned) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
