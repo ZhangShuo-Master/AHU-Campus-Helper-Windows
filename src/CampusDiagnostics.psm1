@@ -110,7 +110,11 @@ function Export-CampusDiagnostics {
             if ($item[0] -eq 'recentLog') {
                 $lines = $text -split "\r?\n" | Select-Object -Last 100
                 $diagnostic[$item[0]] = $lines
-            } else { $diagnostic[$item[0]] = $text | ConvertFrom-Json }
+            } else {
+                $value = $text | ConvertFrom-Json
+                if ($item[0] -eq 'workerState') { $value.PSObject.Properties.Remove('lastLoginReply') }
+                $diagnostic[$item[0]] = $value
+            }
         } elseif ($item[0] -eq 'recentLog' -and $item[1] -and [IO.Directory]::Exists($item[1])) {
             $diagnostic[$item[0]] = Get-ChildItem -LiteralPath $item[1] -Filter '*.log*' -File |
                 Sort-Object LastWriteTime -Descending | Select-Object -First 5 | ForEach-Object { Read-CampusText $_.FullName }

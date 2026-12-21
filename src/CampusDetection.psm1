@@ -31,7 +31,8 @@ function Get-CampusNetworkDetection {
         [AHU.CampusNetwork.ICampusHttpClient]$HttpClient,
         [ValidateRange(1, 60000)][int]$StatusTimeoutMs = 8000,
         [ValidateRange(1, 60000)][int]$InternetTimeoutMs = 5000,
-        [switch]$SkipInternetWhenOnline
+        [switch]$SkipInternetWhenOnline,
+        [switch]$PortalOnly
     )
 
     $result = [pscustomobject]@{
@@ -128,7 +129,12 @@ function Get-CampusNetworkDetection {
         return $result
     }
 
-    if ($SkipInternetWhenOnline -and $status.State -eq 'Online') {
+    if ($PortalOnly -and $status.State -eq 'Offline') {
+        $result.Kind = 'PortalOffline'
+        $result.Reason = 'ManualPortalOffline'
+        return $result
+    }
+    if (($PortalOnly -or $SkipInternetWhenOnline) -and $status.State -eq 'Online') {
         $result.Kind = 'AlreadyOnline'
         $result.Reason = 'OnlineExternalProbeSkipped'
         return $result

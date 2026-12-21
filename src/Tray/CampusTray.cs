@@ -495,8 +495,21 @@ namespace AHU.CampusNetwork.Tray
                 }
 
                 // 2. Command feedback translations (Authenticate / Pause / Resume / Timeout / Unavailable / Exception)
-                CommandFeedback fbAuthAccepted = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "Accepted" });
-                CommandFeedback fbAuthRejected = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "Rejected" });
+                const string schoolText = "  学校回复 [E-007] \"a+b\" & 校园网\n第二行。  ";
+                var sampleState = new Dictionary<string, object> {
+                    {"instanceId","sample"}, {"lastLoginReply",new Dictionary<string,object> {
+                        {"instanceId","sample"}, {"commandId","click"}, {"protectedText",PortalReply.Seal(schoolText)}
+                    }}
+                };
+                string schoolReply = ReadLoginReply(sampleState, "sample", "click");
+                CommandFeedback fbAuthAccepted = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "Accepted", PortalMessage=schoolReply });
+                CommandFeedback fbAuthRejected = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "Rejected", PortalMessage=schoolReply });
+                results["schoolReplyExact"] = schoolReply == schoolText && fbAuthAccepted.Message == schoolText &&
+                    fbAuthRejected.Message == schoolText && fbAuthRejected.Title == "学校认证页" &&
+                    ReadLoginReply(sampleState,"sample","other") == "" && ReadLoginReply(sampleState,"old","click") == "" &&
+                    FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome="AlreadyOnline", PortalMessage=schoolReply }).Message == schoolText &&
+                    FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome="Unconfirmed", PortalMessage=schoolReply }).Message == schoolText &&
+                    FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome="Rejected" }).Title == "校园网助手提示";
                 CommandFeedback fbAuthDetectOnlyExt = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "DetectionOnly", NetworkStage = "ExternalAvailable" });
                 CommandFeedback fbAuthTimeout = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "Timeout" });
                 CommandFeedback fbPause = FormatCommandFeedback("Pause", new CommandWaitResult { Outcome = "Paused" });
@@ -505,8 +518,7 @@ namespace AHU.CampusNetwork.Tray
                 CommandFeedback fbUnavail = FormatCommandFeedback("Authenticate", new CommandWaitResult { Outcome = "WorkerUnavailable" });
                 string friendlyBusy = FormatFriendlyException(new InvalidOperationException("A command is already in flight."), "检测");
                 results["commandFeedbackTranslated"] =
-                    fbAuthAccepted.Message.Contains("校园网登录成功") && !fbAuthAccepted.Message.Contains("Accepted") &&
-                    fbAuthRejected.Message.Contains("账号或密码") && !fbAuthRejected.Message.Contains("Rejected") &&
+                    fbAuthAccepted.Message == schoolText && fbAuthRejected.Message == schoolText &&
                     fbAuthDetectOnlyExt.Message.Contains("暂无需校园网登录") && !fbAuthDetectOnlyExt.Message.Contains("DetectionOnly") &&
                     fbAuthTimeout.Message.Contains("超时") && !fbAuthTimeout.Message.Contains("Timeout") &&
                     fbPause.Message.Contains("已暂停自动连接") && !fbPause.Message.Contains("Paused") &&
@@ -738,6 +750,51 @@ namespace AHU.CampusNetwork.Tray
                 credSavedWin.Close();
                 results["credCloseConceals"] = !savedField.Revealed && savedField.VisibleText.Text == "••••••••";
 
+                var multi = new CredentialWindow(root);
+                multi.AddAccount.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                bool blank = multi.UserNameBox.Text == "" && multi.PasswordInput.Password == "" &&
+                    multi.MakeDefault.IsChecked == false && multi.FormPanel.Visibility == Visibility.Visible;
+                multi.UserNameBox.Text = syntheticUser1;
+                multi.PasswordInput.Password = syntheticPass1;
+                results["credAddSecondary"] = blank && multi.TrySave(false) == null && multi.AccountPicker.Items.Count == 2 &&
+                    multi.DisplayedUserName == syntheticUser1 && ReadSavedCredentialSummary(root).UserName == syntheticUser2;
+                multi.SavedPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                bool secondaryRevealed = multi.SavedPassword.VisibleText.Text == syntheticPass1;
+                multi.AccountPicker.SelectedIndex = 0;
+                results["credSelectMasks"] = secondaryRevealed && !multi.SavedPassword.Revealed &&
+                    multi.DisplayedUserName == syntheticUser2 && !multi.SetDefault.IsEnabled && !multi.DeleteAccount.IsEnabled;
+                multi.AccountPicker.SelectedIndex = 1;
+                results["credSelectDefault"] = multi.ChangeSelection("Default",false) &&
+                    ReadSavedCredentialSummary(root).UserName == syntheticUser1 && multi.AccountPicker.SelectedIndex == 0;
+                multi.BeginChange(true);
+                multi.UserNameBox.Text = syntheticUser2;
+                multi.PasswordInput.Password = "Duplicate!";
+                var beforeDuplicate = File.ReadAllBytes(credentialPath);
+                results["credDuplicate"] = multi.TrySave(false) != null && multi.ErrorText.Text.Contains("已保存") &&
+                    beforeDuplicate.SequenceEqual(File.ReadAllBytes(credentialPath));
+                multi.CancelChange();
+                multi.AccountPicker.SelectedIndex = 1;
+                multi.BeginChange();
+                multi.PasswordInput.Password = "ChangedSecondary!";
+                bool updated = multi.TrySave(false) == null && ReadSavedCredentialSummary(root).UserName == syntheticUser1;
+                multi.SavedPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["credEditSecondary"] = updated && multi.SavedPassword.VisibleText.Text == "ChangedSecondary!" &&
+                    !File.ReadAllText(credentialPath).Contains("ChangedSecondary!");
+                multi.BeginChange(true);
+                multi.UserNameBox.Text = "third@example";
+                multi.PasswordInput.Password = "Third!";
+                multi.MakeDefault.IsChecked = true;
+                results["credAddDefault"] = multi.TrySave(false) == null && multi.AccountPicker.Items.Count == 3 &&
+                    ReadSavedCredentialSummary(root).UserName == "third@example";
+                multi.Close();
+                var reopenedAccounts = new CredentialWindow(root);
+                results["credMultiReopen"] = reopenedAccounts.DisplayedUserName == "third@example" &&
+                    reopenedAccounts.AccountPicker.Items.Count == 3 && !reopenedAccounts.SavedPassword.Revealed;
+                reopenedAccounts.AccountPicker.SelectedIndex = 1;
+                results["credDeleteSecondary"] = reopenedAccounts.ChangeSelection("Delete",false) &&
+                    reopenedAccounts.AccountPicker.Items.Count == 2 && reopenedAccounts.DisplayedUserName == "third@example";
+                reopenedAccounts.Close();
+
                 // Unreadable credential file
                 File.WriteAllText(credentialPath, "<corrupt-xml", new UTF8Encoding(false));
                 credMissingWin.SavedPassword.Eye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -746,7 +803,7 @@ namespace AHU.CampusNetwork.Tray
                 InvalidateCredentialSummaryCache();
                 var credCorruptWin = new CredentialWindow(root);
                 results["credUnreadableDetected"] = credCorruptWin.CurrentState == CredentialReadStatus.Unreadable &&
-                    credCorruptWin.FormPanel.Visibility == Visibility.Visible;
+                    !credCorruptWin.SaveButton.IsEnabled;
 
                 // Restore valid synthetic credential for status window test
                 if (hadCred && File.Exists(credBackup)) File.Copy(credBackup, credentialPath, true);
@@ -810,7 +867,7 @@ namespace AHU.CampusNetwork.Tray
                     status.HeadlineText.Text.Contains("校园网已登录") &&
                     status.HeadlineText.Text.Contains("无法访问外网");
 
-                // 5c. AuthenticationNeeded + Rejected -> tells user to update account/password
+                // A rejection does not prove the password is wrong.
                 File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object>
                 {
                     { "running", true }, { "lastCommandOutcome", "Rejected" }, { "networkStage", "AuthenticationNeeded" },
@@ -825,7 +882,7 @@ namespace AHU.CampusNetwork.Tray
                 }));
                 status.RefreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 results["statusRejectedGuidesAccountChange"] =
-                    status.HeadlineText.Text.Contains("更换") &&
+                    status.HeadlineText.Text.Contains("已暂停") && !status.HeadlineText.Text.Contains("密码") &&
                     status.GuidanceText.Text.Contains("账号管理");
 
                 // 5c2. Online (running) -> shows 校园网已登录; WaitingForNetwork / NetworkMismatch / Unknown / Starting -> friendly & never claims 校园网已登录
@@ -1285,7 +1342,7 @@ namespace AHU.CampusNetwork.Tray
                 string note = MonitorWorker(state);
                 var vm = BuildStatusViewModel(state, true, true, cred, config, note, root);
                 UpdateTrayTooltip(vm.TrayTooltipText);
-                NotifyAuthIfNeeded(GetString(state, "lastAuthOutcome"));
+                NotifyAuthIfNeeded(state);
                 NotifyMonitorIfNeeded(note);
                 NotifyWlanAlertIfNeeded(state);
             }
@@ -1598,7 +1655,7 @@ namespace AHU.CampusNetwork.Tray
             }
             else
             {
-                vm.AccountStatusText = "已保存（账号：" + cred.UserName + "）";
+                vm.AccountStatusText = "默认账号：" + cred.UserName;
                 vm.AccountTone = StatusTone.Success;
             }
 
@@ -1710,7 +1767,7 @@ namespace AHU.CampusNetwork.Tray
             if (paused)
             {
                 bool authRejectedPause = authOutcome == "Rejected" || (!autoPaused && paused);
-                vm.AutoConnectText = authRejectedPause ? "已暂停（需更换账号或手动继续）" : "已暂停（手动暂停）";
+                vm.AutoConnectText = authRejectedPause ? "已暂停（上次认证未通过）" : "已暂停（手动暂停）";
                 vm.AutoConnectTone = StatusTone.Warning;
                 vm.AutoConnectActionLabel = "继续自动连接";
                 vm.AutoConnectActionKind = "Resume";
@@ -1762,11 +1819,11 @@ namespace AHU.CampusNetwork.Tray
                     if (authOutcome == "Rejected" || (paused && !autoPaused))
                     {
                         vm.Tone = StatusTone.Danger;
-                        vm.Headline = "需要更换校园网账号或密码";
-                        vm.BadgeText = "需更换账号";
-                        vm.SummaryGuidance = "校园网拒绝了当前账号或密码，自动连接已暂停。请打开“账号管理”核对并更新账号密码，或确认后点击“继续自动连接”。";
+                        vm.Headline = "自动登录已暂停";
+                        vm.BadgeText = "认证未通过";
+                        vm.SummaryGuidance = "请按学校认证页的提示处理。需要修改账号时可打开“账号管理”，也可点击“登录校园网”再次尝试。";
                         vm.HighlightLoginPrimary = false;
-                        vm.TrayTooltipText = "校园网助手 - 需更换校园网账号或密码";
+                        vm.TrayTooltipText = "校园网助手 - 自动登录已暂停";
                     }
                     else if (cred == null || cred.Status == CredentialReadStatus.Missing)
                     {
@@ -1799,7 +1856,7 @@ namespace AHU.CampusNetwork.Tray
                         vm.Tone = StatusTone.Info;
                         vm.Headline = "系统时间发生变化，等待复查";
                         vm.BadgeText = "等待复查";
-                        vm.SummaryGuidance = ClockChangeGuidance(nextAllowedUtc);
+                        vm.SummaryGuidance = ClockChangeGuidance(nextAllowedUtc) + "仍可点击“登录校园网”立即提交一次。";
                         vm.TrayTooltipText = "校园网助手 - 系统时间变化，等待复查";
                         vm.HighlightLoginPrimary = false;
                     }
@@ -1822,7 +1879,7 @@ namespace AHU.CampusNetwork.Tray
                         vm.BadgeText = backoff ? "等待重试" : "等待复查";
                         vm.SummaryGuidance = backoff
                             ? "预计 " + when + " 自动重试。现在也可以点击“登录校园网”，无需重连 Wi-Fi。"
-                            : "已发送登录请求，预计 " + when + " 复查。为避免重复登录，确认期间不会重复提交。";
+                            : "后台预计 " + when + " 自动复查。现在点击“登录校园网”可立即提交一次。";
                         vm.TrayTooltipText = backoff ? "校园网助手 - 校园网未登录，等待重试" : "校园网助手 - 正在确认校园网登录结果";
                         vm.HighlightLoginPrimary = backoff;
                     }
@@ -1908,7 +1965,7 @@ namespace AHU.CampusNetwork.Tray
                 target.ApplyViewModel(vm);
                 target.RefreshDiagnosticsPreview();
                 UpdateTrayTooltip(vm.TrayTooltipText);
-                NotifyAuthIfNeeded(GetString(state, "lastAuthOutcome"));
+                NotifyAuthIfNeeded(state);
                 NotifyMonitorIfNeeded(monitorNote);
                 NotifyWlanAlertIfNeeded(state);
             }
@@ -1920,11 +1977,28 @@ namespace AHU.CampusNetwork.Tray
             }
         }
 
-        private static void NotifyAuthIfNeeded(string auth)
+        private static string ReadLoginReply(Dictionary<string, object> state, string instance, string command)
         {
+            object value;
+            if (String.IsNullOrEmpty(instance) || GetString(state, "instanceId") != instance ||
+                !state.TryGetValue("lastLoginReply", out value)) return "";
+            var reply = value as Dictionary<string, object>;
+            if (GetString(reply, "instanceId") != instance || GetString(reply, "commandId") != command) return "";
+            return PortalReply.Open(GetString(reply, "protectedText"));
+        }
+
+        private static void NotifyAuthIfNeeded(Dictionary<string, object> state)
+        {
+            string auth = GetString(state, "lastAuthOutcome");
+            if (GetBool(state, "lastAuthFromClick")) { lastAuthOutcome = auth; return; }
             if (String.IsNullOrEmpty(auth) || auth == lastAuthOutcome) return;
             lastAuthOutcome = auth;
             if (tray == null || !NotificationsEnabled()) return;
+            string original = ReadLoginReply(state, GetString(state, "instanceId"), "");
+            if (original.Length > 0) {
+                tray.ShowBalloonTip(3500, "学校认证页", original, auth == "Rejected" ? WinForms.ToolTipIcon.Warning : WinForms.ToolTipIcon.Info);
+                return;
+            }
 
             string text = null;
             WinForms.ToolTipIcon icon = WinForms.ToolTipIcon.Info;
@@ -1932,10 +2006,10 @@ namespace AHU.CampusNetwork.Tray
             {
                 case "Accepted":
                 case "ConfirmedOnline":
-                    text = "校园网已成功登录。";
+                    text = "未获取到学校认证页原文，可点击“检测校园网”查看联网状态。";
                     break;
                 case "Rejected":
-                    text = "校园网账号或密码被拒绝，已暂停自动连接，请打开“账号管理”检查更新。";
+                    text = "未获取到学校认证页原文，助手已暂停自动登录。";
                     icon = WinForms.ToolTipIcon.Warning;
                     break;
                 case "CredentialUnavailable":
@@ -2062,6 +2136,7 @@ namespace AHU.CampusNetwork.Tray
 
         internal sealed class CommandWaitResult
         {
+            public string PortalMessage { get; set; }
             public string Outcome { get; set; }
             public string CommandId { get; set; }
             public string TargetInstanceId { get; set; }
@@ -2203,6 +2278,7 @@ namespace AHU.CampusNetwork.Tray
                                 return new CommandWaitResult
                                 {
                                     Outcome = outcome,
+                                    PortalMessage = action == "Authenticate" ? ReadLoginReply(state, targetInstanceId, commandId) : "",
                                     CommandId = commandId,
                                     TargetInstanceId = targetInstanceId,
                                     SnapshotMatched = false,
@@ -2417,20 +2493,32 @@ namespace AHU.CampusNetwork.Tray
             if (action == "Authenticate")
             {
                 string outcome = result != null ? (result.Outcome ?? "") : "";
+                if (result != null && !String.IsNullOrWhiteSpace(result.PortalMessage))
+                    return new CommandFeedback { Title = "学校认证页", Message = result.PortalMessage,
+                        Icon = outcome == "Accepted" || outcome == "AlreadyOnline" ? MessageBoxImage.Information : MessageBoxImage.Warning,
+                        WaitResult = result };
+                title = "校园网助手提示";
                 switch (outcome)
                 {
                     case "Accepted":
-                        return new CommandFeedback { Title = title, Message = "校园网登录成功。可点击“检测校园网”确认当前能否上网。", Icon = MessageBoxImage.Information, WaitResult = result };
+                    case "AlreadyOnline":
+                    case "ConfirmedOnline":
+                    case "Rejected":
+                        return new CommandFeedback { Title = title, Message = "未获取到学校认证页的提示原文。可点击“检测校园网”查看当前状态。", Icon = MessageBoxImage.Information, WaitResult = result };
                     case "InternetRestored":
                         return new CommandFeedback { Title = title, Message = "网络已恢复可用，校园网登录结果尚未确认，已停止重试。", Icon = MessageBoxImage.Information, WaitResult = result };
                     case "InternetAvailable":
                         return new CommandFeedback { Title = title, Message = "复查时网络已可用，无需登录校园网，本次未提交。", Icon = MessageBoxImage.Information, WaitResult = result };
-                    case "ConfirmedOnline":
-                        return new CommandFeedback { Title = title, Message = "已确认校园网登录成功并在线。", Icon = MessageBoxImage.Information, WaitResult = result };
-                    case "AlreadyOnline":
-                        return new CommandFeedback { Title = title, Message = "校园网已经处于登录状态，无需重复登录。", Icon = MessageBoxImage.Information, WaitResult = result };
-                    case "Rejected":
-                        return new CommandFeedback { Title = title, Message = "校园网登录被拒绝，请检查账号或密码是否正确。\n为避免反复失败，已暂停自动连接；请在“账号管理”中更新账号密码后重试。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "PageTimeout":
+                        return new CommandFeedback { Title = title, Message = "学校认证页加载超时，未提交账号密码。请检查校园网连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "Challenge":
+                        return new CommandFeedback { Title = title, Message = "学校要求额外验证，未提交账号密码。请在浏览器中打开 http://172.16.253.3/ 完成验证。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "Unsupported":
+                        return new CommandFeedback { Title = title, Message = "无法识别学校认证页，未提交登录。请在浏览器中打开 http://172.16.253.3/ 检查。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "RouteChanged":
+                        return new CommandFeedback { Title = title, Message = "校园网地址已变化或与本机不符，未提交账号密码。请检查网络连接。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                    case "PortalUnavailable":
+                        return new CommandFeedback { Title = title, Message = "无法打开学校认证页，未提交登录。请检查校园网连接和 Microsoft Edge WebView2 运行时。", Icon = MessageBoxImage.Warning, WaitResult = result };
                     case "DetectionOnly":
                     case "DetectionSkipped":
                     {
@@ -2444,6 +2532,7 @@ namespace AHU.CampusNetwork.Tray
                             return new CommandFeedback { Title = title, Message = "当前网络不是校园网直连环境（或网络正在切换），为保证安全已跳过登录。", Icon = MessageBoxImage.Warning, WaitResult = result };
                         return new CommandFeedback { Title = title, Message = "当前网络不满足校园网登录条件，已跳过本次登录。", Icon = MessageBoxImage.Information, WaitResult = result };
                     }
+                    case "InvalidInput":
                     case "CredentialUnavailable":
                         return new CommandFeedback { Title = title, Message = "未找到可用的校园网账号密码（未设置或无法读取）。请先打开“账号管理”保存账号密码。", Icon = MessageBoxImage.Warning, WaitResult = result };
                     case "CredentialChanged":
@@ -2541,6 +2630,7 @@ namespace AHU.CampusNetwork.Tray
             try
             {
                 CommandSubmission sub = SubmitCommand(action);
+                if (action == "Authenticate" && timeoutMs == 10000) timeoutMs = 60000;
                 CommandWaitResult wait = WaitForCommand(sub.CommandId, sub.TargetInstanceId, action, timeoutMs);
                 return FormatCommandFeedback(action, wait);
             }
@@ -2810,7 +2900,8 @@ namespace AHU.CampusNetwork.Tray
 
             loginButton = UiTheme.CreateSecondaryButton("登录校园网");
             loginButton.Margin = new Thickness(0, 0, 8, 8);
-            loginButton.Click += (s, e) => RunAsyncCommand("Authenticate", "正在尝试登录校园网，请稍候...");
+            loginButton.ToolTip = "使用已保存的账号密码在学校认证页登录一次。即使已在线也会提交。";
+            loginButton.Click += (s, e) => RunAsyncCommand("Authenticate", "正在打开学校认证页并填写账号密码…");
 
             wifiRetryButton = UiTheme.CreateSecondaryButton("重试校园 Wi-Fi");
             wifiRetryButton.Margin = new Thickness(0, 0, 8, 8);
@@ -3835,7 +3926,15 @@ namespace AHU.CampusNetwork.Tray
         private readonly TextBlock statusBadgeText;
         private readonly TextBlock statusTitleText;
         private readonly TextBlock statusDetailText;
-        private readonly StackPanel savedSummaryActions;
+        private readonly WrapPanel savedSummaryActions;
+        private string revision;
+        private string[] accounts = new string[0];
+        private bool adding;
+        internal readonly ComboBox AccountPicker = new ComboBox();
+        internal readonly Button AddAccount = UiTheme.CreatePrimaryButton("新建账号");
+        internal readonly Button SetDefault = UiTheme.CreateSecondaryButton("设为默认");
+        internal readonly Button DeleteAccount = UiTheme.CreateSecondaryButton("删除");
+        internal readonly CheckBox MakeDefault = new CheckBox { Content = "设为默认账号", Margin = new Thickness(0,4,0,8) };
         private readonly TextBlock formTitleText;
         private readonly TextBlock formHintText;
         private readonly TextBlock successBannerText;
@@ -3857,7 +3956,9 @@ namespace AHU.CampusNetwork.Tray
         public CredentialWindow(string root)
         {
             this.root = root;
-            UiTheme.ApplyWindowDefaults(this, "账号管理 - AHU 校园网助手", 480, 490, 420, 320);
+            UiTheme.ApplyWindowDefaults(this, "账号管理 - AHU 校园网助手", 530, 456, 420, 320);
+            MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 48);
+            SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.CanResize;
             DisplayedUserName = "";
 
@@ -3887,6 +3988,16 @@ namespace AHU.CampusNetwork.Tray
             };
             statusHeader.Children.Add(statusTitleText);
             statusStack.Children.Add(statusHeader);
+            UiTheme.StyleInputControl(AccountPicker);
+            AccountPicker.Margin = new Thickness(0, 6, 0, 8);
+            AccountPicker.MaxDropDownHeight = 240;
+            System.Windows.Automation.AutomationProperties.SetName(AccountPicker, "已保存的校园网账号");
+            AccountPicker.SelectionChanged += (s, e) => {
+                if (AccountPicker.SelectedIndex < 0) return;
+                successBanner.Visibility = Visibility.Collapsed;
+                ShowSelection();
+            };
+            statusStack.Children.Add(AccountPicker);
 
             statusDetailText = new TextBlock
             {
@@ -3899,21 +4010,31 @@ namespace AHU.CampusNetwork.Tray
             SavedPassword = new PasswordField(RevealSavedPassword) { Margin = new Thickness(0, 8, 0, 0) };
             statusStack.Children.Add(SavedPassword);
 
-            savedSummaryActions = new StackPanel
+            savedSummaryActions = new WrapPanel
             {
                 Orientation = Orientation.Horizontal,
                 Margin = new Thickness(0, 14, 0, 0)
             };
-            ChangeButton = UiTheme.CreatePrimaryButton("更换账号或密码");
-            ChangeButton.Margin = new Thickness(0, 0, 8, 0);
+            ChangeButton = UiTheme.CreateSecondaryButton("编辑");
             ChangeButton.Click += (s, e) => BeginChange();
+            AddAccount.Click += (s,e) => BeginChange(true);
+            SetDefault.Click += (s,e) => ChangeSelection("Default", true);
+            DeleteAccount.Click += (s,e) => {
+                ConcealPasswords();
+                string warning = accounts.Length == 1 ? "\n删除后，自动登录将无法使用，直到重新保存账号。" : "";
+                if (MessageBox.Show(this, "从本机删除“" + DisplayedUserName + "”及其密码？" + warning,
+                    "删除账号", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+                    ChangeSelection("Delete", true);
+            };
 
             CloseSummaryButton = UiTheme.CreateSecondaryButton("关闭");
-            CloseSummaryButton.MinWidth = 76;
+            CloseSummaryButton.MinWidth = 60;
             CloseSummaryButton.Click += (s, e) => Close();
 
-            savedSummaryActions.Children.Add(ChangeButton);
-            savedSummaryActions.Children.Add(CloseSummaryButton);
+            foreach (var button in new[] {AddAccount, SetDefault, ChangeButton, DeleteAccount, CloseSummaryButton}) {
+                button.Margin = new Thickness(0,0,7,6);
+                savedSummaryActions.Children.Add(button);
+            }
             statusStack.Children.Add(savedSummaryActions);
 
             statusCard = UiTheme.CreateCard(statusStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12));
@@ -3951,6 +4072,7 @@ namespace AHU.CampusNetwork.Tray
             FormPanel.Children.Add(new TextBlock { Text = "校园网密码", Foreground = UiTheme.TextPrimary, Margin = new Thickness(0, 0, 0, 4) });
             NewPassword = new PasswordField { Margin = new Thickness(0, 0, 0, 8) };
             FormPanel.Children.Add(NewPassword);
+            FormPanel.Children.Add(MakeDefault);
 
             ErrorText = new TextBlock
             {
@@ -4021,7 +4143,7 @@ namespace AHU.CampusNetwork.Tray
                 return null;
             try
             {
-                var credential = Program.ReadCredential(root);
+                var credential = (PSCredential)RunAccountAction("Read")[0].BaseObject;
                 using (credential.Password)
                 {
                     if (credential.UserName.Trim() == DisplayedUserName)
@@ -4040,21 +4162,97 @@ namespace AHU.CampusNetwork.Tray
         private void SetFormVisible(bool visible)
         {
             ConcealPasswords();
+            AccountPicker.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+            statusCard.Visibility = visible && CurrentState == CredentialReadStatus.Saved ? Visibility.Collapsed : Visibility.Visible;
+            MakeDefault.Visibility = CurrentState == CredentialReadStatus.Saved && (adding || AccountPicker.SelectedIndex > 0)
+                ? Visibility.Visible : Visibility.Collapsed;
             SavedPassword.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
             Visibility v = visible ? Visibility.Visible : Visibility.Collapsed;
             FormPanel.Visibility = v;
             formCard.Visibility = v;
         }
 
-        private void RefreshCredentialState(bool showSavedBanner)
+        private PSObject[] RunAccountAction(string operation, string user = null, SecureString secret = null)
+        {
+            Runspace rs;
+            using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
+            {
+                try {
+                    ps.AddCommand(Path.Combine(root, "Set-CampusCredential.ps1"))
+                        .AddParameter("Operation", operation)
+                        .AddParameter("CredentialPath", Path.Combine(root, "credential.xml"));
+                    if (operation != "List") ps.AddParameter("ExpectedRevision", revision);
+                    if (operation != "List" && operation != "Add") ps.AddParameter("SelectedUser", DisplayedUserName);
+                    if (secret != null) {
+                        ps.AddParameter("UserName", user).AddParameter("Password", secret);
+                        if (MakeDefault.IsChecked == true) ps.AddParameter("MakeDefault");
+                    }
+                    var output = ps.Invoke();
+                    if (ps.HadErrors) throw new InvalidOperationException(ps.Streams.Error[0].Exception.Message);
+                    return output.ToArray();
+                } finally { rs.Dispose(); }
+            }
+        }
+
+        private static string AccountError(Exception ex)
+        {
+            string reason = ex.ToString();
+            if (reason.Contains("AccountDuplicate")) return "此账号已保存。如需修改密码，请选中该账号并点击“编辑”。";
+            if (reason.Contains("AccountChanged")) return "账号列表已变更。请关闭并重新打开账号管理，再试一次。";
+            if (reason.Contains("AccountBusy")) return "正在登录校园网，请在登录结束后重试。";
+            if (reason.Contains("SelectAnotherDefault")) return "请先将其他账号设为默认，再删除此账号。";
+            return "无法更新账号，请检查账号文件和目录权限后重试。";
+        }
+
+        private void ShowSelection()
         {
             ConcealPasswords();
-            CredentialSummary summary = Program.ReadSavedCredentialSummary(root);
-            CurrentState = summary.Status;
-            DisplayedUserName = summary.UserName ?? "";
+            int index = AccountPicker.SelectedIndex;
+            DisplayedUserName = accounts[index];
+            statusBadgeText.Text = index == 0 ? "默认账号" : "备用账号";
+            statusDetailText.Text = index == 0 ? "手动登录、开机登录和后台自动登录都使用此账号。" :
+                "默认账号为 " + accounts[0] + "。点击“设为默认”可切换登录账号。";
+            SetDefault.IsEnabled = index != 0;
+            SetDefault.Content = index == 0 ? "已是默认" : "设为默认";
+            DeleteAccount.IsEnabled = index != 0 || accounts.Length == 1;
+            DeleteAccount.ToolTip = DeleteAccount.IsEnabled ? "删除本机保存的此账号和密码" : "请先将其他账号设为默认";
+            ToolTipService.SetShowOnDisabled(DeleteAccount, true);
+        }
+
+        internal bool ChangeSelection(string operation, bool interactive)
+        {
+            ConcealPasswords();
+            try {
+                RunAccountAction(operation);
+                Program.InvalidateCredentialSummaryCache();
+                successBannerText.Text = operation == "Default" ? "默认账号已切换，下次登录时生效。" : "已删除本机保存的账号。";
+                RefreshCredentialState(true);
+                if (interactive) Program.Refresh();
+                return true;
+            } catch (Exception ex) {
+                if (interactive) MessageBox.Show(this, AccountError(ex), "账号管理", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            }
+        }
+
+        private void RefreshCredentialState(bool showSavedBanner, string select = null)
+        {
+            ConcealPasswords();
+            adding = false;
+            MakeDefault.IsChecked = false;
+            AccountPicker.Items.Clear();
+            accounts = new string[0];
+            revision = null;
+            DisplayedUserName = "";
+            try {
+                var list = RunAccountAction("List").Select(o => Convert.ToString(o.BaseObject)).ToArray();
+                revision = list[0];
+                accounts = list.Skip(1).ToArray();
+                CurrentState = accounts.Length > 0 ? CredentialReadStatus.Saved : CredentialReadStatus.Missing;
+            } catch { CurrentState = CredentialReadStatus.Unreadable; }
             PasswordInput.Clear();
             ErrorText.Visibility = Visibility.Collapsed;
-            successBanner.Visibility = showSavedBanner ? Visibility.Visible : Visibility.Collapsed;
+            SaveButton.IsEnabled = CurrentState != CredentialReadStatus.Unreadable;
 
             SolidColorBrush accent, softBg, border, text;
             if (CurrentState == CredentialReadStatus.Saved)
@@ -4063,9 +4261,10 @@ namespace AHU.CampusNetwork.Tray
                 statusBadgeBorder.Background = softBg;
                 statusBadgeBorder.BorderBrush = border;
                 statusBadgeText.Foreground = text;
-                statusBadgeText.Text = "已保存";
-                statusTitleText.Text = "已保存校园网账号";
-                statusDetailText.Text = "当前账号：" + DisplayedUserName + "\n校园网密码已加密保存";
+                statusTitleText.Text = "已保存的账号（" + accounts.Length + "）";
+                for (int i=0; i<accounts.Length; i++)
+                    AccountPicker.Items.Add(accounts[i] + (i==0 ? "  · 默认" : ""));
+                AccountPicker.SelectedIndex = Math.Max(0, Array.IndexOf(accounts, select));
                 savedSummaryActions.Visibility = Visibility.Visible;
                 ChangeButton.Visibility = Visibility.Visible;
                 SetFormVisible(false);
@@ -4076,16 +4275,17 @@ namespace AHU.CampusNetwork.Tray
                 statusBadgeBorder.Background = softBg;
                 statusBadgeBorder.BorderBrush = border;
                 statusBadgeText.Foreground = text;
-                statusBadgeText.Text = "需重新保存";
+                statusBadgeText.Text = "读取失败";
                 statusTitleText.Text = "已保存的账号无法读取";
-                statusDetailText.Text = "检测到本机凭据文件损坏或无法由当前 Windows 用户解密。请重新填写校园网账号和密码进行覆盖保存。";
+                statusDetailText.Text = "无法读取本机账号列表。为保护其他账号，已阻止覆盖。请检查 Windows 用户和账号文件，或从备份恢复。";
                 savedSummaryActions.Visibility = Visibility.Collapsed;
-                formTitleText.Text = "重新保存校园网账号和密码";
-                formHintText.Text = "重新保存后将覆盖无法读取的旧凭据，并使用当前 Windows 用户加密保护。";
-                SaveButton.Content = "重新保存";
+                formTitleText.Text = "账号文件无法读取";
+                formHintText.Text = "请关闭窗口后重试。";
+                SaveButton.Content = "保存";
                 CancelEditButton.Content = "取消";
                 UserNameBox.Text = "";
                 SetFormVisible(true);
+                formCard.Visibility = Visibility.Collapsed;
             }
             else
             {
@@ -4095,7 +4295,7 @@ namespace AHU.CampusNetwork.Tray
                 statusBadgeText.Foreground = text;
                 statusBadgeText.Text = "未设置";
                 statusTitleText.Text = "尚未保存校园网账号";
-                statusDetailText.Text = "首次使用请填写安徽大学校园网账号和密码，保存后将支持自动登录。";
+                statusDetailText.Text = "首次保存的账号会自动设为默认账号。";
                 savedSummaryActions.Visibility = Visibility.Collapsed;
                 formTitleText.Text = "保存校园网账号和密码";
                 formHintText.Text = "凭据仅使用 Windows 当前用户加密保存（DPAPI），不会明文写入配置或日志。";
@@ -4104,25 +4304,32 @@ namespace AHU.CampusNetwork.Tray
                 UserNameBox.Text = "";
                 SetFormVisible(true);
             }
+            successBanner.Visibility = showSavedBanner && CurrentState != CredentialReadStatus.Unreadable ?
+                Visibility.Visible : Visibility.Collapsed;
         }
 
-        internal void BeginChange()
+        internal void BeginChange(bool create = false)
         {
+            adding = create;
+            MakeDefault.IsChecked = false;
             successBanner.Visibility = Visibility.Collapsed;
             ErrorText.Visibility = Visibility.Collapsed;
-            formTitleText.Text = "更换校园网账号或密码";
-            formHintText.Text = "已为你预填当前账号，密码框默认留空。点击“取消更换”或密码留空均不会覆盖原有账号。";
-            UserNameBox.Text = DisplayedUserName;
+            formTitleText.Text = create ? "新建校园网账号" : "编辑校园网账号";
+            formHintText.Text = create ? "密码由当前 Windows 用户加密保存。未设为默认时，原账号继续用于登录。" :
+                "请输入此账号的密码。取消编辑或留空密码不会覆盖已保存的内容。";
+            UserNameBox.Text = create ? "" : DisplayedUserName;
             PasswordInput.Clear();
-            SaveButton.Content = "保存更改";
-            CancelEditButton.Content = "取消更换";
+            SaveButton.Content = create ? "保存账号" : "保存更改";
+            CancelEditButton.Content = "取消";
             savedSummaryActions.Visibility = Visibility.Collapsed;
             SetFormVisible(true);
-            PasswordInput.Focus();
+            if (create) UserNameBox.Focus(); else PasswordInput.Focus();
         }
 
         internal void CancelChange()
         {
+            adding = false;
+            MakeDefault.IsChecked = false;
             ErrorText.Visibility = Visibility.Collapsed;
             SetFormVisible(false);
             PasswordInput.Clear();
@@ -4156,32 +4363,18 @@ namespace AHU.CampusNetwork.Tray
                         return err;
                     }
                     secure.MakeReadOnly();
-                    Runspace rs;
-                    using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
-                    {
-                        try
-                        {
-                            ps.AddCommand(Path.Combine(root, "Set-CampusCredential.ps1"))
-                                .AddParameter("UserName", userText)
-                                .AddParameter("Password", secure)
-                                .AddParameter("CredentialPath", Path.Combine(root, "credential.xml"));
-                            ps.Invoke();
-                            if (ps.HadErrors)
-                                throw new InvalidOperationException(String.Join("; ", ps.Streams.Error.Select(err => err.Exception.GetBaseException().Message)));
-                        }
-                        finally { rs.Dispose(); }
-                    }
+                    RunAccountAction(adding || CurrentState == CredentialReadStatus.Missing ? "Add" : "Edit", userText, secure);
                 }
                 PasswordInput.Clear();
                 Program.InvalidateCredentialSummaryCache();
                 successBannerText.Text = "校园网账号和密码已加密保存。";
-                RefreshCredentialState(true);
+                RefreshCredentialState(true, userText);
                 if (interactiveUi) Program.Refresh();
                 return null;
             }
             catch (Exception ex)
             {
-                string friendly = Program.FormatFriendlyException(ex, "保存账号");
+                string friendly = AccountError(ex);
                 ErrorText.Text = friendly;
                 ErrorText.Visibility = Visibility.Visible;
                 return friendly;

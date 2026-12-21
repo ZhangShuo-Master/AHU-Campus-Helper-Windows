@@ -103,6 +103,10 @@ function Write-AuthRecord {
 
 function Get-AuthFileHash {
     param([string]$Path)
+    # Secondary-account edits keep the default credential's prior revision.
+    # Read only metadata here, before decrypting any password.
+    $text = Read-CampusText $Path
+    if ($text -cmatch '<S N="DefaultCredentialVersion">([a-f0-9]{64})</S>') { return $Matches[1] }
     Get-CampusFileHash $Path
 }
 
@@ -146,6 +150,7 @@ function New-AuthResult {
         Outcome = $Outcome
         Submissions = $Submissions
         SubmittedUtc = $null
+        ProtectedReply = ''
         RecordState = 'Unknown'
         Pending = $false
         Paused = $false
@@ -205,6 +210,80 @@ function Test-AuthRouteMatches {
         $source.ToString() -eq $Detection.SourceIPv4)
 }
 
+function Invoke-CampusPortalForm {
+    param($Detection, $RouteProvider, $Credential, $CredentialPath, $Version, $ConfigPath, $EntryPoint, $Result, [int]$TimeoutMs)
+    $process = [Diagnostics.Process]::new()
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $started = $false
+    $released = $false
+    $finished = $false
+    try {
+        $start = $process.StartInfo
+        $start.FileName = Join-Path $PSScriptRoot 'bin\CampusPortal.exe'
+        $start.WorkingDirectory = Split-Path -Parent $start.FileName
+        $start.Arguments = if ($Detection.SourceIPv4 -eq '127.0.0.1') { '-SelfTestPipe' } else { '-Login' }
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $started = $process.Start()
+        if (-not $started) { return 'PortalUnavailable' }
+        $process.StandardInput.WriteLine(('{0}|{1}|{2}' -f $Detection.SourceIPv4,$Detection.InterfaceIndex,[Math]::Ceiling($TimeoutMs / 1000.0)))
+        while ($true) {
+            $read = $process.StandardOutput.ReadLineAsync()
+            $remaining = [int]($TimeoutMs - $watch.ElapsedMilliseconds)
+            if ($remaining -le 0 -or -not $read.Wait($remaining)) {
+                if ($released) { return 'NoReply' }
+                return 'PageTimeout'
+            }
+            $line = $read.Result
+            if ($line -eq 'Ready' -and -not $released) {
+                if ((Get-AuthFileHash $CredentialPath) -ne $Version) { return 'CredentialChanged' }
+                if ($EntryPoint -eq 'Worker') {
+                    $policy = Get-AuthConfig $ConfigPath
+                    if (-not $policy.Reliable -or -not $policy.Enabled) { return 'WorkerDisabled' }
+                }
+                if (-not (Test-AuthRouteMatches ($RouteProvider.GetRoute()) $Detection)) { return 'RouteChanged' }
+                if ($watch.ElapsedMilliseconds -ge $TimeoutMs) { return 'PageTimeout' }
+                # The private stdin pipe carries two UTF-8 fields. No secrets in process arguments or logs.
+                $process.StandardInput.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Credential.UserName)))
+                $released = $true
+                $process.StandardInput.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Credential.GetNetworkCredential().Password)))
+                $process.StandardInput.Close()
+                continue
+            }
+            if ($line -eq 'Submitted' -and $released -and $Result.Submissions -eq 0) {
+                $Result.Submissions = 1
+                $Result.SubmittedUtc = [DateTime]::UtcNow
+                continue
+            }
+            if ($Result.Submissions -eq 1 -and !$Result.ProtectedReply -and $line -cmatch '^Reply:([A-Za-z0-9+/=]{1,180000})$') {
+                $Result.ProtectedReply = $Matches[1]
+                continue
+            }
+            $finished = $line -in @('Accepted','AlreadyOnline','Rejected','NoReply','Challenge','PageTimeout','Unsupported','RouteChanged','InvalidInput','PortalUnavailable')
+            if ($Result.Submissions -and $line -in @('Accepted','AlreadyOnline','Rejected')) { return $line }
+            if (-not $Result.Submissions -and $line -in @('Challenge','PageTimeout','Unsupported','RouteChanged','InvalidInput','PortalUnavailable')) { return $line }
+            if ($released) { return 'NoReply' }
+            return 'PortalUnavailable'
+        }
+    } catch {
+        if ($released) { return 'NoReply' }
+        return 'PortalUnavailable'
+    } finally {
+        if ($started) {
+            try { $process.StandardInput.Close() } catch {}
+            if (-not $finished) {
+                try {
+                    # An early local cancellation closes stdin. Give the helper time to stop.
+                    if (-not $read.IsCompleted -and -not $read.Wait(1500)) { $process.Kill() }
+                } catch {}
+            }
+        }
+        $process.Dispose()
+    }
+}
+
 function Invoke-CampusAuthentication {
     [CmdletBinding()]
     param(
@@ -233,8 +312,7 @@ function Invoke-CampusAuthentication {
     $mutex = $null
     $owned = $false
     $credential = $null
-    $url = $null
-    $fields = $null
+    $manualClick = $EntryPoint -eq 'Manual' -and $ExplicitResume
     $result = New-AuthResult
     try {
         $remainingBeforeLock = & $getRemainingBudget
@@ -356,11 +434,11 @@ function Invoke-CampusAuthentication {
         $probeTimeout = [Math]::Max(1, [Math]::Min([Math]::Min($StatusTimeoutMs, $InternetTimeoutMs),
             [int]($remainingBeforeProbe / 2)))
         $detection = Get-CampusNetworkDetection -RouteProvider $RouteProvider -HttpClient $HttpClient `
-            -StatusTimeoutMs $probeTimeout -InternetTimeoutMs $probeTimeout -SkipInternetWhenOnline
+            -StatusTimeoutMs $probeTimeout -InternetTimeoutMs $probeTimeout -SkipInternetWhenOnline -PortalOnly:$manualClick
         $result.DetectionKind = $detection.Kind
         $result.CredentialVersion = $credentialVersion
         $portalOnline = Test-DetectionConfirmedOnline $detection
-        if ($portalOnline -or $detection.Kind -eq 'InternetAvailable') {
+        if (-not $manualClick -and ($portalOnline -or $detection.Kind -eq 'InternetAvailable')) {
             $recovered = Reset-AuthAfterRecovery $record (& $Clock) $portalOnline
             if ($recovered) {
                 try { Write-AuthRecord $RecordPath $record } catch {
@@ -376,24 +454,23 @@ function Invoke-CampusAuthentication {
             $result.CooldownUntilUtc = $record.cooldownUntilUtc
             return $result
         }
-        if ($detection.Kind -ne 'CandidateForRecheck') {
+        if ($detection.Kind -ne 'CandidateForRecheck' -and -not ($manualClick -and ($portalOnline -or $detection.Kind -eq 'PortalOffline'))) {
             $result.Outcome = 'DetectionSkipped'
             $result.Pending = $record.pending
             $result.Paused = $record.paused
             $result.Reason = $detection.Reason
             return $result
         }
-        # A user click may skip failure backoff only after the short confirmation
-        # window and the fresh lock-protected offline check above.
+        # Only an explicit tray click bypasses all previous deadlines.
         $manualRetry = $EntryPoint -eq 'Manual'
-        if ($record.clockRollbackCorrected -and $cooldownUntil -gt $now) {
+        if (-not $manualClick -and $record.clockRollbackCorrected -and $cooldownUntil -gt $now) {
             $result.Outcome = if ($record.pending) { 'UnconfirmedCooldown' } else { 'Cooldown' }
             $result.Pending = $record.pending
             $result.CooldownUntilUtc = $record.cooldownUntilUtc
             $result.Reason = 'ClockRollbackClamped'
             return $result
         }
-        if ($record.pending) {
+        if (-not $manualClick -and $record.pending) {
             if ($cooldownUntil -gt $now) {
                 $result.Outcome = 'UnconfirmedCooldown'
                 $result.Pending = $true
@@ -424,7 +501,7 @@ function Invoke-CampusAuthentication {
         }
         $failureBackoff = -not $record.pending -and $record.outcome -eq 'Unconfirmed' -and
             $record.lastReason -eq 'UnconfirmedOfflineBackoff'
-        if ($cooldownUntil -gt $now -and -not ($manualRetry -and $failureBackoff)) {
+        if (-not $manualClick -and $cooldownUntil -gt $now -and -not ($manualRetry -and $failureBackoff)) {
             $result.Outcome = 'Cooldown'
             $result.Pending = $record.pending
             $result.CooldownUntilUtc = $record.cooldownUntilUtc
@@ -457,27 +534,6 @@ function Invoke-CampusAuthentication {
         }
 
         try {
-            $clientMac = $detection.ClientMac
-            if (-not $clientMac) { $clientMac = '000000000000' }
-            $fields = [ordered]@{
-                c = 'Portal'; a = 'login'; callback = 'campusCheck'; login_method = '1'
-                user_account = $credential.UserName
-                user_password = $credential.GetNetworkCredential().Password
-                wlan_user_ip = $detection.ClientIPv4
-                wlan_user_ipv6 = ''
-                wlan_user_mac = $clientMac
-                wlan_ac_ip = ''; wlan_ac_name = ''; jsVersion = '3.3.2'
-            }
-            $url = 'http://172.16.253.3:801/eportal/?' + (ConvertTo-PortalQuery $fields)
-        } catch {
-            $result.Outcome = 'LocalError'
-            $result.Reason = 'LoginRequestConstructionFailed'
-            return $result
-        } finally {
-            if ($null -ne $fields) { $fields.Clear() }
-        }
-
-        try {
             if (-not (Test-AuthRouteMatches ($RouteProvider.GetRoute()) $detection)) {
                 $result.Outcome = 'DetectionSkipped'
                 $result.DetectionKind = 'RouteChanged'
@@ -505,6 +561,7 @@ function Invoke-CampusAuthentication {
                 return $result
             }
         }
+        $previousRecord = $record.PSObject.Copy()
         $attemptTime = (& $Clock)
         $record.attemptId = [Guid]::NewGuid().ToString('N')
         $record.pending = $true
@@ -561,15 +618,37 @@ function Invoke-CampusAuthentication {
                 return $result
             }
             $loginTimeoutMs = [Math]::Max(1, [Math]::Min([int]($config.requestTimeoutSeconds * 1000), $remainingBeforeSend))
-            $result.Submissions = 1
-            $result.SubmittedUtc = [DateTime]::UtcNow
-            $replyBytes = $HttpClient.GetBytes([uri]$url, [TimeSpan]::FromMilliseconds($loginTimeoutMs), [Net.IPAddress]::Parse($detection.SourceIPv4))
-            $loginResult = Get-PortalLoginResult -Text ([Text.Encoding]::GetEncoding(936).GetString($replyBytes))
+            $sourceIp = [Net.IPAddress]::Parse($detection.SourceIPv4)
+            if ([Net.IPAddress]::IsLoopback($sourceIp) -and $HttpClient.PSObject.Methods['SubmitForm']) {
+                $result.Submissions = 1
+                $result.SubmittedUtc = [DateTime]::UtcNow
+                $replyBytes = $HttpClient.SubmitForm($credential.UserName, $credential.GetNetworkCredential().Password,
+                    $detection.ClientMac, [TimeSpan]::FromMilliseconds($loginTimeoutMs), $sourceIp)
+                $replyText = [Text.Encoding]::GetEncoding(936).GetString($replyBytes)
+                $loginResult = Get-PortalLoginResult -Text $replyText
+                try {
+                    $message = (ConvertFrom-PortalJson $replyText).msg
+                    if ($message -is [string]) { $result.ProtectedReply = [AHU.CampusNetwork.PortalReply]::Seal($message) }
+                } catch {}
+            } else {
+                $code = Invoke-CampusPortalForm $detection $RouteProvider $credential $CredentialPath $credentialVersion $ConfigPath $EntryPoint $result $loginTimeoutMs
+                if (-not $result.Submissions -and $code -ne 'NoReply') {
+                    $result.Outcome = $code
+                    $result.Reason = $code
+                    $result.Pending = $previousRecord.pending
+                    $result.CooldownUntilUtc = $previousRecord.cooldownUntilUtc
+                    try { Write-AuthRecord $RecordPath $previousRecord } catch {
+                        $result.Outcome = 'RecordUnavailable'
+                        $result.Reason = 'AuthenticationRecordWriteFailed'
+                    }
+                    return $result
+                }
+                $loginFailure = $code -eq 'NoReply'
+                $loginResult = [pscustomobject]@{ Classification = $code }
+            }
         } catch {
             $loginFailure = $true
         } finally {
-            $url = $null
-            $fields = $null
             $credential = $null
         }
 
@@ -651,8 +730,6 @@ function Invoke-CampusAuthentication {
         $result.Reason = $record.lastReason
         return $result
     } finally {
-        $url = $null
-        $fields = $null
         $credential = $null
         if ($owned) { $mutex.ReleaseMutex() }
         if ($null -ne $mutex) { $mutex.Dispose() }

@@ -8,11 +8,31 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 
 namespace AHU.CampusNetwork
 {
+    // Site messages can include account details. Never store their text in status or log files.
+    public static class PortalReply
+    {
+        private static readonly byte[] Purpose = Encoding.UTF8.GetBytes("AHU.PortalReply.v1");
+        public static string Seal(string message)
+        {
+            if (String.IsNullOrWhiteSpace(message) || message.Length > 32768 || message.IndexOf('\0') >= 0) return "";
+            return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(message), Purpose, DataProtectionScope.CurrentUser));
+        }
+        public static string Open(string value)
+        {
+            if (String.IsNullOrEmpty(value) || value.Length > 180000) return "";
+            try {
+                return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(value), Purpose, DataProtectionScope.CurrentUser));
+            } catch (FormatException) { return ""; }
+              catch (CryptographicException) { return ""; }
+        }
+    }
+
     public sealed class CampusSourceBindingException : Exception
     {
         public CampusSourceBindingException() { }
@@ -92,7 +112,7 @@ namespace AHU.CampusNetwork
                 string source;
                 using (Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
                 {
-                    socket.Connect(new IPEndPoint(portal, 801));
+                    socket.Connect(new IPEndPoint(portal, 80));
                     IPEndPoint local = socket.LocalEndPoint as IPEndPoint;
                     if (local == null || !IsUsableSource(local.Address))
                         throw new InvalidOperationException("Route source address is not usable.");
@@ -303,8 +323,7 @@ namespace AHU.CampusNetwork
             IPAddress loopback;
             if (allowLoopbackTest && IPAddress.TryParse(uri.Host, out loopback) && IPAddress.IsLoopback(loopback))
                 return true;
-            return (uri.Host == "172.16.253.3" && uri.Port == 801 && uri.AbsolutePath == "/eportal/") ||
-                (uri.Host == "172.16.253.3" && uri.Port == 80 && uri.AbsolutePath == "/drcom/chkstatus") ||
+            return (uri.Host == "172.16.253.3" && uri.Port == 80 && uri.AbsolutePath == "/drcom/chkstatus") ||
                 (uri.Host == "www.msftconnecttest.com" && uri.Port == 80 && uri.AbsolutePath == "/connecttest.txt");
         }
 

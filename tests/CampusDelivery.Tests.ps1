@@ -34,6 +34,11 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $root 'backup-personal') | Out-Null
     [IO.File]::WriteAllText((Join-Path $root 'backup-personal\keep.txt'), 'personal')
     $installed = Install-CampusAutoLogin -SourceRoot (Join-Path $repoRoot 'src') -RootPath $root
+    foreach ($mode in '-SelfTest','-SelfTestOnline') {
+        $response = & (Join-Path $root 'bin\CampusPortal.exe') $mode
+        Assert-Equal "WebView2 $mode exit" 0 $LASTEXITCODE
+        Assert-Equal "WebView2 $mode fills once with special characters" 'Submitted,Accepted' ($response -join ',')
+    }
     Assert-Equal 'isolated install succeeds' $true $installed.Installed
     Assert-Equal 'install creates worker' $true ([IO.File]::Exists((Join-Path $root 'Worker.ps1')))
     Assert-Equal 'install creates tray' $true ([IO.File]::Exists((Join-Path $root 'Tray\CampusTray.exe')))
@@ -41,6 +46,24 @@ try {
     Assert-Equal 'upgrade preserves unrelated file' 'keep-me' ([IO.File]::ReadAllText((Join-Path $root 'unrelated.txt')))
     $credential = Import-Clixml -LiteralPath (Join-Path $root 'credential.xml')
     Assert-Equal 'upgrade preserves DPAPI credential' 'synthetic-install-password' $credential.GetNetworkCredential().Password
+    $authModule = Import-Module (Join-Path $root 'CampusAuthentication.psm1') -Force -PassThru
+    $pipeResult = & $authModule {
+        param($folder)
+        $route = [pscustomobject]@{ SourceIPv4 = '127.0.0.1'; InterfaceIndex = 1; InterfaceName = 'test'; OperationalStatus = 1; IsPhysicalAdapter = $true }
+        $route | Add-Member -MemberType ScriptMethod -Name GetRoute -Value { return $this }
+        $path = Join-Path $folder 'credential.xml'
+        $password = "p&\'!" + [char]0x5bc6 + [char]0x7801
+        $testCred = [Management.Automation.PSCredential]::new('sample+id@example.com', (ConvertTo-SecureString $password -AsPlainText -Force))
+        $result = New-AuthResult
+        $result.Outcome = Invoke-CampusPortalForm $route $route $testCred $path (Get-AuthFileHash $path) '' Manual $result 15000
+        return $result
+    } $root
+    Assert-Equal 'installed form private pipe roundtrip' 'Accepted' $pipeResult.Outcome
+    Assert-Equal 'live helper reports exactly one submission' 1 $pipeResult.Submissions
+    $expectedReply = '  ' + [char]0x6821 + [char]0x65b9 + ' OK+&' + [char]10 + 'Line 2.  '
+    Assert-Equal 'browser pipe preserves whitespace and unicode' $expectedReply ([AHU.CampusNetwork.PortalReply]::Open($pipeResult.ProtectedReply))
+    Assert-Equal 'invalid reply ignored' '' ([AHU.CampusNetwork.PortalReply]::Open('not a ciphertext'))
+    Remove-Module $authModule
 
     $trayReport = Join-Path $testRoot 'tray-report.json'
     $trayProcess = Start-Process -FilePath (Join-Path $root 'Tray\CampusTray.exe') -ArgumentList @('-SelfTest', '-ReportPath', $trayReport) -Wait -PassThru
@@ -66,6 +89,7 @@ try {
     Assert-Equal 'tray menu order and grouping' $true $ui.trayMenuOrderAndGrouping
     Assert-Equal 'tray menu excludes Worker jargon' $true $ui.trayMenuNoWorkerJargon
     Assert-Equal 'command feedback translated to Chinese' $true $ui.commandFeedbackTranslated
+    Assert-Equal 'tray shows exact portal message for matching click only' $true $ui.schoolReplyExact
     Assert-Equal 'separate manual retry and pending protection guidance' $true $ui.retryGuidance
     Assert-Equal 'pending tooltip and primary action' $true $ui.pendingTooltip
     Assert-Equal 'accepted tooltip and primary action' $true $ui.confirmingAccepted
@@ -108,6 +132,9 @@ try {
     Assert-Equal 'credential cancel preserves existing file' $true $ui.credCancelPreservesFile
     Assert-Equal 'credential replace updates immediately' $true $ui.credReplaceUpdatesImmediately
     Assert-Equal 'credential unreadable file detected' $true $ui.credUnreadableDetected
+    foreach ($key in 'credAddSecondary','credSelectMasks','credSelectDefault','credDuplicate','credEditSecondary','credAddDefault','credMultiReopen','credDeleteSecondary') {
+        Assert-Equal "account manager $key" $true $ui.$key
+    }
     Assert-Equal 'status troubleshooting collapsed by default' $true $ui.statusTroubleshootingCollapsedByDefault
     Assert-Equal 'local activity timeline and truncated row handling' $true $ui.activityTimeline
     Assert-Equal 'filter includes archived radio events' $true $ui.activityFilter
@@ -341,13 +368,14 @@ for ($i = 0; $i -lt 25; $i++) {
     Assert-Equal 'size log archive created' $true ([IO.File]::Exists(($rotatePath + '.1')))
 
     $statePath = Join-Path $testRoot 'worker-state.json'
-    [IO.File]::WriteAllText($statePath, '{"schemaVersion":1,"networkStage":"Online"}')
+    [IO.File]::WriteAllText($statePath, '{"schemaVersion":1,"networkStage":"Online","lastLoginReply":{"protectedText":"must-not-appear"}}')
     $authPath = Join-Path $testRoot 'auth-record.json'
     [IO.File]::WriteAllText($authPath, '{"schemaVersion":1,"outcome":"Accepted"}')
     $diagnosticPath = Join-Path $testRoot 'diagnostic.json'
     Export-CampusDiagnostics -OutputPath $diagnosticPath -StatePath $statePath -AuthRecordPath $authPath -LogPath $testRoot
     $diagnostic = Get-Content -LiteralPath $diagnosticPath -Raw | ConvertFrom-Json
     Assert-Equal 'diagnostic includes worker state' 'Online' $diagnostic.workerState.networkStage
+    Assert-Equal 'diagnostic excludes protected portal reply' $false ([bool]$diagnostic.workerState.PSObject.Properties['lastLoginReply'])
     Assert-Equal 'diagnostic excludes secrets' $false (([IO.File]::ReadAllText($diagnosticPath)).Contains('must-not-appear'))
 
     $credentialPath = Join-Path $testRoot 'credential.xml'

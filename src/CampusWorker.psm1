@@ -496,6 +496,8 @@ function Start-CampusWorker {
             lastCommandOutcome = ''
             lastCommandAtUtc = ''
             lastDetectResult = $null
+            lastLoginReply = $null
+            lastAuthFromClick = $false
             networkStage = 'Starting'
             lastDetectionKind = ''
             lastAuthOutcome = ''
@@ -610,7 +612,7 @@ function Start-CampusWorker {
                 $timeoutMs = [int]($effectiveConfig.Worker.requestTimeoutSeconds * 1000)
                 $snapshot = Get-CampusAuthenticationSnapshot -RecordPath $RecordPath
                 $detection = Get-CampusNetworkDetection -RouteProvider $RouteProvider -HttpClient $HttpClient `
-                    -StatusTimeoutMs $timeoutMs -InternetTimeoutMs $timeoutMs -SkipInternetWhenOnline:$skipInternet
+                    -StatusTimeoutMs $timeoutMs -InternetTimeoutMs $timeoutMs -SkipInternetWhenOnline:$skipInternet -PortalOnly:$forceManualAuthentication
                 $source = if ($null -ne $pendingCommand) { 'Manual' } else { 'Auto' }
                 $link = if ($detection.Kind -eq 'NoUsableRoute') { 'Down' } elseif ($detection.InterfaceType -eq 71) { 'Wireless' } else { 'Ready' }
                 Write-CampusActivity $journal Link $link -Changed
@@ -633,6 +635,7 @@ function Start-CampusWorker {
                     'AlreadyOnline' { 'Online' }
                     'InternetAvailable' { 'ExternalAvailable' }
                     'CandidateForRecheck' { 'AuthenticationNeeded' }
+                    'PortalOffline' { 'AuthenticationNeeded' }
                     default { 'Unknown' }
                 }
                 $state.lastDetectionKind = $detection.Kind
@@ -1328,7 +1331,9 @@ function Start-CampusWorker {
                 $manualThisCheck = $forceManualAuthentication
                 $forceManualAuthentication = $false
                 $maySubmit = $configReliable -and $effectiveConfig.Worker.enabled -and -not $automaticPaused -and -not $readOnlyThisCheck -and -not $suppressAuth
-                if ($detection.Kind -eq 'CandidateForRecheck' -and -not $suppressAuth -and ($maySubmit -or ($manualThisCheck -and -not $readOnlyThisCheck))) {
+                $clickReady = $manualThisCheck -and -not $suppressAuth -and -not $readOnlyThisCheck -and
+                    $detection.Kind -in @('PortalOffline', 'AlreadyOnline')
+                if ($clickReady -or ($maySubmit -and $detection.Kind -eq 'CandidateForRecheck')) {
                     $authRan = $true
                     $auth = Invoke-CampusAuthentication -ConfigPath $ConfigPath -CredentialPath $CredentialPath -RecordPath $RecordPath `
                         -RouteProvider $RouteProvider -HttpClient $HttpClient -LockWaitSeconds 5 -Clock $Now `
@@ -1369,6 +1374,15 @@ function Start-CampusWorker {
                     Write-CampusActivity $journal Login $why $source -Changed:($source -eq 'Auto')
                 }
                 $state.lastAuthOutcome = $auth.Outcome
+                $state.lastAuthFromClick = $manualThisCheck
+                $state.lastLoginReply = $null
+                if ($authRan -and $auth.Submissions -eq 1 -and $auth.ProtectedReply) {
+                    $state.lastLoginReply = [ordered]@{
+                        instanceId = $InstanceId
+                        commandId = if ($manualThisCheck) { $pendingCommand.commandId } else { '' }
+                        protectedText = $auth.ProtectedReply
+                    }
+                }
                 $state.lastReason = $auth.Reason
                 # The command reports its own result separately. Render the current
                 # login wait from the ledger without writing it or resubmitting.
@@ -1412,7 +1426,9 @@ function Start-CampusWorker {
                             wlanFailures = [int]$wlanFailures
                         }
                     } else {
-                        $state.lastCommandOutcome = $auth.Outcome
+                        $state.lastCommandOutcome = if ($auth.Submissions -and $auth.Outcome -in @('UnconfirmedCooldown','InternetRestored')) {
+                            'Unconfirmed'
+                        } else { $auth.Outcome }
                     }
                     $state.lastCommandAtUtc = ConvertTo-UtcText $currentTime
                     $pendingCommand = $null

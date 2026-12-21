@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$Version = '1.0.13',
+    [string]$Version = '1.0.16',
     [string]$OutputDirectory = ''
 )
 
@@ -54,6 +54,8 @@ try {
         'CampusAuthentication.psm1', 'CampusCommands.psm1', 'CampusWorker.psm1', 'CampusDiagnostics.psm1',
         'CampusInstall.psm1', 'Login.ps1', 'Worker.ps1', 'Invoke-CampusAuthentication.ps1',
         'Runtime.ps1', 'Set-CampusCredential.ps1',
+        'bin\CampusPortal.exe', 'bin\Microsoft.Web.WebView2.Core.dll', 'bin\WebView2-LICENSE.txt',
+        'bin\x86\WebView2Loader.dll', 'bin\x64\WebView2Loader.dll', 'bin\arm64\WebView2Loader.dll',
         'bin\CampusNetwork.Core.dll', 'Tray\CampusTray.exe', 'Tray\CampusNetwork.Core.dll'
     )
     $srcRoot = Join-Path $repoRoot 'src'

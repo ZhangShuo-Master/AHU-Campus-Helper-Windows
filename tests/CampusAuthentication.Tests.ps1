@@ -137,6 +137,30 @@ try {
     $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
     $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
 
+    $accounts = Join-Path $repoRoot 'src\Set-CampusCredential.ps1'
+    $state = New-State 'multiple-accounts'
+    $second = ConvertTo-SecureString 'Second+Password!' -AsPlainText -Force
+    $originalRevision = (Get-FileHash $state.CredentialPath).Hash.ToLowerInvariant()
+    Set-Record $state {
+        param($Record)
+        $Record.paused = $true
+        $Record.outcome = 'Rejected'
+        $Record.pauseCredentialVersion = $originalRevision
+    }
+    $null = & $accounts -CredentialPath $state.CredentialPath -Operation Add -UserName 'second@example' -Password $second
+    Assert-Equal 'existing account remains default' 'test+user@example.com' (Import-Clixml $state.CredentialPath).UserName
+    Assert-Equal 'nondefault save preserves rejection' 'Paused' (Invoke-TestAuth $state).Outcome
+    $stale = $false
+    try { & $accounts -CredentialPath $state.CredentialPath -Operation Default -SelectedUser 'second@example' -ExpectedRevision $originalRevision }
+    catch { $stale = $_.Exception.Message -match 'AccountChanged' }
+    Assert-Equal 'stale account management cannot overwrite newer changes' $true $stale
+    $null = & $accounts -CredentialPath $state.CredentialPath -Operation Default -SelectedUser 'second@example'
+    Assert-Equal 'worker picks changed default after rejection' 'Accepted' (Invoke-TestAuth $state).Outcome
+    $sentPath = [string](@($script:server.paths.ToArray()) | Where-Object { $_.StartsWith('/eportal/') } | Select-Object -Last 1)
+    $sentFields = [uri]::UnescapeDataString($sentPath.Split('?')[1]).Split('&')
+    Assert-Equal 'only selected user sent to loopback' 'user_account=second@example' ($sentFields -like 'user_account=*' -join ',')
+    Assert-Equal 'selected password matches the selected user' $true (($sentFields -like 'user_password=*' -join ',') -ceq 'user_password=Second+Password!')
+    Assert-Equal 'old password still available after switch' $script:password ((& $accounts -CredentialPath $state.CredentialPath -Operation Read -SelectedUser 'test+user@example.com').GetNetworkCredential().Password)
     $state = New-State 'accepted'
     $script:server.RecordPathToCheckOnLogin = $state.RecordPath
     $before = $script:server.LoginRequestCount
@@ -227,13 +251,21 @@ try {
     $script:server.LoginCloseWithoutResponse = $false
     Assert-Equal 'transport failure reason' 'LoginResponseUnavailable' $result.Reason
     $result = Invoke-CampusAuthentication @manual
-    Assert-Equal 'rapid click respects pending guard' 'UnconfirmedCooldown' $result.Outcome
+    Assert-Equal 'click bypasses pending guard' 'Accepted' $result.Outcome
     $later = [DateTime]::UtcNow.AddSeconds(20)
     $result = Invoke-CampusAuthentication @manual -Clock { $later }
     Assert-Equal 'click after short guard retries pending' 'Accepted' $result.Outcome
     $result = Invoke-CampusAuthentication @manual -Clock { $later }
-    Assert-Equal 'double click respects successful login guard' 'Cooldown' $result.Outcome
-    Assert-Equal 'only original and one manual request' ($before + 2) $script:server.LoginRequestCount
+    Assert-Equal 'new click bypasses successful login guard' 'Accepted' $result.Outcome
+    Assert-Equal 'one submission per click' ($before + 4) $script:server.LoginRequestCount
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"192.0.2.99"}')
+    $result = Invoke-CampusAuthentication @manual
+    Assert-Equal 'manual click blocks unrelated client' 0 $result.Submissions
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('<html>unknown</html>')
+    $result = Invoke-CampusAuthentication @manual
+    Assert-Equal 'manual click blocks invalid portal' 0 $result.Submissions
+    Assert-Equal 'unsafe clicks sent nothing' ($before + 4) $script:server.LoginRequestCount
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
 
     $state = New-State 'missing-config'
     Remove-Item -LiteralPath $state.ConfigPath -Confirm:$false

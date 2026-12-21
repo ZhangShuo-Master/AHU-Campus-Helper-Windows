@@ -183,6 +183,8 @@ function Install-CampusAutoLogin {
     $files = @('CampusNetwork.psm1', 'CampusStorage.psm1', 'CampusConfig.psm1', 'CampusDetection.psm1',
         'CampusAuthentication.psm1', 'CampusCommands.psm1', 'CampusWorker.psm1', 'CampusDiagnostics.psm1',
         'CampusInstall.psm1', 'Login.ps1', 'Worker.ps1', 'Invoke-CampusAuthentication.ps1', 'Runtime.ps1',
+        'bin\CampusPortal.exe', 'bin\Microsoft.Web.WebView2.Core.dll', 'bin\WebView2-LICENSE.txt',
+        'bin\x86\WebView2Loader.dll', 'bin\x64\WebView2Loader.dll', 'bin\arm64\WebView2Loader.dll',
         'Set-CampusCredential.ps1', 'Tray\CampusTray.exe', 'Tray\CampusNetwork.Core.dll', 'bin\CampusNetwork.Core.dll')
     $hadRoot = [IO.Directory]::Exists($RootPath)
     Test-CampusPrerequisites $RootPath
@@ -352,13 +354,15 @@ function Uninstall-CampusAutoLogin {
         'Uninstall.ps1', 'Uninstall.cmd', 'Uninstall-Release.ps1', '启动托盘.cmd', '卸载.cmd', '使用说明.txt',
         'credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json',
         'worker-state.json', 'worker-state.json.heartbeat.json', 'command.json',
+        'bin\CampusPortal.exe', 'bin\Microsoft.Web.WebView2.Core.dll', 'bin\WebView2-LICENSE.txt',
+        'bin\x86\WebView2Loader.dll', 'bin\x64\WebView2Loader.dll', 'bin\arm64\WebView2Loader.dll',
         'Tray\CampusTray.exe', 'Tray\CampusNetwork.Core.dll', 'bin\CampusNetwork.Core.dll')
     foreach ($relative in $known) {
         if ($SkipUninstallCmd -and $relative -eq '卸载.cmd') { continue }
         $path = Join-Path $RootPath $relative
         if ([IO.File]::Exists($path)) { Remove-Item -LiteralPath $path -Force -Confirm:$false }
     }
-    foreach ($subdir in @('Tray', 'bin')) {
+    foreach ($subdir in @('Tray', 'bin\x86', 'bin\x64', 'bin\arm64', 'bin')) {
         $subPath = Join-Path $RootPath $subdir
         if ([IO.Directory]::Exists($subPath) -and @(Get-ChildItem -LiteralPath $subPath -Force).Count -eq 0) {
             Remove-Item -LiteralPath $subPath -Force -Confirm:$false -ErrorAction SilentlyContinue

@@ -4,6 +4,7 @@
 /src/Tray/*.dll
 /dist/
 /src/credential.xml
+/src/.account-*.tmp
 wifi-target.bin
 wifi-target.bin.*.tmp
 /src/config.json

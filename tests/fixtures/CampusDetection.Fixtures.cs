@@ -297,6 +297,14 @@ namespace AHU.CampusNetwork.Tests
 
         public LoopbackHttpClient(int loopbackPort) { port = loopbackPort; }
 
+        public byte[] SubmitForm(string user, string password, string mac, TimeSpan timeout, IPAddress source)
+        {
+            if (!IPAddress.IsLoopback(source)) throw new InvalidOperationException();
+            return GetBytes(new Uri("http://172.16.253.3:803/eportal/portal/login?user_account=" +
+                Uri.EscapeDataString(user) + "&user_password=" + Uri.EscapeDataString(password) +
+                "&wlan_user_mac=" + Uri.EscapeDataString(mac)), timeout, source);
+        }
+
         public byte[] GetBytes(Uri uri, TimeSpan timeout, IPAddress sourceAddress)
         {
             if (ThrowSourceBinding || (ThrowSourceBindingAfter > 0 && RequestCount >= ThrowSourceBindingAfter))

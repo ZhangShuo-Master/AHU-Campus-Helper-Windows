@@ -657,6 +657,30 @@ $m.Dispose()
     Assert-Equal 'manual click bypasses auto backoff' 'Accepted' $workerState.lastCommandOutcome
     Assert-Equal 'no automatic duplicate during backoff' ($before + 1) $script:server.LoginRequestCount
     Assert-Equal 'submission came from click' $true (@(Read-ActivityEvents $state) -contains 'Login/Submitted/Manual')
+    $savedStatus = $script:server.StatusBody
+    $savedInternet = $script:server.InternetBody
+    $savedLogin = $script:server.LoginBody
+    $script:server.LoginBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"msg":"  test-reply + [7]\nline 2.  "}')
+    foreach ($online in 0,1) {
+        $state = New-WorkerState "manual-usable-$online"
+        $script:activeStatePath = $state.StatePath
+        $script:waitMode = 'command-authenticate'
+        $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+        $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":' + $online + ',"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+        $before = $script:server.LoginRequestCount
+        $null = Start-TestWorker $state 2
+        $ws = Read-WorkerState $state
+        Assert-Equal "manual login with working Internet, online=$online" 'Accepted' $ws.lastCommandOutcome
+        Assert-Equal "exactly one form request, online=$online" ($before + 1) $script:server.LoginRequestCount
+        Assert-Equal "explicit source, online=$online" $true (@(Read-ActivityEvents $state) -contains 'Login/Submitted/Manual')
+        Assert-Equal 'reply command matches' $ws.lastCommandId $ws.lastLoginReply.commandId
+        Assert-Equal 'reply instance matches' $ws.instanceId $ws.lastLoginReply.instanceId
+        Assert-Equal 'worker reply exact' ('  test-reply + [7]' + [char]10 + 'line 2.  ') ([AHU.CampusNetwork.PortalReply]::Open($ws.lastLoginReply.protectedText))
+        Assert-Equal 'no plaintext message on disk' $false ([IO.File]::ReadAllText($state.StatePath).Contains('test-reply'))
+    }
+    $script:server.LoginBody = $savedLogin
+    $script:server.StatusBody = $savedStatus
+    $script:server.InternetBody = $savedInternet
     foreach ($mode in @('backoff','pending','accepted')) {
         $state = New-WorkerState "detect-preserves-$mode"
         $script:activeStatePath = $state.StatePath
