@@ -260,11 +260,19 @@ namespace AHU.CampusNetwork.Tray
             AddColumn("事件", "Message", 0);
             panel.Children.Add(grid);
             Content = panel;
+            UpdateRefreshIntervalSeconds(Program.GetConfiguredUiRefreshSeconds());
             Loaded += (s, e) => { Reload(); timer.Start(); };
             Closed += (s, e) => timer.Stop();
             timer.Tick += (s, e) => {
                 if (grid.SelectedItems.Count == 0 && File.GetLastWriteTimeUtc(Path.Combine(root, "campus-activity.log")) != lastWrite) Reload();
             };
+        }
+
+        internal void UpdateRefreshIntervalSeconds(int seconds)
+        {
+            int clamped = Math.Max(2, Math.Min(60, seconds));
+            TimeSpan next = TimeSpan.FromSeconds(clamped);
+            if (timer.Interval != next) timer.Interval = next;
         }
 
         private void AddColumn(string title, string property, int width)

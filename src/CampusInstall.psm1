@@ -251,11 +251,23 @@ function Install-CampusAutoLogin {
   "schemaVersion": 1,
   "worker": {
     "enabled": true,
+    "intervalPreset": "balanced",
+    "wifiRadioCheckSeconds": 10,
+    "wifiConnectCheckSeconds": 15,
+    "wiredBroadbandCheckSeconds": 30,
     "checkIntervalSeconds": 30,
+    "internetCheckSeconds": 180,
+    "networkChangeDebounceSeconds": 2.5,
+    "autoEnableWifiDelaySeconds": 0,
+    "wifiRetryBaseSeconds": 60,
     "retryBaseSeconds": 60,
+    "wifiEnablePollSeconds": 2,
+    "wifiEnableTimeoutSeconds": 15,
+    "wifiRetryMaxSeconds": 240,
     "retryMaxSeconds": 900,
     "requestTimeoutSeconds": 10,
     "networkReadyTimeoutSeconds": 120,
+    "heartbeatIntervalSeconds": 15,
     "checkAfterResume": true,
     "reconnectWifi": false,
     "autoEnableWifiWhenNoBroadband": false,
@@ -266,7 +278,8 @@ function Install-CampusAutoLogin {
     "loginScriptEnabled": true,
     "startWorkerOnLaunch": true,
     "closeToTray": true,
-    "showNotifications": true
+    "showNotifications": true,
+    "uiRefreshIntervalSeconds": 5
   },
   "logging": { "retentionDays": 14, "maxFileSizeMb": 5 }
 }

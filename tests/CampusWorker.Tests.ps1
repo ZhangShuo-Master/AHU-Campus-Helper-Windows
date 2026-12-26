@@ -182,11 +182,15 @@ try {
         $script:clock = $script:clock.AddMilliseconds($Milliseconds)
         $script:elapsedMs += $Milliseconds
         try {
-            $current = Get-Content -LiteralPath $script:activeStatePath -Raw | ConvertFrom-Json
-            if ($current.heartbeatUtc -ne $script:lastHeartbeat) {
-                $script:lastHeartbeat = $current.heartbeatUtc
-                $script:heartbeatCount++
+            $hbFile = $script:activeStatePath + '.heartbeat.json'
+            if ([IO.File]::Exists($hbFile)) {
+                $hbObj = Get-Content -LiteralPath $hbFile -Raw | ConvertFrom-Json
+                if ($hbObj.heartbeatUtc -ne $script:lastHeartbeat) {
+                    $script:lastHeartbeat = $hbObj.heartbeatUtc
+                    $script:heartbeatCount++
+                }
             }
+            $current = Get-Content -LiteralPath $script:activeStatePath -Raw | ConvertFrom-Json
             if ($script:waitMode -eq 'recover-after-backoff') {
                 if ($current.lastAuthOutcome -eq 'UnconfirmedBackoff' -and -not $script:sawBackoff) {
                     $script:sawBackoff = $true
@@ -1240,16 +1244,20 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
             [bool]$AutoEnable = $true,
             [string]$Profile = 'Synthetic-WiFi',
             [bool]$Enabled = $true,
-            $DelaySeconds = $null
+            $DelaySeconds = $null,
+            [int]$WifiRadioSeconds = 30,
+            [int]$WifiConnectSeconds = 30
         )
         $delayFragment = if ($null -ne $DelaySeconds) { (',"autoEnableWifiDelaySeconds":{0}' -f [int]$DelaySeconds) } else { '' }
         [IO.File]::WriteAllText($Path,
-            ('{{"schemaVersion":1,"worker":{{"enabled":{0},"checkIntervalSeconds":30,"retryBaseSeconds":60,"retryMaxSeconds":900,"requestTimeoutSeconds":10,"networkReadyTimeoutSeconds":120,"checkAfterResume":true,"reconnectWifi":{1},"autoEnableWifiWhenNoBroadband":{2}{4},"targetWifiProfile":"{3}"}}}}' -f
+            ('{{"schemaVersion":1,"worker":{{"enabled":{0},"wifiRadioCheckSeconds":{5},"wifiConnectCheckSeconds":{6},"checkIntervalSeconds":30,"retryBaseSeconds":60,"retryMaxSeconds":900,"requestTimeoutSeconds":10,"networkReadyTimeoutSeconds":120,"checkAfterResume":true,"reconnectWifi":{1},"autoEnableWifiWhenNoBroadband":{2}{4},"targetWifiProfile":"{3}"}}}}' -f
                 $(if ($Enabled) { 'true' } else { 'false' }),
                 $(if ($ReconnectWifi) { 'true' } else { 'false' }),
                 $(if ($AutoEnable) { 'true' } else { 'false' }),
                 $Profile,
-                $delayFragment), [Text.UTF8Encoding]::new($false))
+                $delayFragment,
+                $WifiRadioSeconds,
+                $WifiConnectSeconds), [Text.UTF8Encoding]::new($false))
     }
 
     function New-UsageSnapshot {
@@ -1826,10 +1834,10 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
     $diagWlan.EnableWin32Error = 5
     $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; EnablesAt35s = -1 }
     # Iter 1 (t=0): starts 5s delay. Iter 2 (t=5s): tries & fails (AccessDenied -> 60s backoff until t=65s).
-    # Iter 3 (t=35s): still in 60s failure backoff (0 extra tries). Iter 4 (t=65s): backoff expires -> retries directly (2nd try)!
+    # Iter 3 (t=30s) & Iter 4 (t=60s): still in 60s failure backoff (0 extra tries). Iter 5 (t=65s): backoff expires -> retries directly (2nd try)!
     $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
         -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
-        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 4 `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 5 `
         -WaitForSignal {
             param($Ms)
             $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms)
@@ -1841,6 +1849,7 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
     $ws = Read-WorkerState $state
     Assert-Equal 'failure backoff holds at 1 try during 60s window' 1 $ctx.EnablesAt35s
     Assert-Equal 'failure backoff retries directly after 60s without extra 5s' 2 $diagWlan.RadioEnableCount
+    Assert-Equal 'failure backoff wakes at exact 65000ms' 65000 $ws.lastCheckElapsedMs
     Assert-Equal 'failure backoff increments real failure count' 2 $ws.wlanRadioEnableFailures
     Assert-Equal 'failure backoff status RadioEnableFailed' 'RadioEnableFailed' $ws.wlanStatus
 
@@ -2091,6 +2100,1598 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
     $workerEntry = Get-Command (Join-Path $repoRoot 'src\Worker.ps1')
     Assert-Equal 'login entry no destination override' $false ($loginEntry.Parameters.ContainsKey('PortalUri') -or $loginEntry.Parameters.ContainsKey('Uri'))
     Assert-Equal 'worker entry no destination override' $false ($workerEntry.Parameters.ContainsKey('PortalUri') -or $workerEntry.Parameters.ContainsKey('Uri'))
+
+    # --- Independent Detection Intervals, Presets, Throttling, Events, Hot-Reload & Low Idle Overhead ---
+
+    # 1. Presets, defaults, validation & legacy compatibility
+    $presets = Get-CampusIntervalPresets
+    Assert-Equal 'powerSaving preset 9 values' '30,30,60,120,600,3,0,120,120' (@(
+        $presets.powerSaving.wifiRadioCheckSeconds, $presets.powerSaving.wifiConnectCheckSeconds, $presets.powerSaving.wiredBroadbandCheckSeconds,
+        $presets.powerSaving.checkIntervalSeconds, $presets.powerSaving.internetCheckSeconds, $presets.powerSaving.networkChangeDebounceSeconds,
+        $presets.powerSaving.autoEnableWifiDelaySeconds, $presets.powerSaving.wifiRetryBaseSeconds, $presets.powerSaving.retryBaseSeconds) -join ',')
+    Assert-Equal 'balanced preset 9 values' '10,15,30,30,180,2.5,0,60,60' (@(
+        $presets.balanced.wifiRadioCheckSeconds, $presets.balanced.wifiConnectCheckSeconds, $presets.balanced.wiredBroadbandCheckSeconds,
+        $presets.balanced.checkIntervalSeconds, $presets.balanced.internetCheckSeconds, $presets.balanced.networkChangeDebounceSeconds,
+        $presets.balanced.autoEnableWifiDelaySeconds, $presets.balanced.wifiRetryBaseSeconds, $presets.balanced.retryBaseSeconds) -join ',')
+    Assert-Equal 'fast preset 9 values' '5,5,15,15,60,1,0,30,30' (@(
+        $presets.fast.wifiRadioCheckSeconds, $presets.fast.wifiConnectCheckSeconds, $presets.fast.wiredBroadbandCheckSeconds,
+        $presets.fast.checkIntervalSeconds, $presets.fast.internetCheckSeconds, $presets.fast.networkChangeDebounceSeconds,
+        $presets.fast.autoEnableWifiDelaySeconds, $presets.fast.wifiRetryBaseSeconds, $presets.fast.retryBaseSeconds) -join ',')
+
+    $defCfg = New-DefaultCampusConfig
+    Assert-Equal 'default preset is balanced' 'balanced' $defCfg.Worker.intervalPreset
+    Assert-Equal 'default advanced values' '2,15,240,900,10,120,15,5' (@(
+        $defCfg.Worker.wifiEnablePollSeconds, $defCfg.Worker.wifiEnableTimeoutSeconds, $defCfg.Worker.wifiRetryMaxSeconds,
+        $defCfg.Worker.retryMaxSeconds, $defCfg.Worker.requestTimeoutSeconds, $defCfg.Worker.networkReadyTimeoutSeconds,
+        $defCfg.Worker.heartbeatIntervalSeconds, $defCfg.App.uiRefreshIntervalSeconds) -join ',')
+
+    $ivCfgPath = Join-Path $testRoot 'intervals-validation.json'
+    [IO.File]::WriteAllText($ivCfgPath, '{"schemaVersion":1,"unknownTop":"keep","worker":{"checkIntervalSeconds":45,"retryBaseSeconds":1,"retryMaxSeconds":86400,"requestTimeoutSeconds":1,"networkReadyTimeoutSeconds":1,"unknownNested":"keep"}}', [Text.UTF8Encoding]::new($false))
+    $legacyRead = Get-CampusConfig $ivCfgPath
+    Assert-Equal 'legacy wide-range custom config valid' 'Valid' $legacyRead.State
+    Assert-Equal 'legacy custom resolves to custom preset' 'custom' $legacyRead.Worker.intervalPreset
+    Assert-Equal 'legacy missing fields default to balanced' 10 $legacyRead.Worker.wifiRadioCheckSeconds
+    Assert-Equal 'legacy missing heartbeat defaults to 15' 15 $legacyRead.Worker.heartbeatIntervalSeconds
+    Assert-Equal 'legacy missing uiRefresh defaults to 5' 5 $legacyRead.App.uiRefreshIntervalSeconds
+
+    $badIntervalConfigs = @(
+        '{"schemaVersion":1,"worker":{"intervalPreset":"turbo"}}',
+        '{"schemaVersion":1,"worker":{"wifiRadioCheckSeconds":1}}',
+        '{"schemaVersion":1,"worker":{"wifiConnectCheckSeconds":301}}',
+        '{"schemaVersion":1,"worker":{"wiredBroadbandCheckSeconds":4}}',
+        '{"schemaVersion":1,"worker":{"internetCheckSeconds":29}}',
+        '{"schemaVersion":1,"worker":{"networkChangeDebounceSeconds":0.4}}',
+        '{"schemaVersion":1,"worker":{"networkChangeDebounceSeconds":"2.5"}}',
+        '{"schemaVersion":1,"worker":{"wifiRetryBaseSeconds":300,"wifiRetryMaxSeconds":240}}',
+        '{"schemaVersion":1,"worker":{"wifiEnablePollSeconds":11}}',
+        '{"schemaVersion":1,"worker":{"wifiEnableTimeoutSeconds":4}}',
+        '{"schemaVersion":1,"worker":{"heartbeatIntervalSeconds":4}}',
+        '{"schemaVersion":1,"worker":{"heartbeatIntervalSeconds":61}}',
+        '{"schemaVersion":1,"worker":{},"app":{"uiRefreshIntervalSeconds":1}}',
+        '{"schemaVersion":1,"worker":{},"app":{"uiRefreshIntervalSeconds":61}}'
+    )
+    foreach ($badIv in $badIntervalConfigs) {
+        [IO.File]::WriteAllText($ivCfgPath, $badIv, [Text.UTF8Encoding]::new($false))
+        Assert-Equal ('invalid interval config rejected: ' + $badIv) 'Invalid' (Get-CampusConfig $ivCfgPath).State
+    }
+
+    # 2. Local Wi-Fi radio/connect polls MUST NOT trigger school portal or external internet HTTP requests
+    $state = New-WorkerState 'iv-local-wifi-no-remote-poll'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"powerSaving","wifiRadioCheckSeconds":30,"wifiConnectCheckSeconds":30,"wiredBroadbandCheckSeconds":60,"checkIntervalSeconds":120,"internetCheckSeconds":600,"networkChangeDebounceSeconds":3,"autoEnableWifiDelaySeconds":0,"wifiRetryBaseSeconds":120,"retryBaseSeconds":120,"heartbeatIntervalSeconds":15}}', [Text.UTF8Encoding]::new($false))
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $statusBefore = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count
+    $extBefore = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/connecttest.txt') }).Count
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0 }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 2 `
+        -WaitForSignal { param($Ms) $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $statusAfter = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count
+    $extAfter = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/connecttest.txt') }).Count
+    Assert-Equal 'powerSaving local radio probed 5 times in 120s (0/30/60/90/120)' 5 $diagWlan.ProbeCount
+    Assert-Equal 'powerSaving local radio ticks caused ZERO extra portal polls (only 2 at 0s and 120s)' ($statusBefore + 2) $statusAfter
+    Assert-Equal 'powerSaving external probe only ran once in 120s (<600s)' ($extBefore + 1) $extAfter
+
+    # 3. Stable InternetAvailable (portal offline, external OK) throttles BOTH external AND campus portal requests
+    $state = New-WorkerState 'iv-stable-internet-available-throttle'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"balanced","wifiRadioCheckSeconds":10,"wifiConnectCheckSeconds":15,"wiredBroadbandCheckSeconds":30,"checkIntervalSeconds":30,"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5,"autoEnableWifiDelaySeconds":0,"wifiRetryBaseSeconds":60,"retryBaseSeconds":60,"heartbeatIntervalSeconds":15}}', [Text.UTF8Encoding]::new($false))
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $statusBefore = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count
+    $extBefore = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/connecttest.txt') }).Count
+    $loginBefore = $script:server.LoginRequestCount
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0 }
+    # 4 iterations: t=0 (1p+1e), t=30s (1p+0e -> enters stable throttle), t=180s (1p+1e), t=360s (1p+1e)
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -MutexName $state.MutexName -MaxIterations 4 `
+        -WaitForSignal { param($Ms) $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $statusAfter = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count
+    $extAfter = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/connecttest.txt') }).Count
+    Assert-Equal 'stable InternetAvailable spans 360s in 4 checks' 360000 $ctx.Elapsed
+    Assert-Equal 'stable InternetAvailable throttled portal requests to 4 (not 13)' ($statusBefore + 4) $statusAfter
+    Assert-Equal 'stable InternetAvailable throttled external requests to 3 (not 13)' ($extBefore + 3) $extAfter
+    Assert-Equal 'stable InternetAvailable zero logins' $loginBefore $script:server.LoginRequestCount
+
+    # 4. NoUsableRoute skips ALL remote HTTP requests
+    $state = New-WorkerState 'iv-no-route-zero-http'
+    $statusBefore = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count
+    $extBefore = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/connecttest.txt') }).Count
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0 }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -MutexName $state.MutexName -MaxIterations 3 `
+        -WaitForSignal { param($Ms) $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'no route zero portal HTTP requests' $statusBefore @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count
+    Assert-Equal 'no route zero external HTTP requests' $extBefore @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/connecttest.txt') }).Count
+
+    # 5. Network switch clears stale InternetAvailable cache immediately & authenticates
+    $state = New-WorkerState 'iv-network-switch-clears-cache'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":30,"wifiConnectCheckSeconds":5,"wiredBroadbandCheckSeconds":30,"checkIntervalSeconds":120,"internetCheckSeconds":600,"networkChangeDebounceSeconds":1}}', [Text.UTF8Encoding]::new($false))
+    $route2 = [AHU.CampusNetwork.CampusRouteSnapshot]::new()
+    $route2.InterfaceIndex = 22; $route2.InterfaceName = 'synthetic-campus-2'; $route2.InterfaceDescription = 'switched adapter'
+    $route2.InterfaceType = 71; $route2.OperationalStatus = 1; $route2.SourceIPv4 = '127.0.0.1'; $route2.IsPhysicalAdapter = $true
+    $mutRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($route)
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $loginBefore = $script:server.LoginRequestCount
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Switched = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutRoute -HttpClient $script:client `
+        -MutexName $state.MutexName -MaxIterations 2 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.Switched -and $ctx.Elapsed -ge 4000) {
+                $ctx.Switched = $true
+                $mutRoute.Current = $route2
+                $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'network switch detected at 5s local link check (well before 120s/600s)' 5000 $ctx.Elapsed
+    Assert-Equal 'network switch cleared cache and authenticated once' ($loginBefore + 1) $script:server.LoginRequestCount
+
+    # 6. Short-term connecting/IP-wait boost catches new IPv4 within 2s (instead of waiting 30s)
+    $state = New-WorkerState 'iv-connecting-boost'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":30,"wifiConnectCheckSeconds":30,"wiredBroadbandCheckSeconds":30,"checkIntervalSeconds":60,"internetCheckSeconds":180,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi"}}', [Text.UTF8Encoding]::new($false))
+    $mutRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($down)
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.ConnectAccepted = $true
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+    $loginBefore = $script:server.LoginRequestCount
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; GotIp = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutRoute -HttpClient $script:client `
+        -WlanReconnector $diagWlan -WlanEligible { $true } -MutexName $state.MutexName -MaxIterations 2 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.GotIp -and $ctx.Elapsed -ge 3500) {
+                $ctx.GotIp = $true
+                $mutRoute.Current = $route
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'connecting boost caught IPv4 at 4s instead of 30s' 4000 $ctx.Elapsed
+    Assert-Equal 'connecting boost authenticated once upon IPv4 ready' ($loginBefore + 1) $script:server.LoginRequestCount
+
+    # 7. Native WLAN notification mapping (verified against Windows SDK l2cmn.h / wlanapi.h) & WlanRadio event on wired route makes ZERO remote HTTP calls
+    Assert-Equal 'WLAN ACM 9 -> WlanConnecting' 'WlanConnecting' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(8, 9))
+    Assert-Equal 'WLAN ACM 10 -> WlanConnected' 'WlanConnected' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(8, 10))
+    Assert-Equal 'WLAN ACM 11 -> WlanDisconnected' 'WlanDisconnected' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(8, 11))
+    Assert-Equal 'WLAN ACM 13 -> WlanInterface' 'WlanInterface' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(8, 13))
+    Assert-Equal 'WLAN ACM 14 -> WlanInterface' 'WlanInterface' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(8, 14))
+    Assert-Equal 'WLAN ACM 20 -> WlanDisconnected' 'WlanDisconnected' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(8, 20))
+    Assert-Equal 'WLAN ACM 21 -> WlanDisconnected' 'WlanDisconnected' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(8, 21))
+    Assert-Equal 'WLAN MSM 4 (connected) -> WlanConnected' 'WlanConnected' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, 4))
+    Assert-Equal 'WLAN MSM 7 (radio_state_change) -> WlanRadio' 'WlanRadio' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, 7))
+    Assert-Equal 'WLAN MSM 10 (disconnected) -> WlanDisconnected' 'WlanDisconnected' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, 10))
+    Assert-Equal 'WLAN MSM 13 (adapter_removal) -> WlanInterface' 'WlanInterface' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, 13))
+    Assert-Equal 'WLAN MSM 14 (adapter_operation_mode_change) -> WlanOperationMode' 'WlanOperationMode' ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, 14))
+    Assert-Equal 'WLAN MSM 2 (associated) ignored' $null ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, 2))
+    Assert-Equal 'WLAN MSM 59 (invalid old code) ignored' $null ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, 59))
+    Assert-Equal 'WLAN noisy ACM 19 ignored' $null ([AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(8, 19))
+
+    $state = New-WorkerState 'iv-wlan-radio-event-local-only'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":30,"wifiConnectCheckSeconds":30,"checkIntervalSeconds":120,"internetCheckSeconds":600,"networkChangeDebounceSeconds":1}}', [Text.UTF8Encoding]::new($false))
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $statusBefore = @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; SentRadio = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 1 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.SentRadio -and $ctx.Elapsed -ge 5000) {
+                $ctx.SentRadio = $true
+                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+                return 'WlanRadio'
+            }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 10000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'WlanRadio event on routed connection zero extra portal probes' ($statusBefore + 1) @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count
+
+    # 8. Hot-reload without restart: PowerSaving (120s campus / 30s hb) -> Fast (15s campus / 5s hb / 1s debounce) + no redundant state writes during idle
+    $state = New-WorkerState 'iv-hot-reload-and-no-redundant-state-write'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"powerSaving","wifiRadioCheckSeconds":30,"wifiConnectCheckSeconds":30,"wiredBroadbandCheckSeconds":60,"checkIntervalSeconds":120,"internetCheckSeconds":600,"networkChangeDebounceSeconds":3,"wifiRetryBaseSeconds":120,"wifiRetryMaxSeconds":240,"heartbeatIntervalSeconds":10}}', [Text.UTF8Encoding]::new($false))
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Switched = $false; IdleStateStamp0 = ''; IdleStateStamp8 = ''; HbCount = 0; LastHb = '' }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -MutexName $state.MutexName -MaxIterations 2 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if ($ctx.Elapsed -eq 1000) { $ctx.IdleStateStamp0 = [IO.File]::ReadAllText($state.StatePath) }
+            if ($ctx.Elapsed -eq 12000) { $ctx.IdleStateStamp8 = [IO.File]::ReadAllText($state.StatePath) }
+            $hbF = $state.StatePath + '.heartbeat.json'
+            if ([IO.File]::Exists($hbF)) {
+                $hbNow = (Get-Content -LiteralPath $hbF -Raw | ConvertFrom-Json).heartbeatUtc
+                if ($hbNow -ne $ctx.LastHb) { $ctx.LastHb = $hbNow; $ctx.HbCount++ }
+            }
+            if (-not $ctx.Switched -and $ctx.Elapsed -ge 13000) {
+                $ctx.Switched = $true
+                [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"fast","wifiRadioCheckSeconds":5,"wifiConnectCheckSeconds":5,"wiredBroadbandCheckSeconds":15,"checkIntervalSeconds":15,"internetCheckSeconds":60,"networkChangeDebounceSeconds":1,"autoEnableWifiDelaySeconds":0,"wifiRetryBaseSeconds":30,"retryBaseSeconds":30,"wifiRetryMaxSeconds":120,"heartbeatIntervalSeconds":5}}', [Text.UTF8Encoding]::new($false))
+                return 'Config'
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $wsHot = Read-WorkerState $state
+    Assert-Equal 'idle wait does not rewrite worker-state.json across heartbeat' $ctx.IdleStateStamp0 $ctx.IdleStateStamp8
+    Assert-Equal 'hot-reload 120s->15s fires second check at 15s (not 120s)' 15000 $wsHot.lastCheckElapsedMs
+    Assert-Equal 'hot-reload updates reported preset to fast' 'fast' $wsHot.intervalPreset
+    Assert-Equal 'hot-reload updates reported heartbeatIntervalSeconds to 5' 5 $wsHot.heartbeatIntervalSeconds
+
+    # 9. Balanced 10s independent radio poll catches Wi-Fi turn-off at 10s (5s delay fires at 15s, not 35s)
+    $state = New-WorkerState 'iv-balanced-10s-radio-5s-delay'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 5 10 15
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $diagWlan.ConnectAccepted = $false
+    $diagWlan.ConnectOutcomeCode = 'ConnectFailed'
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; TurnedOff = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 3 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.TurnedOff -and $ctx.Elapsed -ge 5000) {
+                $ctx.TurnedOff = $true
+                $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+                $diagWlan.ProbeAnyReady = $false
+            }
+            return $null
+        } `
+        -StopRequested { $false } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    $wsBal = Read-WorkerState $state
+    Assert-Equal 'balanced 10s radio poll fires 5s delay at 15000ms (not 35000ms)' 15000 $wsBal.lastCheckElapsedMs
+    Assert-Equal 'balanced 10s radio poll enables once' 1 $diagWlan.RadioEnableCount
+
+    # 10. Real OS event wakeup for manual command & config signal (with slow 5s fallback)
+    $evRoot = New-WorkerState 'iv-os-event-wakeup'
+    $evCmdPath = Join-Path $evRoot.Directory 'command.json'
+    $realEvents = [AHU.CampusNetwork.CampusWindowsEventSource]::new($evCmdPath, $evRoot.ConfigPath)
+    try {
+        $null = Send-CampusWorkerCommand -CommandPath $evCmdPath -StatePath $evRoot.StatePath -Action Detect -TargetInstanceId 'inst-wake'
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $sigCmd = $realEvents.WaitOne(5000)
+        $sw.Stop()
+        Assert-Equal 'real OS command signal wakes immediately' 'Command' $sigCmd
+        Assert-Equal 'real OS command signal latency under 500ms' $true ($sw.ElapsedMilliseconds -lt 500)
+
+        $cfgObj = Get-CampusConfig $evRoot.ConfigPath
+        Write-CampusConfig $evRoot.ConfigPath $cfgObj
+        $sw2 = [Diagnostics.Stopwatch]::StartNew()
+        $sigCfg = $realEvents.WaitOne(5000)
+        $sw2.Stop()
+        Assert-Equal 'real OS config signal wakes immediately' 'Config' $sigCfg
+        Assert-Equal 'real OS config signal latency under 500ms' $true ($sw2.ElapsedMilliseconds -lt 500)
+    } finally {
+        $realEvents.Dispose()
+    }
+    Assert-Equal 'real OS event source disposed cleanly' $false $realEvents.IsRunning
+
+    # === Round 2 Regression Suite: Exact Timestamps, Counts, Deadlines, Disk Writes & Event/Hot-Reload Edge Cases ===
+    $getStatusCount = { @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/drcom/chkstatus') }).Count }
+    $getExtCount = { @($script:server.paths.ToArray() | Where-Object { $_.StartsWith('/connecttest.txt') }).Count }
+    $joinMs = { param($list) ($list -join ',') }
+
+    # R1 (P1-B): Invalid portal HTML (Unknown) MUST NOT amplify school requests on 2s local radio ticks
+    $state = New-WorkerState 'reg-invalid-portal-no-amplification'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":2,"wifiConnectCheckSeconds":15,"wiredBroadbandCheckSeconds":30,"checkIntervalSeconds":60,"internetCheckSeconds":120,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('<html>invalid-portal</html>')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevE = (& $getExtCount); S = [Collections.Generic.List[long]]::new(); E = [Collections.Generic.List[long]]::new() }
+    $sampleR1 = {
+        $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ }
+        $ne = & $getExtCount; while ($ctx.PrevE -lt $ne) { $ctx.E.Add($ctx.Elapsed); $ctx.PrevE++ }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) & $sampleR1; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 65000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR1
+    Assert-Equal 'P1-B invalid portal school timestamps only at 0 and 60000' '0,60000' (& $joinMs $ctx.S)
+    Assert-Equal 'P1-B invalid portal external count is 0' 0 $ctx.E.Count
+
+    # R2 (P1-C schoolSlow + P2-5 same): campus=120s, internet=30s -> independent external probes, 0 extra school polls, 0 identical state rewrites
+    $state = New-WorkerState 'reg-school-slow-independent-internet'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":120,"internetCheckSeconds":30,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $diagWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ctx = @{
+        Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevE = (& $getExtCount)
+        S = [Collections.Generic.List[long]]::new(); E = [Collections.Generic.List[long]]::new()
+        MidNextCheck = -1; StateStampAfterT0 = 0L; StateStampAt95s = 0L
+    }
+    $sampleR2 = {
+        $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ }
+        $ne = & $getExtCount; while ($ctx.PrevE -lt $ne) { $ctx.E.Add($ctx.Elapsed); $ctx.PrevE++ }
+        if ($ctx.Elapsed -eq 1000 -and $ctx.StateStampAfterT0 -eq 0L -and [IO.File]::Exists($state.StatePath)) {
+            $ctx.StateStampAfterT0 = ([IO.FileInfo]::new($state.StatePath)).LastWriteTimeUtc.Ticks
+        }
+        if ($ctx.Elapsed -eq 95000 -and $ctx.MidNextCheck -lt 0) {
+            $ctx.MidNextCheck = (Read-WorkerState $state).nextCheckElapsedMs
+            $ctx.StateStampAt95s = ([IO.FileInfo]::new($state.StatePath)).LastWriteTimeUtc.Ticks
+        }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) & $sampleR2; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 121000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR2
+    Assert-Equal 'P1-C schoolSlow school timestamps' '0,120000' (& $joinMs $ctx.S)
+    Assert-Equal 'P1-C schoolSlow internet timestamps' '0,30000,60000,90000,120000' (& $joinMs $ctx.E)
+    Assert-Equal 'P1-C schoolSlow next campus due stays 120000 at 95s' 120000 $ctx.MidNextCheck
+    Assert-Equal 'P2-5 no identical worker-state.json rewrites across unchanged ticks' $ctx.StateStampAfterT0 $ctx.StateStampAt95s
+
+    # R3 (P1-C stagger): campus=45s, internet=60s -> zero cross-rescheduling
+    $state = New-WorkerState 'reg-stagger-campus-internet'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":45,"internetCheckSeconds":60,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevE = (& $getExtCount); S = [Collections.Generic.List[long]]::new(); E = [Collections.Generic.List[long]]::new() }
+    $sampleR3 = {
+        $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ }
+        $ne = & $getExtCount; while ($ctx.PrevE -lt $ne) { $ctx.E.Add($ctx.Elapsed); $ctx.PrevE++ }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) & $sampleR3; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 100000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR3
+    Assert-Equal 'P1-C stagger school timestamps' '0,45000,90000' (& $joinMs $ctx.S)
+    Assert-Equal 'P1-C stagger internet timestamps' '0,60000' (& $joinMs $ctx.E)
+    Assert-Equal 'P1-C stagger next campus due is 135000' 135000 (Read-WorkerState $state).nextCheckElapsedMs
+
+    # R4 (External Failure Policy): missedDue (campus=120s, internet=30s) & failShort (campus=15s, internet=3600s)
+    $state = New-WorkerState 'reg-external-failure-missedDue'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":120,"internetCheckSeconds":30,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevE = (& $getExtCount); S = [Collections.Generic.List[long]]::new(); E = [Collections.Generic.List[long]]::new(); Stage35 = ''; Stage65 = '' }
+    $sampleR4a = {
+        $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ }
+        $ne = & $getExtCount; while ($ctx.PrevE -lt $ne) { $ctx.E.Add($ctx.Elapsed); $ctx.PrevE++ }
+        if ($ctx.Elapsed -eq 35000 -and -not $ctx.Stage35) { $ctx.Stage35 = (Read-WorkerState $state).networkStage }
+        if ($ctx.Elapsed -eq 55000) { $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test') }
+        if ($ctx.Elapsed -eq 65000 -and -not $ctx.Stage65) { $ctx.Stage65 = (Read-WorkerState $state).networkStage }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) & $sampleR4a; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 95000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR4a
+    Assert-Equal 'ExtFailure missedDue school only at 0' '0' (& $joinMs $ctx.S)
+    Assert-Equal 'ExtFailure missedDue internet at 0,30000,60000,90000' '0,30000,60000,90000' (& $joinMs $ctx.E)
+    Assert-Equal 'ExtFailure missedDue stage at 35s is OnlineExternalFailure' 'OnlineExternalFailure' $ctx.Stage35
+    Assert-Equal 'ExtFailure missedDue recovers to Online at 60s' 'Online' $ctx.Stage65
+
+    $state = New-WorkerState 'reg-external-failure-failShort'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":15,"internetCheckSeconds":3600,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevE = (& $getExtCount); S = [Collections.Generic.List[long]]::new(); E = [Collections.Generic.List[long]]::new() }
+    $sampleR4b = {
+        $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ }
+        $ne = & $getExtCount; while ($ctx.PrevE -lt $ne) { $ctx.E.Add($ctx.Elapsed); $ctx.PrevE++ }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) & $sampleR4b; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 50000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR4b
+    Assert-Equal 'ExtFailure failShort school at 0,15000,30000,45000' '0,15000,30000,45000' (& $joinMs $ctx.S)
+    Assert-Equal 'ExtFailure failShort internet only at 0 (respects 3600s)' '0' (& $joinMs $ctx.E)
+    Assert-Equal 'ExtFailure failShort stage stays OnlineExternalFailure' 'OnlineExternalFailure' (Read-WorkerState $state).networkStage
+
+    # R5 (P1-C freeExp + drop escalation): InternetAvailable checks external independently, escalates to auth immediately on drop
+    $state = New-WorkerState 'reg-internet-available-drop-escalation'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":120,"internetCheckSeconds":30,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $script:server.OnlineAfterLogin = $true
+    $loginBefore = $script:server.LoginRequestCount
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevE = (& $getExtCount); S = [Collections.Generic.List[long]]::new(); E = [Collections.Generic.List[long]]::new(); SchoolAt35 = -1 }
+    $sampleR5 = {
+        $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ }
+        $ne = & $getExtCount; while ($ctx.PrevE -lt $ne) { $ctx.E.Add($ctx.Elapsed); $ctx.PrevE++ }
+        if ($ctx.Elapsed -eq 35000 -and $ctx.SchoolAt35 -lt 0) { $ctx.SchoolAt35 = $ctx.S.Count }
+        if ($ctx.Elapsed -eq 55000) { $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable') }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) & $sampleR5; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 70000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR5
+    $script:server.OnlineAfterLogin = $false
+    Assert-Equal 'P1-C freeExp 30s external check does NOT call school portal' 1 $ctx.SchoolAt35
+    Assert-Equal 'P1-C freeExp external drop at 60s escalates and submits auth once' ($loginBefore + 1) $script:server.LoginRequestCount
+    Assert-Equal 'P1-C freeExp escalation happens at 60000ms (not delayed to 120s)' $true ($ctx.S.Contains([long]60000))
+
+    # R6 (P1-D retry120): 5s local radio ticks MUST NOT postpone Wi-Fi connect/retry deadline to 120s
+    $state = New-WorkerState 'reg-wifi-retry-independent-of-radio'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":5,"wifiConnectCheckSeconds":17,"wiredBroadbandCheckSeconds":60,"checkIntervalSeconds":120,"internetCheckSeconds":180,"wifiRetryBaseSeconds":30,"wifiRetryMaxSeconds":240}}', [Text.UTF8Encoding]::new($false))
+    $diagWlanRetry = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlanRetry.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $diagWlanRetry.ConnectAccepted = $false
+    $diagWlanRetry.ConnectOutcomeCode = 'ConnectFailed'
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevC = 0; PrevS = (& $getStatusCount); C = [Collections.Generic.List[long]]::new() }
+    $sampleR6 = { while ($ctx.PrevC -lt $diagWlanRetry.RequestCount) { $ctx.C.Add($ctx.Elapsed); $ctx.PrevC++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlanRetry -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) & $sampleR6; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 100000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR6
+    Assert-Equal 'P1-D Wi-Fi connect retry timestamps exact 0,30000,90000' '0,30000,90000' (& $joinMs $ctx.C)
+    Assert-Equal 'P1-D Wi-Fi retry makes zero HTTP requests' $ctx.PrevS (& $getStatusCount)
+
+    # R7 (P2-1 debounceEdge): route switch + Network + WlanConnected coalesced; 5s radio tick MUST NOT pierce debounce
+    $state = New-WorkerState 'reg-route-switch-respects-debounce'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":5,"wifiConnectCheckSeconds":15,"wiredBroadbandCheckSeconds":30,"checkIntervalSeconds":120,"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $mutRouteDeb = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($route)
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); S = [Collections.Generic.List[long]]::new(); Ev1 = $false; Ev2 = $false }
+    $sampleR7 = { $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutRouteDeb -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleR7
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.Ev1 -and $ctx.Elapsed -eq 4000) { $ctx.Ev1 = $true; $mutRouteDeb.Current = $route2; return 'Network' }
+            if (-not $ctx.Ev2 -and $ctx.Elapsed -eq 4100) { $ctx.Ev2 = $true; return 'WlanConnected' }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 10000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR7
+    Assert-Equal 'P2-1 route switch respects debounce (only 0 and 6500, no piercing at 4000/5000)' '0,6500' (& $joinMs $ctx.S)
+
+    # R8 (P2-2 pureDelayReload): pure Config hot-reload of autoEnableWifiDelaySeconds 45->0 fires immediately at 1000ms
+    $state = New-WorkerState 'reg-pure-delay-hot-reload'
+    Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 45 30 30
+    $diagWlanDelay = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWlanDelay.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWlanDelay.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Reloaded = $false; EnableAt = -1L }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWlanDelay -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal {
+            param($Ms)
+            if ($diagWlanDelay.RadioEnableCount -gt 0 -and $ctx.EnableAt -lt 0) { $ctx.EnableAt = $ctx.Elapsed }
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.Reloaded -and $ctx.Elapsed -eq 1000) {
+                $ctx.Reloaded = $true
+                Write-AutoEnableConfig $state.ConfigPath $true $true 'Synthetic-WiFi' $true 0 30 30
+                return 'Config'
+            }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 5000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    if ($diagWlanDelay.RadioEnableCount -gt 0 -and $ctx.EnableAt -lt 0) { $ctx.EnableAt = $ctx.Elapsed }
+    Assert-Equal 'P2-2 pure Config hot-reload 45s->0s enables once' 1 $diagWlanDelay.RadioEnableCount
+    Assert-Equal 'P2-2 pure Config hot-reload fires immediately at 1000ms' 1000 $ctx.EnableAt
+
+    # R9 (P2-3 wlanDebounce & badDebounce): lengthening & shortening active debounce via Config hot-reload
+    $state = New-WorkerState 'reg-debounce-hot-reload-lengthen'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":120,"internetCheckSeconds":180,"networkChangeDebounceSeconds":2}}', [Text.UTF8Encoding]::new($false))
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); S = [Collections.Generic.List[long]]::new(); Ev = $false; Cfg = $false }
+    $sampleR9a = { $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleR9a
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.Ev -and $ctx.Elapsed -eq 1000) { $ctx.Ev = $true; return 'WlanConnected' }
+            if (-not $ctx.Cfg -and $ctx.Elapsed -eq 2000) {
+                $ctx.Cfg = $true
+                [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":120,"internetCheckSeconds":180,"networkChangeDebounceSeconds":20}}', [Text.UTF8Encoding]::new($false))
+                return 'Config'
+            }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 25000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR9a
+    Assert-Equal 'P2-3 lengthening debounce 2s->20s fires at 21000 (not 3000)' '0,21000' (& $joinMs $ctx.S)
+
+    $state = New-WorkerState 'reg-debounce-hot-reload-shorten'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":120,"internetCheckSeconds":180,"networkChangeDebounceSeconds":10}}', [Text.UTF8Encoding]::new($false))
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); S = [Collections.Generic.List[long]]::new(); Ev = $false; Cfg = $false }
+    $sampleR9b = { $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleR9b
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.Ev -and $ctx.Elapsed -eq 1000) { $ctx.Ev = $true; return 'Network' }
+            if (-not $ctx.Cfg -and $ctx.Elapsed -eq 3000) {
+                $ctx.Cfg = $true
+                [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":120,"checkIntervalSeconds":120,"internetCheckSeconds":180,"networkChangeDebounceSeconds":1}}', [Text.UTF8Encoding]::new($false))
+                return 'Config'
+            }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 5000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR9b
+    Assert-Equal 'P2-3 shortening debounce 10s->1s fires immediately at 3000' '0,3000' (& $joinMs $ctx.S)
+
+    # R10 (P2-4 schoolFast, wiredShort, wiredRouted): independent radio & broadband schedules
+    $state = New-WorkerState 'reg-schoolFast-independent-radio'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":300,"wifiConnectCheckSeconds":300,"wiredBroadbandCheckSeconds":300,"checkIntervalSeconds":15,"internetCheckSeconds":300}}', [Text.UTF8Encoding]::new($false))
+    $diagFast = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagFast.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); S = [Collections.Generic.List[long]]::new() }
+    $sampleR10a = { $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagFast -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) & $sampleR10a; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 65000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleR10a
+    Assert-Equal 'P2-4 schoolFast school timestamps' '0,15000,30000,45000,60000' (& $joinMs $ctx.S)
+    Assert-Equal 'P2-4 schoolFast radio probed only once (at 0s, not every 15s)' 1 $diagFast.ProbeCount
+
+    $state = New-WorkerState 'reg-wiredShort-unrouted'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":5,"checkIntervalSeconds":120,"internetCheckSeconds":180}}', [Text.UTF8Encoding]::new($false))
+    $diagWiredShort = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWiredShort.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $diagWiredShort.ProbeAnyReady = $false
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; U = [Collections.Generic.List[long]]::new() }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $diagWiredShort -NetworkUsageInspector { $ctx.U.Add($ctx.Elapsed); return $evWired } -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 22000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'P2-4 wiredShort usage inspect at 0,5000,10000,15000,20000' '0,5000,10000,15000,20000' (& $joinMs $ctx.U)
+    Assert-Equal 'P2-4 wiredShort radio probed only once (not on every 5s broadband tick)' 1 $diagWiredShort.ProbeCount
+    Assert-Equal 'P2-4 wiredShort zero connects while broadband active' 0 $diagWiredShort.RequestCount
+
+    $state = New-WorkerState 'reg-wiredRouted-independent'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":120,"wifiConnectCheckSeconds":120,"wiredBroadbandCheckSeconds":5,"checkIntervalSeconds":120,"internetCheckSeconds":180}}', [Text.UTF8Encoding]::new($false))
+    $diagWiredRouted = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $diagWiredRouted.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevE = (& $getExtCount); U = [Collections.Generic.List[long]]::new() }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWiredRouted -NetworkUsageInspector { $ctx.U.Add($ctx.Elapsed); return $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal { param($Ms) $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 22000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'P2-4 wiredRouted usage inspect at 0,5000,10000,15000,20000' '0,5000,10000,15000,20000' (& $joinMs $ctx.U)
+    Assert-Equal 'P2-4 wiredRouted zero extra school polls' ($ctx.PrevS + 1) (& $getStatusCount)
+    Assert-Equal 'P2-4 wiredRouted zero extra internet polls' ($ctx.PrevE + 1) (& $getExtCount)
+    Assert-Equal 'P2-4 wiredRouted radio probed only once' 1 $diagWiredRouted.ProbeCount
+
+    # R11 (Zero-progress & event-storm protection): expired campus deadline during active debounce & stalled clock never spins forever
+    $state = New-WorkerState 'reg-zero-progress-and-event-storm'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":10,"wifiConnectCheckSeconds":15,"wiredBroadbandCheckSeconds":30,"checkIntervalSeconds":15,"internetCheckSeconds":180,"networkChangeDebounceSeconds":5}}', [Text.UTF8Encoding]::new($false))
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; WaitCalls = 0; Ev = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.WaitCalls++
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.Ev -and $ctx.Elapsed -eq 13000) { $ctx.Ev = $true; return 'Network' }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 20000 -or $ctx.WaitCalls -ge 5000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'zero-progress guard: expired campus due during active debounce completes cleanly' $true ($ctx.Elapsed -ge 20000 -and $ctx.WaitCalls -lt 1000)
+
+    # === Round 3 Regression Suite: P1-1..P1-5 (Real-Clock Expired Delay, Non-Divisible Cooldowns, 15s Auth Recheck, Confirm-Poll, Boost Hot-Reload, Silent Airplane/HW-Off) ===
+
+    # R12 (P1-1): Expired autoEnableWifiDelay under live Stopwatch (ThrowOnProbe, Unknown, and route-recovery during debounce) MUST yield positive waits, zero spin, and timely stop
+    foreach ($clockMode in @('throws', 'unknown', 'becameRouted')) {
+        $state = New-WorkerState ('reg-clock-' + $clockMode)
+        [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","autoEnableWifiWhenNoBroadband":true,"autoEnableWifiDelaySeconds":1,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"networkChangeDebounceSeconds":4}}', [Text.UTF8Encoding]::new($false))
+        $mutClockRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($down)
+        $clockWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $clockWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+        $clockWlan.ProbeAnyReady = $false
+        $cctx = @{ Sim = [long]0; Watch = $null; Waits = 0; Stops = 0; Peak = 0; Loop = 0; Base = [DateTime]::UtcNow }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutClockRoute -HttpClient $script:client `
+            -WlanReconnector $clockWlan -WlanEligible { $true } -MutexName $state.MutexName -MaxIterations 75 -IdlePollStepMs 150 `
+            -WaitForSignal {
+                param($Ms)
+                if ($Ms -le 0) { throw 'non-positive wait' }
+                if ($null -eq $cctx.Watch) {
+                    $cctx.Sim += $Ms
+                    if ($cctx.Sim -ge 500 -and $clockMode -eq 'becameRouted' -and $mutClockRoute.Current -eq $down) {
+                        $mutClockRoute.Current = $route
+                        return 'Network'
+                    }
+                    if ($cctx.Sim -ge 1000) {
+                        if ($clockMode -eq 'throws') { $clockWlan.ThrowOnProbe = $true }
+                        if ($clockMode -eq 'unknown') { $clockWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::Unknown }
+                        $cctx.Watch = [Diagnostics.Stopwatch]::StartNew()
+                    }
+                    return $null
+                }
+                $cctx.Waits++
+                if ($cctx.Loop -gt $cctx.Peak) { $cctx.Peak = $cctx.Loop }
+                $cctx.Loop = 0
+                Start-Sleep -Milliseconds ([Math]::Min(120, $Ms))
+                return $null
+            } `
+            -Now { $cctx.Base.AddMilliseconds($cctx.Sim) } `
+            -ElapsedMilliseconds {
+                if ($null -ne $cctx.Watch) { $cctx.Loop++; $cctx.Sim = 1000L + $cctx.Watch.ElapsedMilliseconds }
+                return $cctx.Sim
+            } `
+            -StopRequested {
+                if ($null -ne $cctx.Watch) { $cctx.Stops++; return ($cctx.Watch.ElapsedMilliseconds -ge 650) }
+                return $false
+            } -Jitter { 1 }
+        Assert-Equal ('P1-1 clock ' + $clockMode + ' zero spin (radio probes <= 3)') $true ($clockWlan.ProbeCount -le 3)
+        Assert-Equal ('P1-1 clock ' + $clockMode + ' performs positive waits (>= 3)') $true ($cctx.Waits -ge 3)
+        Assert-Equal ('P1-1 clock ' + $clockMode + ' stops promptly (< 2000ms)') $true ($cctx.Watch.ElapsedMilliseconds -lt 2000)
+        Assert-Equal ('P1-1 clock ' + $clockMode + ' zero false enables') 0 $clockWlan.RadioEnableCount
+    }
+
+    # R13 (P1-1 timeout shrink): shrinking wifiEnableTimeoutSeconds 15->5 while poll=10 fires timeout at exact 5s (or immediately if already past)
+    $state = New-WorkerState 'reg-radio-timeout-shrink'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","autoEnableWifiWhenNoBroadband":true,"autoEnableWifiDelaySeconds":0,"wifiEnablePollSeconds":10,"wifiEnableTimeoutSeconds":15,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120}}', [Text.UTF8Encoding]::new($false))
+    $shrinkWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $shrinkWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $shrinkWlan.ProbeAnyReady = $false
+    $shrinkWlan.EnableAccepted = $true
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Shrunk = $false; PrevP = 0; P = [Collections.Generic.List[long]]::new() }
+    $sampleShrink = { while ($ctx.PrevP -lt $shrinkWlan.ProbeCount) { $ctx.P.Add($ctx.Elapsed); $ctx.PrevP++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $shrinkWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleShrink
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.Shrunk -and $ctx.Elapsed -eq 4000) {
+                $ctx.Shrunk = $true
+                [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","autoEnableWifiWhenNoBroadband":true,"autoEnableWifiDelaySeconds":0,"wifiEnablePollSeconds":10,"wifiEnableTimeoutSeconds":5,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120}}', [Text.UTF8Encoding]::new($false))
+                return 'Config'
+            }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 12000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleShrink
+    Assert-Equal 'P1-1 radio timeout shrink probes at 0,5000 (not 10000)' '0,5000' (& $joinMs $ctx.P)
+    Assert-Equal 'P1-1 radio timeout shrink sets RadioEnableTimeout' 'RadioEnableTimeout' (Read-WorkerState $state).wlanReason
+
+    # R14 (P1-2): Non-divisible periods (7/19/61s) Wi-Fi/radio 30s retry AND unconfirmed login 15s recheck + subsequent backoff
+    $state = New-WorkerState 'reg-nondivisible-wifi-retry'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":7,"wifiConnectCheckSeconds":19,"wiredBroadbandCheckSeconds":61,"checkIntervalSeconds":120,"internetCheckSeconds":600,"wifiRetryBaseSeconds":30,"wifiRetryMaxSeconds":240}}', [Text.UTF8Encoding]::new($false))
+    $nonDivWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $nonDivWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $nonDivWlan.ConnectAccepted = $false
+    $nonDivWlan.ConnectOutcomeCode = 'ConnectFailed'
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevC = 0; C = [Collections.Generic.List[long]]::new() }
+    $sampleNonDiv = { while ($ctx.PrevC -lt $nonDivWlan.RequestCount) { $ctx.C.Add($ctx.Elapsed); $ctx.PrevC++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $nonDivWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal { param($Ms) & $sampleNonDiv; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 100000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleNonDiv
+    Assert-Equal 'P1-2 non-divisible 7/19/61s Wi-Fi retry exact at 0,30000,90000' '0,30000,90000' (& $joinMs $ctx.C)
+
+    $state = New-WorkerState 'reg-unconfirmed-login-15s-recheck'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"internetCheckSeconds":300,"retryBaseSeconds":30,"retryMaxSeconds":60}}', [Text.UTF8Encoding]::new($false))
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+    $script:server.LoginBody = [Text.Encoding]::ASCII.GetBytes('<html>unconfirmed</html>')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevL = $script:server.LoginRequestCount; PrevS = (& $getStatusCount); L = [Collections.Generic.List[long]]::new(); S = [Collections.Generic.List[long]]::new() }
+    $sampleUnconf = {
+        $nl = $script:server.LoginRequestCount; while ($ctx.PrevL -lt $nl) { $ctx.L.Add($ctx.Elapsed); $ctx.PrevL++ }
+        $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal { param($Ms) & $sampleUnconf; $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms; return $null } `
+        -StopRequested { $ctx.Elapsed -ge 130000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleUnconf
+    $script:server.LoginBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"ret_code":0}')
+    Assert-Equal 'P1-2 unconfirmed login submits at exact 0,45000,120000' '0,45000,120000' (& $joinMs $ctx.L)
+    Assert-Equal 'P1-2 unconfirmed login performs 15s recheck at 15000ms' $true ($ctx.S.Contains([long]15000))
+    Assert-Equal 'P1-2 unconfirmed login performs second 15s recheck at 60000ms' $true ($ctx.S.Contains([long]60000))
+
+    # R15 (P1-4): 2s connect ticks MUST NOT push 5s confirm-poll to timeout; heartbeat hot-reload MUST preserve 2s IPv4 boost
+    $state = New-WorkerState 'reg-confirm-poll-not-pushed-by-2s-connect'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","autoEnableWifiWhenNoBroadband":true,"autoEnableWifiDelaySeconds":0,"wifiEnablePollSeconds":5,"wifiEnableTimeoutSeconds":15,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":2,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120}}', [Text.UTF8Encoding]::new($false))
+    $pollWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $pollWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $pollWlan.ProbeAnyReady = $false
+    $pollWlan.EnableAccepted = $true
+    $pollWlan.ConnectAccepted = $true
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevC = 0; C = [Collections.Generic.List[long]]::new(); OnSet = $false }
+    $samplePoll = { while ($ctx.PrevC -lt $pollWlan.RequestCount) { $ctx.C.Add($ctx.Elapsed); $ctx.PrevC++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $pollWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal {
+            param($Ms)
+            & $samplePoll
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.OnSet -and $ctx.Elapsed -eq 3000) {
+                $ctx.OnSet = $true
+                $pollWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                $pollWlan.ProbeAnyReady = $true
+            }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 18000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $samplePoll
+    Assert-Equal 'P1-4 confirm-poll connects at exact 5000ms despite 2s connect ticks' '5000' (& $joinMs $ctx.C)
+
+    $state = New-WorkerState 'reg-heartbeat-hot-reload-preserves-ipv4-boost'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"internetCheckSeconds":180,"heartbeatIntervalSeconds":15}}', [Text.UTF8Encoding]::new($false))
+    $mutBoostRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($down)
+    $boostWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $boostWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $boostWlan.ConnectAccepted = $true
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); S = [Collections.Generic.List[long]]::new(); HbChanged = $false; RouteUp = $false }
+    $sampleBoost = { $ns = & $getStatusCount; while ($ctx.PrevS -lt $ns) { $ctx.S.Add($ctx.Elapsed); $ctx.PrevS++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $mutBoostRoute -HttpClient $script:client `
+        -WlanReconnector $boostWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleBoost
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.HbChanged -and $ctx.Elapsed -eq 1000) {
+                $ctx.HbChanged = $true
+                [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"internetCheckSeconds":180,"heartbeatIntervalSeconds":6}}', [Text.UTF8Encoding]::new($false))
+                return 'Config'
+            }
+            if (-not $ctx.RouteUp -and $ctx.Elapsed -ge 3000) { $ctx.RouteUp = $true; $mutBoostRoute.Current = $route }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 20000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    & $sampleBoost
+    Assert-Equal 'P1-4 heartbeat hot-reload preserves 2s IPv4 boost (first school check at 4000ms, not 90000ms)' '4000' (& $joinMs $ctx.S)
+
+    # R16 (P1-5): Silent airplane mode & hardware-off (no OS notification) MUST be caught by fresh pre-connect re-probe
+    $state = New-WorkerState 'reg-airplane-no-event-blocked'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":15,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"wifiRetryBaseSeconds":30}}', [Text.UTF8Encoding]::new($false))
+    $airWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $airWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $airWlan.ConnectAccepted = $false
+    $airWlan.ConnectOutcomeCode = 'ConnectFailed'
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; AirSet = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $airWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.AirSet -and $ctx.Elapsed -eq 20000) { $ctx.AirSet = $true; $airWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 40000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'P1-5 silent airplane mode blocks 30s connect retry (only 1 initial try at 0s)' 1 $airWlan.RequestCount
+    Assert-Equal 'P1-5 silent airplane mode records AirplaneModeOn' 'AirplaneModeOn' (Read-WorkerState $state).wlanReason
+
+    $state = New-WorkerState 'reg-hardware-off-no-event-blocked'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"reconnectWifi":true,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":2,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"wifiRetryBaseSeconds":30}}', [Text.UTF8Encoding]::new($false))
+    $hwOffWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $hwOffWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $hwOffWlan.ConnectAccepted = $false
+    $hwOffWlan.ConnectOutcomeCode = 'ConnectFailed'
+    $ctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; OffSet = $false }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $hwOffWlan -NetworkUsageInspector { $evPppoeDisc } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal {
+            param($Ms)
+            $ctx.Clock = $ctx.Clock.AddMilliseconds($Ms); $ctx.Elapsed += $Ms
+            if (-not $ctx.OffSet -and $ctx.Elapsed -eq 21000) { $ctx.OffSet = $true; $hwOffWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::HardwareOff }
+            return $null
+        } `
+        -StopRequested { $ctx.Elapsed -ge 35000 } -Now { $ctx.Clock } -ElapsedMilliseconds { $ctx.Elapsed } -Jitter { 1 }
+    Assert-Equal 'P1-5 silent hardware-off blocks 30s connect retry (only 1 initial try at 0s)' 1 $hwOffWlan.RequestCount
+    Assert-Equal 'P1-5 silent hardware-off records HardwareRadioOff' 'HardwareRadioOff' (Read-WorkerState $state).wlanReason
+
+    # === Round 4 Regression Suite: Unconsumed WlanRadio / WlanOperationMode Across Periodic Checks, Presets, Live Clock, Mixed Events & Manual Commands ===
+
+    # R17: WlanRadio (MSM 7) & WlanOperationMode (MSM 14) crossing 15s campus check, control at 10s, post-check at 16s, and 300s custom max14
+    foreach ($rcCase in @(
+        @{ Name = 'radio14'; Code = 7; At = 14000; Expected = 16500; Radio = 90; Conn = 90; Wired = 90 },
+        @{ Name = 'radio10'; Code = 7; At = 10000; Expected = 12500; Radio = 90; Conn = 90; Wired = 90 },
+        @{ Name = 'radio16'; Code = 7; At = 16000; Expected = 18500; Radio = 90; Conn = 90; Wired = 90 },
+        @{ Name = 'opmode14'; Code = 14; At = 14000; Expected = 16500; Radio = 90; Conn = 90; Wired = 90 },
+        @{ Name = 'max14'; Code = 7; At = 14000; Expected = 16500; Radio = 300; Conn = 300; Wired = 600 }
+    )) {
+        $state = New-WorkerState ('reg-r4-' + $rcCase.Name)
+        [IO.File]::WriteAllText($state.ConfigPath, ('{{"schemaVersion":1,"worker":{{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":15,"wifiRadioCheckSeconds":{0},"wifiConnectCheckSeconds":{1},"wiredBroadbandCheckSeconds":{2},"networkChangeDebounceSeconds":2.5}}}}' -f $rcCase.Radio, $rcCase.Conn, $rcCase.Wired), [Text.UTF8Encoding]::new($false))
+        $rcWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $rcWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+        $rcWlan.ProbeAnyReady = $false
+        $rcWlan.ConnectAccepted = $true
+        $rctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; FirstConn = -1L; PrevS = (& $getStatusCount); PrevP = 0; P = [Collections.Generic.List[long]]::new(); Sent = $false }
+        $sampleR17 = {
+            while ($rctx.PrevP -lt $rcWlan.ProbeCount) { $rctx.P.Add($rctx.Elapsed); $rctx.PrevP++ }
+            if ($rcWlan.RequestCount -gt 0 -and $rctx.FirstConn -lt 0) { $rctx.FirstConn = $rctx.Elapsed }
+        }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $rcWlan -WlanEligible { $true } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 500 `
+            -WaitForSignal {
+                param($Ms)
+                & $sampleR17
+                $rctx.Clock = $rctx.Clock.AddMilliseconds($Ms); $rctx.Elapsed += $Ms
+                if (-not $rctx.Sent -and $rctx.Elapsed -eq $rcCase.At) {
+                    $rctx.Sent = $true
+                    $rcWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                    $rcWlan.ProbeAnyReady = $true
+                    return [AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, $rcCase.Code)
+                }
+                return $null
+            } `
+            -StopRequested { $rctx.Elapsed -ge 25000 } -Now { $rctx.Clock } -ElapsedMilliseconds { $rctx.Elapsed } -Jitter { 1 }
+        & $sampleR17
+        Assert-Equal ('R4 ' + $rcCase.Name + ' first connect at exact debounce deadline') $rcCase.Expected $rctx.FirstConn
+        Assert-Equal ('R4 ' + $rcCase.Name + ' radio probed at 0 and deadline') ('0,' + $rcCase.Expected) (& $joinMs $rctx.P)
+        Assert-Equal ('R4 ' + $rcCase.Name + ' zero HTTP requests') $rctx.PrevS (& $getStatusCount)
+    }
+
+    # R18: All 3 presets with Jitter=1.05 where WlanRadio crosses the campus check
+    foreach ($prCase in @(
+        @{ Name = 'powerSaving'; Radio = 30; Conn = 30; Wired = 60; Campus = 120; Internet = 600; Deb = 3; Retry = 120; At = 125000; Expected = 128000; End = 135000 },
+        @{ Name = 'balanced'; Radio = 10; Conn = 15; Wired = 30; Campus = 30; Internet = 180; Deb = 2.5; Retry = 60; At = 30500; Expected = 33000; End = 38000 },
+        @{ Name = 'fast'; Radio = 5; Conn = 5; Wired = 15; Campus = 15; Internet = 60; Deb = 1; Retry = 30; At = 15400; Expected = 16400; End = 19000 }
+    )) {
+        $state = New-WorkerState ('reg-r4-preset-' + $prCase.Name)
+        [IO.File]::WriteAllText($state.ConfigPath, ('{{"schemaVersion":1,"worker":{{"enabled":true,"intervalPreset":"{0}","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","wifiRadioCheckSeconds":{1},"wifiConnectCheckSeconds":{2},"wiredBroadbandCheckSeconds":{3},"checkIntervalSeconds":{4},"internetCheckSeconds":{5},"networkChangeDebounceSeconds":{6},"wifiRetryBaseSeconds":{7},"retryBaseSeconds":{7}}}}}' -f $prCase.Name, $prCase.Radio, $prCase.Conn, $prCase.Wired, $prCase.Campus, $prCase.Internet, $prCase.Deb, $prCase.Retry), [Text.UTF8Encoding]::new($false))
+        $prWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $prWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+        $prWlan.ProbeAnyReady = $false
+        $prWlan.ConnectAccepted = $true
+        $pctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; FirstConn = -1L; Sent = $false }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $prWlan -WlanEligible { $true } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 100 `
+            -WaitForSignal {
+                param($Ms)
+                if ($prWlan.RequestCount -gt 0 -and $pctx.FirstConn -lt 0) { $pctx.FirstConn = $pctx.Elapsed }
+                $pctx.Clock = $pctx.Clock.AddMilliseconds($Ms); $pctx.Elapsed += $Ms
+                if (-not $pctx.Sent -and $pctx.Elapsed -eq $prCase.At) {
+                    $pctx.Sent = $true
+                    $prWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                    $prWlan.ProbeAnyReady = $true
+                    return 'WlanRadio'
+                }
+                return $null
+            } `
+            -StopRequested { $pctx.Elapsed -ge $prCase.End } -Now { $pctx.Clock } -ElapsedMilliseconds { $pctx.Elapsed } -Jitter { 1.05 }
+        if ($prWlan.RequestCount -gt 0 -and $pctx.FirstConn -lt 0) { $pctx.FirstConn = $pctx.Elapsed }
+        Assert-Equal ('R4 preset ' + $prCase.Name + ' connects at exact debounce deadline') $prCase.Expected $pctx.FirstConn
+    }
+
+    # R19: Live Stopwatch continuous-clock WlanRadio crossing 15s periodic check (fast-forward to 13.5s, then live Stopwatch across 14s -> 15s -> 16.5s)
+    $state = New-WorkerState 'reg-r4-live-stopwatch-radio'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":15,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $liveWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $liveWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+    $liveWlan.ProbeAnyReady = $false
+    $liveWlan.ConnectAccepted = $true
+    $lctx = @{ Sim = [long]0; Watch = $null; Waits = 0; SignalMs = -1L; ConnMs = -1L; Base = [DateTime]::UtcNow }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $liveWlan -WlanEligible { $true } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 150 `
+        -WaitForSignal {
+            param($Ms)
+            if ($Ms -le 0) { throw 'nonpositive wait' }
+            if ($null -eq $lctx.Watch) {
+                $lctx.Sim += $Ms
+                if ($lctx.Sim -ge 13500) {
+                    $lctx.Sim = 13500L
+                    $lctx.Watch = [Diagnostics.Stopwatch]::StartNew()
+                }
+                return $null
+            }
+            $curMs = 13500L + $lctx.Watch.ElapsedMilliseconds
+            if ($liveWlan.RequestCount -gt 0 -and $lctx.ConnMs -lt 0) { $lctx.ConnMs = $curMs }
+            $lctx.Waits++
+            Start-Sleep -Milliseconds ([Math]::Min(150, $Ms))
+            $afterMs = 13500L + $lctx.Watch.ElapsedMilliseconds
+            if ($lctx.SignalMs -lt 0 -and $afterMs -ge 14000) {
+                $lctx.SignalMs = $afterMs
+                $liveWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                $liveWlan.ProbeAnyReady = $true
+                return 'WlanRadio'
+            }
+            return $null
+        } `
+        -StopRequested { $null -ne $lctx.Watch -and (13500L + $lctx.Watch.ElapsedMilliseconds) -ge 18000 } `
+        -Now { $lctx.Base.AddMilliseconds($(if ($null -ne $lctx.Watch) { 13500L + $lctx.Watch.ElapsedMilliseconds } else { $lctx.Sim })) } `
+        -ElapsedMilliseconds { if ($null -ne $lctx.Watch) { return (13500L + [long]$lctx.Watch.ElapsedMilliseconds) } else { return [long]$lctx.Sim } } -Jitter { 1 }
+    if ($liveWlan.RequestCount -gt 0 -and $lctx.ConnMs -lt 0) { $lctx.ConnMs = 13500L + $lctx.Watch.ElapsedMilliseconds }
+    $wsLive = Read-WorkerState $state
+    Assert-Equal 'R4 live stopwatch radio connects once after crossing 15s check' 1 $liveWlan.RequestCount
+    Assert-Equal 'R4 live stopwatch radio connects promptly after 2.5s debounce' $true ($lctx.ConnMs -ge ($lctx.SignalMs + 2450) -and $lctx.ConnMs -lt 18000)
+    Assert-Equal 'R4 live stopwatch radio reports On' 'On' $wsLive.wlanRadioState
+    Assert-Equal 'R4 live stopwatch positive waits (>= 10)' $true ($lctx.Waits -ge 10)
+
+    # R20: Routed expiryWhileRadioEvent, manual Detect overlapping WlanRadio (before & exact deadline), mixed WlanRadio+Network, and Airplane/Broadband safety
+    $state = New-WorkerState 'reg-r4-expiry-while-radio-event'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":15,"internetCheckSeconds":30,"networkChangeDebounceSeconds":8}}', [Text.UTF8Encoding]::new($false))
+    $expWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $expWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ectx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevE = (& $getExtCount); PrevP = 0; S = [Collections.Generic.List[long]]::new(); E = [Collections.Generic.List[long]]::new(); P = [Collections.Generic.List[long]]::new(); Sent = $false }
+    $sampleExp = {
+        $ns = & $getStatusCount; while ($ectx.PrevS -lt $ns) { $ectx.S.Add($ectx.Elapsed); $ectx.PrevS++ }
+        $ne = & $getExtCount; while ($ectx.PrevE -lt $ne) { $ectx.E.Add($ectx.Elapsed); $ectx.PrevE++ }
+        while ($ectx.PrevP -lt $expWlan.ProbeCount) { $ectx.P.Add($ectx.Elapsed); $ectx.PrevP++ }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $expWlan -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleExp
+            $ectx.Clock = $ectx.Clock.AddMilliseconds($Ms); $ectx.Elapsed += $Ms
+            if (-not $ectx.Sent -and $ectx.Elapsed -eq 28000) { $ectx.Sent = $true; return 'WlanRadio' }
+            return $null
+        } `
+        -StopRequested { $ectx.Elapsed -ge 41000 } -Now { $ectx.Clock } -ElapsedMilliseconds { $ectx.Elapsed } -Jitter { 1 }
+    & $sampleExp
+    Assert-Equal 'R4 expiryWhileRadioEvent school stays on 0,15000,30000 (no extra HTTP at 36s)' '0,15000,30000' (& $joinMs $ectx.S)
+    Assert-Equal 'R4 expiryWhileRadioEvent internet stays on 0,30000' '0,30000' (& $joinMs $ectx.E)
+    Assert-Equal 'R4 expiryWhileRadioEvent radio probes at 0,36000 (not dropped by 30s check)' '0,36000' (& $joinMs $ectx.P)
+
+    foreach ($detAt in @(14500, 16500)) {
+        $state = New-WorkerState ('reg-r4-detect-overlap-' + $detAt)
+        [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":15,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+        $detWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $detWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+        $detWlan.ProbeAnyReady = $false
+        $detWlan.ConnectAccepted = $true
+        $detInst = [Guid]::NewGuid().ToString('N')
+        $dctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; FirstConn = -1L; Ev = $false; Cmd = $false }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $detWlan -WlanEligible { $true } -MutexName $state.MutexName -InstanceId $detInst -MaxIterations 0 -IdlePollStepMs 500 `
+            -WaitForSignal {
+                param($Ms)
+                if ($detWlan.RequestCount -gt 0 -and $dctx.FirstConn -lt 0) { $dctx.FirstConn = $dctx.Elapsed }
+                $dctx.Clock = $dctx.Clock.AddMilliseconds($Ms); $dctx.Elapsed += $Ms
+                if (-not $dctx.Ev -and $dctx.Elapsed -eq 14000) {
+                    $dctx.Ev = $true
+                    $detWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                    $detWlan.ProbeAnyReady = $true
+                    return 'WlanRadio'
+                }
+                if (-not $dctx.Cmd -and $dctx.Elapsed -eq $detAt) {
+                    $dctx.Cmd = $true
+                    $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                        -Action Detect -TargetInstanceId $detInst -Clock { $dctx.Clock }
+                    return 'Command'
+                }
+                return $null
+            } `
+            -StopRequested { $dctx.Elapsed -ge 20000 } -Now { $dctx.Clock } -ElapsedMilliseconds { $dctx.Elapsed } -Jitter { 1 }
+        if ($detWlan.RequestCount -gt 0 -and $dctx.FirstConn -lt 0) { $dctx.FirstConn = $dctx.Elapsed }
+        Assert-Equal ('R4 manual Detect at ' + $detAt + ' preserves WlanRadio connect at 16500') 16500 $dctx.FirstConn
+        Assert-Equal ('R4 manual Detect at ' + $detAt + ' still ACKed') 'Detected' (Read-WorkerState $state).lastCommandOutcome
+    }
+
+    # Mixed WlanRadio (14s -> 16.5s) + Network (15s -> 17.5s) on routed link: no mutual overwrite, no extra remote
+    $state = New-WorkerState 'reg-r4-mixed-radio-and-network'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $mixWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $mixWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $mctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevS = (& $getStatusCount); PrevP = 0; S = [Collections.Generic.List[long]]::new(); P = [Collections.Generic.List[long]]::new(); E1 = $false; E2 = $false }
+    $sampleMix = {
+        $ns = & $getStatusCount; while ($mctx.PrevS -lt $ns) { $mctx.S.Add($mctx.Elapsed); $mctx.PrevS++ }
+        while ($mctx.PrevP -lt $mixWlan.ProbeCount) { $mctx.P.Add($mctx.Elapsed); $mctx.PrevP++ }
+    }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $mixWlan -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 500 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleMix
+            $mctx.Clock = $mctx.Clock.AddMilliseconds($Ms); $mctx.Elapsed += $Ms
+            if (-not $mctx.E1 -and $mctx.Elapsed -eq 14000) { $mctx.E1 = $true; return 'WlanRadio' }
+            if (-not $mctx.E2 -and $mctx.Elapsed -eq 15000) { $mctx.E2 = $true; return 'Network' }
+            return $null
+        } `
+        -StopRequested { $mctx.Elapsed -ge 22000 } -Now { $mctx.Clock } -ElapsedMilliseconds { $mctx.Elapsed } -Jitter { 1 }
+    & $sampleMix
+    Assert-Equal 'R4 mixed events school only at 0 and 17500 (not at 16500)' '0,17500' (& $joinMs $mctx.S)
+    Assert-Equal 'R4 mixed events radio probed at 0,16500,17500' '0,16500,17500' (& $joinMs $mctx.P)
+
+    # Safety boundary: WlanRadio at 14s under AirplaneMode=On or BroadbandActive MUST NOT connect
+    foreach ($blockMode in @('airplane', 'broadband')) {
+        $state = New-WorkerState ('reg-r4-safety-' + $blockMode)
+        [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":15,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+        $safeWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $safeWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+        $safeWlan.ProbeAnyReady = $false
+        $safeUsage = if ($blockMode -eq 'broadband') { $evWired } else { $evPppoeDisc }
+        $sctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Sent = $false }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $safeWlan -NetworkUsageInspector { $safeUsage } -MutexName $state.MutexName -MaxIterations 0 -IdlePollStepMs 500 `
+            -WaitForSignal {
+                param($Ms)
+                $sctx.Clock = $sctx.Clock.AddMilliseconds($Ms); $sctx.Elapsed += $Ms
+                if (-not $sctx.Sent -and $sctx.Elapsed -eq 14000) {
+                    $sctx.Sent = $true
+                    $safeWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                    $safeWlan.ProbeAnyReady = $true
+                    if ($blockMode -eq 'airplane') { $safeWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On }
+                    return 'WlanRadio'
+                }
+                return $null
+            } `
+            -StopRequested { $sctx.Elapsed -ge 20000 } -Now { $sctx.Clock } -ElapsedMilliseconds { $sctx.Elapsed } -Jitter { 1 }
+        Assert-Equal ('R4 safety ' + $blockMode + ' zero connect requests') 0 $safeWlan.RequestCount
+    }
+
+    # === Round 5 Regression Suite: Read-Only Detect Isolation from Automatic Airplane-Exit Baseline, Confirm-Poll Clock & External Schedule ===
+
+    # R21 (P1-1): AirplaneMode On->Off (Radio always On) + WlanRadio/WlanOperationMode at 14s + Detect at 15s or 16.5s MUST still connect once at 16500ms
+    foreach ($airCase in @(
+        @{ Name = 'air-base'; Code = 7; DetectAt = -1 },
+        @{ Name = 'air-det15'; Code = 7; DetectAt = 15000 },
+        @{ Name = 'air-det165'; Code = 7; DetectAt = 16500 },
+        @{ Name = 'air-opmode-det15'; Code = 14; DetectAt = 15000 }
+    )) {
+        $state = New-WorkerState ('reg-r5-' + $airCase.Name)
+        [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":120,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+        $airOverlapWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $airOverlapWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+        $airOverlapWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On
+        $airOverlapWlan.ConnectAccepted = $true
+        $airInst = [Guid]::NewGuid().ToString('N')
+        $actx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; FirstConn = -1L; EvSent = $false; DetSent = $false; PrevS = (& $getStatusCount) }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $airOverlapWlan -WlanEligible { $true } -MutexName $state.MutexName -InstanceId $airInst -MaxIterations 0 -IdlePollStepMs 500 `
+            -WaitForSignal {
+                param($Ms)
+                if ($Ms -le 0) { throw 'nonpositive wait' }
+                if ($airOverlapWlan.RequestCount -gt 0 -and $actx.FirstConn -lt 0) { $actx.FirstConn = $actx.Elapsed }
+                $actx.Clock = $actx.Clock.AddMilliseconds($Ms); $actx.Elapsed += $Ms
+                if (-not $actx.EvSent -and $actx.Elapsed -eq 14000) {
+                    $actx.EvSent = $true
+                    $airOverlapWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::Off
+                    return [AHU.CampusNetwork.CampusWindowsEventSource]::ClassifyWlanNotification(16, $airCase.Code)
+                }
+                if ($airCase.DetectAt -gt 0 -and -not $actx.DetSent -and $actx.Elapsed -eq $airCase.DetectAt) {
+                    $actx.DetSent = $true
+                    $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                        -Action Detect -TargetInstanceId $airInst -Clock { $actx.Clock }
+                    return 'Command'
+                }
+                return $null
+            } `
+            -StopRequested { $actx.Elapsed -ge 25000 } -Now { $actx.Clock } -ElapsedMilliseconds { $actx.Elapsed } -Jitter { 1 }
+        if ($airOverlapWlan.RequestCount -gt 0 -and $actx.FirstConn -lt 0) { $actx.FirstConn = $actx.Elapsed }
+        $wsAir = Read-WorkerState $state
+        Assert-Equal ('R5 ' + $airCase.Name + ' connects at exact 16500ms') 16500 $actx.FirstConn
+        Assert-Equal ('R5 ' + $airCase.Name + ' connects exactly once in 25s') 1 $airOverlapWlan.RequestCount
+        Assert-Equal ('R5 ' + $airCase.Name + ' displays AirplaneMode Off') 'Off' $wsAir.wlanAirplaneMode
+        Assert-Equal ('R5 ' + $airCase.Name + ' zero HTTP') $actx.PrevS (& $getStatusCount)
+        if ($airCase.DetectAt -gt 0) {
+            Assert-Equal ('R5 ' + $airCase.Name + ' Detect ACKed') 'Detected' $wsAir.lastCommandOutcome
+        }
+    }
+
+    # R21b: AirplaneMode On->Off at 14s, Detect at 15s, then re-enabled AirplaneMode or Broadband before 16.5s MUST still block connect
+    foreach ($reblock in @('reAir', 'broadband')) {
+        $state = New-WorkerState ('reg-r5-air-reblock-' + $reblock)
+        [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":120,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+        $rbWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $rbWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+        $rbWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On
+        $rbInst = [Guid]::NewGuid().ToString('N')
+        $rbCtx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Usage = $evPppoeDisc; Step = 0 }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $rbWlan -NetworkUsageInspector { $rbCtx.Usage } -MutexName $state.MutexName -InstanceId $rbInst -MaxIterations 0 -IdlePollStepMs 200 `
+            -WaitForSignal {
+                param($Ms)
+                $rbCtx.Clock = $rbCtx.Clock.AddMilliseconds($Ms); $rbCtx.Elapsed += $Ms
+                if ($rbCtx.Step -eq 0 -and $rbCtx.Elapsed -eq 14000) {
+                    $rbCtx.Step = 1
+                    $rbWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::Off
+                    return 'WlanRadio'
+                }
+                if ($rbCtx.Step -eq 1 -and $rbCtx.Elapsed -eq 15000) {
+                    $rbCtx.Step = 2
+                    $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                        -Action Detect -TargetInstanceId $rbInst -Clock { $rbCtx.Clock }
+                    return 'Command'
+                }
+                if ($rbCtx.Step -eq 2 -and $rbCtx.Elapsed -eq 15600) {
+                    $rbCtx.Step = 3
+                    if ($reblock -eq 'reAir') { $rbWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On }
+                    else { $rbCtx.Usage = $evWired }
+                }
+                return $null
+            } `
+            -StopRequested { $rbCtx.Elapsed -ge 22000 } -Now { $rbCtx.Clock } -ElapsedMilliseconds { $rbCtx.Elapsed } -Jitter { 1 }
+        Assert-Equal ('R5 safety reblock ' + $reblock + ' zero connects') 0 $rbWlan.RequestCount
+    }
+
+    # R22 (P1-2): Confirm-poll (5s poll, 15s timeout, radio On at 3s without event) MUST connect at exact 5000ms despite single/same-tick/repeated Detect
+    foreach ($enCase in @(
+        @{ Name = 'poll-det1500'; Detects = @(1500) },
+        @{ Name = 'poll-det4500'; Detects = @(4500) },
+        @{ Name = 'poll-det5000'; Detects = @(5000) },
+        @{ Name = 'poll-repeat'; Detects = @(4200, 8200, 12200) }
+    )) {
+        $state = New-WorkerState ('reg-r5-' + $enCase.Name)
+        [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":true,"autoEnableWifiDelaySeconds":0,"wifiEnablePollSeconds":5,"wifiEnableTimeoutSeconds":15,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":120,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+        $enWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $enWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::SoftwareOff
+        $enWlan.ProbeAnyReady = $false
+        $enWlan.EnableAccepted = $true
+        $enWlan.ConnectAccepted = $true
+        $enInst = [Guid]::NewGuid().ToString('N')
+        $ectx2 = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; FirstConn = -1L; TurnedOn = $false; Fired = @{} }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $enWlan -WlanEligible { $true } -MutexName $state.MutexName -InstanceId $enInst -MaxIterations 0 -IdlePollStepMs 100 `
+            -WaitForSignal {
+                param($Ms)
+                if ($Ms -le 0) { throw 'nonpositive wait' }
+                if ($enWlan.RequestCount -gt 0 -and $ectx2.FirstConn -lt 0) { $ectx2.FirstConn = $ectx2.Elapsed }
+                $ectx2.Clock = $ectx2.Clock.AddMilliseconds($Ms); $ectx2.Elapsed += $Ms
+                if (-not $ectx2.TurnedOn -and $ectx2.Elapsed -ge 3000) {
+                    $ectx2.TurnedOn = $true
+                    $enWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+                    $enWlan.ProbeAnyReady = $true
+                }
+                if (($enCase.Detects -contains [int]$ectx2.Elapsed) -and -not $ectx2.Fired.ContainsKey([int]$ectx2.Elapsed)) {
+                    $ectx2.Fired[[int]$ectx2.Elapsed] = $true
+                    $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                        -Action Detect -TargetInstanceId $enInst -Clock { $ectx2.Clock }
+                    return 'Command'
+                }
+                return $null
+            } `
+            -StopRequested { $ectx2.Elapsed -ge 16000 } -Now { $ectx2.Clock } -ElapsedMilliseconds { $ectx2.Elapsed } -Jitter { 1 }
+        if ($enWlan.RequestCount -gt 0 -and $ectx2.FirstConn -lt 0) { $ectx2.FirstConn = $ectx2.Elapsed }
+        $wsEn = Read-WorkerState $state
+        Assert-Equal ('R5 ' + $enCase.Name + ' confirms and connects at exact 5000ms') 5000 $ectx2.FirstConn
+        Assert-Equal ('R5 ' + $enCase.Name + ' exactly 1 enable') 1 $enWlan.RadioEnableCount
+        Assert-Equal ('R5 ' + $enCase.Name + ' exactly 1 connect') 1 $enWlan.RequestCount
+        Assert-Equal ('R5 ' + $enCase.Name + ' Detect ACKed') 'Detected' $wsEn.lastCommandOutcome
+        Assert-Equal ('R5 ' + $enCase.Name + ' preserves 120s campus schedule') 120000 $wsEn.nextCheckElapsedMs
+    }
+
+    # R23: Live Stopwatch continuous-clock verification for both Airplane-exit + Detect and Confirm-poll + Detect
+    $state = New-WorkerState 'reg-r5-live-air-detect'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":120,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"networkChangeDebounceSeconds":1.5}}', [Text.UTF8Encoding]::new($false))
+    $laWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $laWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $laWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On
+    $laWlan.ConnectAccepted = $true
+    $laInst = [Guid]::NewGuid().ToString('N')
+    $lactx = @{ Watch = $null; SigMs = -1L; DetMs = -1L; ConnMs = -1L; Waits = 0; Base = [DateTime]::UtcNow }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+        -WlanReconnector $laWlan -WlanEligible { $true } -MutexName $state.MutexName -InstanceId $laInst -MaxIterations 0 -IdlePollStepMs 100 `
+        -WaitForSignal {
+            param($Ms)
+            if ($Ms -le 0) { throw 'nonpositive wait' }
+            if ($null -eq $lactx.Watch) { $lactx.Watch = [Diagnostics.Stopwatch]::StartNew() }
+            $cur = 13500L + $lactx.Watch.ElapsedMilliseconds
+            if ($laWlan.RequestCount -gt 0 -and $lactx.ConnMs -lt 0) { $lactx.ConnMs = $cur }
+            $lactx.Waits++
+            Start-Sleep -Milliseconds ([Math]::Min(100, $Ms))
+            $nowMs = 13500L + $lactx.Watch.ElapsedMilliseconds
+            if ($lactx.SigMs -lt 0 -and $nowMs -ge 14000) {
+                $lactx.SigMs = $nowMs
+                $laWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::Off
+                return 'WlanRadio'
+            }
+            if ($lactx.SigMs -gt 0 -and $lactx.DetMs -lt 0 -and $nowMs -ge ($lactx.SigMs + 600)) {
+                $lactx.DetMs = $nowMs
+                $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                    -Action Detect -TargetInstanceId $laInst -Clock { $lactx.Base.AddMilliseconds($nowMs) }
+                return 'Command'
+            }
+            return $null
+        } `
+        -StopRequested { $null -ne $lactx.Watch -and (13500L + $lactx.Watch.ElapsedMilliseconds) -ge 17200 } `
+        -Now { $lactx.Base.AddMilliseconds($(if ($null -ne $lactx.Watch) { 13500L + $lactx.Watch.ElapsedMilliseconds } else { 13500L })) } `
+        -ElapsedMilliseconds { if ($null -ne $lactx.Watch) { return (13500L + [long]$lactx.Watch.ElapsedMilliseconds) } else { return 13500L } } -Jitter { 1 }
+    if ($laWlan.RequestCount -gt 0 -and $lactx.ConnMs -lt 0) { $lactx.ConnMs = 13500L + $lactx.Watch.ElapsedMilliseconds }
+    Assert-Equal 'R5 live air+Detect connects once promptly at ~1.5s debounce' $true ($laWlan.RequestCount -eq 1 -and $lactx.ConnMs -ge ($lactx.SigMs + 1450) -and $lactx.ConnMs -lt 17200)
+    Assert-Equal 'R5 live air+Detect ACKed' 'Detected' (Read-WorkerState $state).lastCommandOutcome
+
+    # R24 (Section 3.2 shared-state isolation): Transient bad portal on read-only Detect preserves existing external connectivity schedule
+    $state = New-WorkerState 'reg-r5-readonly-bad-portal-preserves-external-schedule'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"internetCheckSeconds":30,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $extPreserveInst = [Guid]::NewGuid().ToString('N')
+    $epctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; PrevE = (& $getExtCount); E = [Collections.Generic.List[long]]::new(); Glitched = $false; Restored = $false }
+    $sampleEp = { $ne = & $getExtCount; while ($epctx.PrevE -lt $ne) { $epctx.E.Add($epctx.Elapsed); $epctx.PrevE++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -InstanceId $extPreserveInst -MaxIterations 0 -IdlePollStepMs 500 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleEp
+            $epctx.Clock = $epctx.Clock.AddMilliseconds($Ms); $epctx.Elapsed += $Ms
+            if (-not $epctx.Glitched -and $epctx.Elapsed -eq 29000) {
+                $epctx.Glitched = $true
+                $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('<html>bad</html>')
+                $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                    -Action Detect -TargetInstanceId $extPreserveInst -Clock { $epctx.Clock }
+                return 'Command'
+            }
+            if (-not $epctx.Restored -and $epctx.Elapsed -eq 29500) {
+                $epctx.Restored = $true
+                $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+            }
+            return $null
+        } `
+        -StopRequested { $epctx.Elapsed -ge 95000 } -Now { $epctx.Clock } -ElapsedMilliseconds { $epctx.Elapsed } -Jitter { 1 }
+    & $sampleEp
+    Assert-Equal 'R5 transient bad portal during Detect preserves 30s/60s/90s external probes' '0,30000,60000,90000' (& $joinMs $epctx.E)
+    Assert-Equal 'R5 transient bad portal Detect still ACKed' 'Detected' (Read-WorkerState $state).lastCommandOutcome
+
+    # --- Fifth-Round Audit Blockers (R25-R28): Co-queued notification + Detect, Co-tick hot-reload + Detect, Silent route loss/switch + Detect, and Default WaitOne live path ---
+
+    # R25 (P1-A): Co-ready real CampusWindowsEventSource notification (WlanRadio, WlanOperationMode, Network) + Detect at 14s (and consecutive 14s+14.5s+16.5s) connects at 16500ms, never delayed to 90000ms
+    foreach ($qCase in @(
+        @{ Name = 'coqueue-wlanradio-14000'; Kind = 'WlanRadio'; Detects = @(14000L); ExpectNext = 120000L }
+        @{ Name = 'coqueue-wlanop-14000'; Kind = 'WlanOperationMode'; Detects = @(14000L); ExpectNext = 120000L }
+        @{ Name = 'coqueue-network-14000'; Kind = 'Network'; Detects = @(14000L); ExpectNext = 136500L }
+        @{ Name = 'coqueue-wlanradio-multi'; Kind = 'WlanRadio'; Detects = @(14000L, 14500L, 16500L); ExpectNext = 120000L }
+    )) {
+        $state = New-WorkerState ('reg-r6-' + $qCase.Name)
+        [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":120,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5,"wifiRetryBaseSeconds":30}}', [Text.UTF8Encoding]::new($false))
+        $qCmdPath = Join-Path $state.Directory 'command.json'
+        $qWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $qWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+        $qWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On
+        $qWlan.ConnectAccepted = $true
+        $qInst = [Guid]::NewGuid().ToString('N')
+        $qEv = [AHU.CampusNetwork.CampusWindowsEventSource]::new($qCmdPath, $state.ConfigPath)
+        $qctx = @{
+            Clock = [DateTime]::UtcNow; Elapsed = [long]0; Injected = $false; Sent = @{}; AckCount = 0; FirstAck = -1L; FirstConn = -1L; Zero = 0
+        }
+        try {
+            $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+                -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+                -WlanReconnector $qWlan -WlanEligible { $true } -MutexName $state.MutexName -InstanceId $qInst -MaxIterations 0 -IdlePollStepMs 1000 `
+                -EventSource $qEv `
+                -WaitForSignal {
+                    param($Ms)
+                    if ($Ms -le 0) { $qctx.Zero++ }
+                    if ($qWlan.RequestCount -gt 0 -and $qctx.FirstConn -lt 0) { $qctx.FirstConn = $qctx.Elapsed }
+                    if ([IO.File]::Exists($state.StatePath)) {
+                        $wsNow = Read-WorkerState $state
+                        if ($wsNow.lastCommandOutcome -eq 'Detected' -and $qctx.FirstAck -lt 0) { $qctx.FirstAck = $qctx.Elapsed }
+                    }
+                    $gotNow = $qEv.WaitOne(0)
+                    if ($null -ne $gotNow) { return $gotNow }
+                    $target = $qctx.Elapsed + $Ms
+                    foreach ($pt in (@(14000L) + $qCase.Detects)) {
+                        if ($pt -gt $qctx.Elapsed -and $pt -lt $target) { $target = $pt }
+                    }
+                    $qctx.Clock = $qctx.Clock.AddMilliseconds($target - $qctx.Elapsed)
+                    $qctx.Elapsed = $target
+                    if (-not $qctx.Injected -and $qctx.Elapsed -eq 14000L) {
+                        $qctx.Injected = $true
+                        $qWlan.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::Off
+                        $qEv.InjectEventForTest($qCase.Kind)
+                    }
+                    if (($qCase.Detects -contains $qctx.Elapsed) -and -not $qctx.Sent.ContainsKey($qctx.Elapsed)) {
+                        $qctx.Sent[$qctx.Elapsed] = $true
+                        $null = Send-CampusWorkerCommand -CommandPath $qCmdPath -StatePath $state.StatePath `
+                            -Action Detect -TargetInstanceId $qInst -Clock { $qctx.Clock }
+                    }
+                    return $qEv.WaitOne(0)
+                } `
+                -StopRequested { $qctx.Elapsed -ge 25000L } -Now { $qctx.Clock } -ElapsedMilliseconds { $qctx.Elapsed } -Jitter { 1 }
+        } finally {
+            $qEv.Dispose()
+        }
+        if ($qWlan.RequestCount -gt 0 -and $qctx.FirstConn -lt 0) { $qctx.FirstConn = $qctx.Elapsed }
+        $wsQ = Read-WorkerState $state
+        Assert-Equal ('R6 ' + $qCase.Name + ' first connect at exact 16500ms') 16500 $qctx.FirstConn
+        Assert-Equal ('R6 ' + $qCase.Name + ' first Detect ACK at 14000ms') 14000 $qctx.FirstAck
+        Assert-Equal ('R6 ' + $qCase.Name + ' single connect within 25s window') 1 $qWlan.RequestCount
+        Assert-Equal ('R6 ' + $qCase.Name + ' zero nonpositive waits') 0 $qctx.Zero
+        Assert-Equal ('R6 ' + $qCase.Name + ' expected nextCheckElapsedMs') $qCase.ExpectNext $wsQ.nextCheckElapsedMs
+    }
+
+    # R26 (P1-B): Co-tick Config hot-reload (shorten 120->15 at 14s and 3.5s; lengthen 15->120 at 3.5s) + Detect preserves hot-reloaded schedule
+    foreach ($hrCase in @(
+        @{ Name = 'shorten-at-14000'; StartSec = 120; NewSec = 15; AtMs = 14000L; ExpectSchool = '0,14000,15000,30000,45000,60000,75000,90000'; ExpectNext = 105000L }
+        @{ Name = 'shorten-at-3500'; StartSec = 120; NewSec = 15; AtMs = 3500L; ExpectSchool = '0,3500,15000,30000,45000,60000,75000,90000'; ExpectNext = 105000L }
+        @{ Name = 'lengthen-at-3500'; StartSec = 15; NewSec = 120; AtMs = 3500L; ExpectSchool = '0,3500'; ExpectNext = 120000L }
+    )) {
+        $state = New-WorkerState ('reg-r6-hotreload-detect-' + $hrCase.Name)
+        [IO.File]::WriteAllText($state.ConfigPath, ('{{"schemaVersion":1,"worker":{{"enabled":true,"intervalPreset":"custom","wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":{0},"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5}}}}' -f $hrCase.StartSec), [Text.UTF8Encoding]::new($false))
+        $hrCmdPath = Join-Path $state.Directory 'command.json'
+        $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+        $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+        $hrInst = [Guid]::NewGuid().ToString('N')
+        $hrEv = [AHU.CampusNetwork.CampusWindowsEventSource]::new($hrCmdPath, $state.ConfigPath)
+        $hrctx = @{
+            Clock = [DateTime]::UtcNow; Elapsed = [long]0; Fired = $false; AckMs = -1L; Zero = 0
+            PrevS = (& $getStatusCount); S = [Collections.Generic.List[long]]::new()
+        }
+        $sampleHr = { $ns = & $getStatusCount; while ($hrctx.PrevS -lt $ns) { $hrctx.S.Add($hrctx.Elapsed); $hrctx.PrevS++ } }
+        try {
+            $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+                -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+                -WlanReconnector $diagWlan -MutexName $state.MutexName -InstanceId $hrInst -MaxIterations 0 -IdlePollStepMs 1000 `
+                -EventSource $hrEv `
+                -WaitForSignal {
+                    param($Ms)
+                    if ($Ms -le 0) { $hrctx.Zero++ }
+                    & $sampleHr
+                    if ([IO.File]::Exists($state.StatePath)) {
+                        $wsNow = Read-WorkerState $state
+                        if ($wsNow.lastCommandOutcome -eq 'Detected' -and $hrctx.AckMs -lt 0) { $hrctx.AckMs = $hrctx.Elapsed }
+                    }
+                    $gotNow = $hrEv.WaitOne(0)
+                    if ($null -ne $gotNow) { return $gotNow }
+                    $target = $hrctx.Elapsed + $Ms
+                    if (-not $hrctx.Fired -and $hrCase.AtMs -gt $hrctx.Elapsed -and $hrCase.AtMs -lt $target) { $target = $hrCase.AtMs }
+                    $hrctx.Clock = $hrctx.Clock.AddMilliseconds($target - $hrctx.Elapsed)
+                    $hrctx.Elapsed = $target
+                    if (-not $hrctx.Fired -and $hrctx.Elapsed -eq $hrCase.AtMs) {
+                        $hrctx.Fired = $true
+                        [IO.File]::WriteAllText($state.ConfigPath, ('{{"schemaVersion":1,"worker":{{"enabled":true,"intervalPreset":"custom","wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":{0},"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5}}}}' -f $hrCase.NewSec), [Text.UTF8Encoding]::new($false))
+                        $null = [AHU.CampusNetwork.CampusWindowsEventSource]::PulseSignal('Config', $state.ConfigPath)
+                        $null = Send-CampusWorkerCommand -CommandPath $hrCmdPath -StatePath $state.StatePath `
+                            -Action Detect -TargetInstanceId $hrInst -Clock { $hrctx.Clock }
+                    }
+                    return $hrEv.WaitOne(0)
+                } `
+                -StopRequested { $hrctx.Elapsed -ge 91000L } -Now { $hrctx.Clock } -ElapsedMilliseconds { $hrctx.Elapsed } -Jitter { 1 }
+        } finally {
+            $hrEv.Dispose()
+        }
+        & $sampleHr
+        $wsHr = Read-WorkerState $state
+        Assert-Equal ('R6 ' + $hrCase.Name + ' school timestamps follow hot-reloaded interval') $hrCase.ExpectSchool (& $joinMs $hrctx.S)
+        Assert-Equal ('R6 ' + $hrCase.Name + ' Detect ACK at trigger timestamp') $hrCase.AtMs $hrctx.AckMs
+        Assert-Equal ('R6 ' + $hrCase.Name + ' nextCheckElapsedMs matches new schedule') $hrCase.ExpectNext $wsHr.nextCheckElapsedMs
+        Assert-Equal ('R6 ' + $hrCase.Name + ' zero nonpositive waits') 0 $hrctx.Zero
+    }
+
+    # R27 (P1-C): Silent route loss (Up -> Down at 3.5s, no OS event) or silent interface switch (12 -> 22 + bad portal at 3.5s) pre-empted by read-only Detect still runs automatic recovery at 5000ms
+    foreach ($sdCase in @(
+        @{ Name = 'silent-down-detect-3500'; Detects = @(3500L) }
+        @{ Name = 'silent-down-detect-4000'; Detects = @(4000L) }
+        @{ Name = 'silent-down-detect-multi'; Detects = @(3500L, 4000L, 5000L) }
+    )) {
+        $state = New-WorkerState ('reg-r6-' + $sdCase.Name)
+        [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":120,"wifiRadioCheckSeconds":5,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5,"wifiRetryBaseSeconds":30}}', [Text.UTF8Encoding]::new($false))
+        $sdRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($route)
+        $sdWlan = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+        $sdWlan.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+        $sdWlan.ConnectAccepted = $true
+        $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+        $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+        $sdInst = [Guid]::NewGuid().ToString('N')
+        $sdCmdPath = Join-Path $state.Directory 'command.json'
+        $sdctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Dropped = $false; Sent = @{}; FirstAck = -1L; FirstConn = -1L; Zero = 0 }
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $sdRoute -HttpClient $script:client `
+            -WlanReconnector $sdWlan -WlanEligible { $true } -MutexName $state.MutexName -InstanceId $sdInst -MaxIterations 0 -IdlePollStepMs 1000 `
+            -WaitForSignal {
+                param($Ms)
+                if ($Ms -le 0) { $sdctx.Zero++ }
+                if ($sdWlan.RequestCount -gt 0 -and $sdctx.FirstConn -lt 0) { $sdctx.FirstConn = $sdctx.Elapsed }
+                if ([IO.File]::Exists($state.StatePath)) {
+                    $wsNow = Read-WorkerState $state
+                    if ($wsNow.lastCommandOutcome -eq 'Detected' -and $sdctx.FirstAck -lt 0) { $sdctx.FirstAck = $sdctx.Elapsed }
+                }
+                $target = $sdctx.Elapsed + $Ms
+                foreach ($pt in (@(3500L) + $sdCase.Detects)) {
+                    if ($pt -gt $sdctx.Elapsed -and $pt -lt $target) { $target = $pt }
+                }
+                $sdctx.Clock = $sdctx.Clock.AddMilliseconds($target - $sdctx.Elapsed)
+                $sdctx.Elapsed = $target
+                if (-not $sdctx.Dropped -and $sdctx.Elapsed -eq 3500L) {
+                    $sdctx.Dropped = $true
+                    $sdRoute.Current = $down
+                }
+                if (($sdCase.Detects -contains $sdctx.Elapsed) -and -not $sdctx.Sent.ContainsKey($sdctx.Elapsed)) {
+                    $sdctx.Sent[$sdctx.Elapsed] = $true
+                    $null = Send-CampusWorkerCommand -CommandPath $sdCmdPath -StatePath $state.StatePath `
+                        -Action Detect -TargetInstanceId $sdInst -Clock { $sdctx.Clock }
+                    return 'Command'
+                }
+                return $null
+            } `
+            -StopRequested { $sdctx.Elapsed -ge 20000L } -Now { $sdctx.Clock } -ElapsedMilliseconds { $sdctx.Elapsed } -Jitter { 1 }
+        if ($sdWlan.RequestCount -gt 0 -and $sdctx.FirstConn -lt 0) { $sdctx.FirstConn = $sdctx.Elapsed }
+        $wsSd = Read-WorkerState $state
+        Assert-Equal ('R6 ' + $sdCase.Name + ' first connect at exact 5000ms') 5000 $sdctx.FirstConn
+        Assert-Equal ('R6 ' + $sdCase.Name + ' first Detect ACK at first command timestamp') $sdCase.Detects[0] $sdctx.FirstAck
+        Assert-Equal ('R6 ' + $sdCase.Name + ' single connect within 20s window') 1 $sdWlan.RequestCount
+        Assert-Equal ('R6 ' + $sdCase.Name + ' nextCheckElapsedMs anchored at 125000') 125000 $wsSd.nextCheckElapsedMs
+        Assert-Equal ('R6 ' + $sdCase.Name + ' zero nonpositive waits') 0 $sdctx.Zero
+    }
+
+    $state = New-WorkerState 'reg-r6-silent-switch-bad-portal-detect'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","wifiRadioCheckSeconds":5,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":120,"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $route22 = [AHU.CampusNetwork.CampusRouteSnapshot]::new()
+    $route22.InterfaceIndex = 22
+    $route22.InterfaceName = 'synthetic-campus-2'
+    $route22.InterfaceDescription = 'synthetic adapter 2'
+    $route22.InterfaceType = 71
+    $route22.OperationalStatus = 1
+    $route22.SourceIPv4 = '127.0.0.1'
+    $route22.IsPhysicalAdapter = $true
+    $swRoute = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($route)
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $swInst = [Guid]::NewGuid().ToString('N')
+    $swctx = @{ Clock = [DateTime]::UtcNow; Elapsed = [long]0; Switched = $false; Restored = $false; PrevS = (& $getStatusCount); S = [Collections.Generic.List[long]]::new() }
+    $sampleSw = { $ns = & $getStatusCount; while ($swctx.PrevS -lt $ns) { $swctx.S.Add($swctx.Elapsed); $swctx.PrevS++ } }
+    $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+        -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $swRoute -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state.MutexName -InstanceId $swInst -MaxIterations 0 -IdlePollStepMs 1000 `
+        -WaitForSignal {
+            param($Ms)
+            & $sampleSw
+            $target = $swctx.Elapsed + $Ms
+            foreach ($pt in @(3500L, 4000L)) {
+                if ($pt -gt $swctx.Elapsed -and $pt -lt $target) { $target = $pt }
+            }
+            $swctx.Clock = $swctx.Clock.AddMilliseconds($target - $swctx.Elapsed)
+            $swctx.Elapsed = $target
+            if (-not $swctx.Switched -and $swctx.Elapsed -eq 3500L) {
+                $swctx.Switched = $true
+                $swRoute.Current = $route22
+                $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('<html>bad</html>')
+                $null = Send-CampusWorkerCommand -CommandPath (Join-Path $state.Directory 'command.json') -StatePath $state.StatePath `
+                    -Action Detect -TargetInstanceId $swInst -Clock { $swctx.Clock }
+                return 'Command'
+            }
+            if (-not $swctx.Restored -and $swctx.Elapsed -eq 4000L) {
+                $swctx.Restored = $true
+                $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+            }
+            return $null
+        } `
+        -StopRequested { $swctx.Elapsed -ge 12000L } -Now { $swctx.Clock } -ElapsedMilliseconds { $swctx.Elapsed } -Jitter { 1 }
+    & $sampleSw
+    $wsSw = Read-WorkerState $state
+    Assert-Equal 'R6 silent switch+Detect recovers at 5000ms automatic radio tick' '0,3500,5000' (& $joinMs $swctx.S)
+    Assert-Equal 'R6 silent switch+Detect ends AlreadyOnline' 'AlreadyOnline' $wsSw.lastDetectionKind
+    Assert-Equal 'R6 silent switch+Detect anchors nextCheckElapsedMs at 125000' 125000 $wsSw.nextCheckElapsedMs
+
+    # R28: Default wait path (no custom WaitForSignal / ElapsedMilliseconds / Now) co-ready WlanRadio+Detect, silent Down+Detect, and Config+Detect
+    $state = New-WorkerState 'reg-r6-default-wait-coqueue-wlanradio'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":120,"wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"internetCheckSeconds":180,"networkChangeDebounceSeconds":1.0}}', [Text.UTF8Encoding]::new($false))
+    $dwCmd1 = Join-Path $state.Directory 'command.json'
+    $dwWlan1 = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $dwWlan1.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $dwWlan1.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::On
+    $dwWlan1.ConnectAccepted = $true
+    $dwInst1 = [Guid]::NewGuid().ToString('N')
+    $dwEv1 = [AHU.CampusNetwork.CampusWindowsEventSource]::new($dwCmd1, $state.ConfigPath)
+    $dw1 = @{ Calls = 0; Watch = $null; CmdId = ''; AckMs = -1L; FirstMs = -1L }
+    try {
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $downProvider -HttpClient $script:client `
+            -WlanReconnector $dwWlan1 -WlanEligible { $true } -MutexName $state.MutexName -InstanceId $dwInst1 -MaxIterations 20 -CommandFallbackPollMs 150 `
+            -EventSource $dwEv1 -Jitter { 1 } `
+            -StopRequested {
+                $dw1.Calls++
+                if ($dw1.Calls -gt 600) { throw 'default wait spin' }
+                if ($dw1.Calls -eq 2) {
+                    $dw1.Watch = [Diagnostics.Stopwatch]::StartNew()
+                    $dwWlan1.AirplaneMode = [AHU.CampusNetwork.CampusAirplaneModeState]::Off
+                    $dwEv1.InjectEventForTest('WlanRadio')
+                    $dw1.CmdId = (Send-CampusWorkerCommand -CommandPath $dwCmd1 -StatePath $state.StatePath -Action Detect -TargetInstanceId $dwInst1).commandId
+                }
+                if ($null -ne $dw1.Watch) {
+                    $ts = $dw1.Watch.ElapsedMilliseconds
+                    if ($dwWlan1.RequestCount -gt 0 -and $dw1.FirstMs -lt 0) { $dw1.FirstMs = $ts }
+                    if ($dw1.AckMs -lt 0 -and [IO.File]::Exists($state.StatePath)) {
+                        $ws = Read-WorkerState $state
+                        if ($ws.lastCommandOutcome -eq 'Detected' -and $ws.lastCommandId -eq $dw1.CmdId) { $dw1.AckMs = $ts }
+                    }
+                    return ($ts -ge 1800)
+                }
+                return $false
+            }
+    } finally {
+        $dwEv1.Dispose()
+    }
+    Assert-Equal 'R6 default wait co-queued WlanRadio+Detect ACKed immediately' $true ($dw1.AckMs -ge 0 -and $dw1.AckMs -lt 700)
+    Assert-Equal 'R6 default wait co-queued WlanRadio+Detect connects at ~1.0s debounce' $true ($dwWlan1.RequestCount -eq 1 -and $dw1.FirstMs -ge 900 -and $dw1.FirstMs -lt 1800)
+
+    $state = New-WorkerState 'reg-r6-default-wait-silent-down-and-config'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":120,"wifiRadioCheckSeconds":2,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"internetCheckSeconds":180,"networkChangeDebounceSeconds":1.0}}', [Text.UTF8Encoding]::new($false))
+    $dwCmd2 = Join-Path $state.Directory 'command.json'
+    $dwRoute2 = [AHU.CampusNetwork.Tests.MutableRouteProvider]::new($route)
+    $dwWlan2 = [AHU.CampusNetwork.Tests.FakeDiagnosticWlanReconnector]::new()
+    $dwWlan2.RadioState = [AHU.CampusNetwork.CampusWlanRadioState]::On
+    $dwWlan2.ConnectAccepted = $true
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $dwInst2 = [Guid]::NewGuid().ToString('N')
+    $dwEv2 = [AHU.CampusNetwork.CampusWindowsEventSource]::new($dwCmd2, $state.ConfigPath)
+    $dw2 = @{ Calls = 0; Watch = $null; CmdId = ''; AckMs = -1L; FirstMs = -1L }
+    try {
+        $null = Start-CampusWorker -ConfigPath $state.ConfigPath -CredentialPath $state.CredentialPath `
+            -RecordPath $state.RecordPath -StatePath $state.StatePath -RouteProvider $dwRoute2 -HttpClient $script:client `
+            -WlanReconnector $dwWlan2 -WlanEligible { $true } -MutexName $state.MutexName -InstanceId $dwInst2 -MaxIterations 20 -CommandFallbackPollMs 150 `
+            -EventSource $dwEv2 -Jitter { 1 } `
+            -StopRequested {
+                $dw2.Calls++
+                if ($dw2.Calls -gt 600) { throw 'default wait spin' }
+                if ($dw2.Calls -eq 2) {
+                    $dw2.Watch = [Diagnostics.Stopwatch]::StartNew()
+                    $dwRoute2.Current = $down
+                    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","reconnectWifi":true,"autoEnableWifiWhenNoBroadband":false,"targetWifiProfile":"Synthetic-WiFi","checkIntervalSeconds":15,"wifiRadioCheckSeconds":2,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"internetCheckSeconds":180,"networkChangeDebounceSeconds":1.0}}', [Text.UTF8Encoding]::new($false))
+                    $null = [AHU.CampusNetwork.CampusWindowsEventSource]::PulseSignal('Config', $state.ConfigPath)
+                    $dw2.CmdId = (Send-CampusWorkerCommand -CommandPath $dwCmd2 -StatePath $state.StatePath -Action Detect -TargetInstanceId $dwInst2).commandId
+                }
+                if ($null -ne $dw2.Watch) {
+                    $ts = $dw2.Watch.ElapsedMilliseconds
+                    if ($dwWlan2.RequestCount -gt 0 -and $dw2.FirstMs -lt 0) { $dw2.FirstMs = $ts }
+                    if ($dw2.AckMs -lt 0 -and [IO.File]::Exists($state.StatePath)) {
+                        $ws = Read-WorkerState $state
+                        if ($ws.lastCommandOutcome -eq 'Detected' -and $ws.lastCommandId -eq $dw2.CmdId) { $dw2.AckMs = $ts }
+                    }
+                    return ($ts -ge 2700)
+                }
+                return $false
+            }
+    } finally {
+        $dwEv2.Dispose()
+    }
+    $wsDw2 = Read-WorkerState $state
+    Assert-Equal 'R6 default wait silent Down+Config+Detect ACKed immediately' $true ($dw2.AckMs -ge 0 -and $dw2.AckMs -lt 700)
+    Assert-Equal 'R6 default wait silent Down+Config+Detect connects at ~2s radio poll' $true ($dwWlan2.RequestCount -eq 1 -and $dw2.FirstMs -ge 1500 -and $dw2.FirstMs -lt 2700)
+    Assert-Equal 'R6 default wait silent Down+Config+Detect uses hot-reloaded 15s campus interval' $true ($wsDw2.nextCheckElapsedMs -ge 15000 -and $wsDw2.nextCheckElapsedMs -lt 18500)
 
     Write-Output ("Checks: {0}; failures: {1}" -f $script:checks, $script:failures)
     if ($script:failures -gt 0) { exit 1 }

@@ -341,9 +341,10 @@ namespace AHU.CampusNetwork.Tray
             {
                 var application = new Application();
                 var status = new StatusWindow(root);
+                var intervals = new IntervalsWindow(root);
                 var settings = new SettingsWindow(root, false);
                 var credentials = new CredentialWindow(root);
-                bool valid = File.Exists(Path.Combine(root, "Worker.ps1")) && File.Exists(Path.Combine(root, "CampusConfig.psm1"));
+                bool valid = File.Exists(Path.Combine(root, "Worker.ps1")) && File.Exists(Path.Combine(root, "CampusConfig.psm1")) && intervals.Controls.Count == 17;
                 int reportIndex = Array.IndexOf(args, "-ReportPath");
                 if (reportIndex >= 0 && reportIndex + 1 < args.Length)
                     File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(new Dictionary<string, object>
@@ -474,14 +475,17 @@ namespace AHU.CampusNetwork.Tray
                             }
                         }
                     }
-                    bool menuOrderOk = topLabels.Count >= 8 &&
+                    bool menuOrderOk = topLabels.Count >= 9 &&
                         topLabels[0] == "打开校园网助手" &&
                         topLabels[1] == "检测校园网" &&
                         topLabels[2] == "登录校园网" &&
                         topLabels[3] == "重试校园 Wi-Fi" &&
                         topLabels.Contains("账号管理") &&
+                        topLabels.Contains("检测间隔") &&
                         topLabels.Contains("连接记录") &&
                         topLabels.Contains("设置") &&
+                        topLabels.IndexOf("账号管理") < topLabels.IndexOf("检测间隔") &&
+                        topLabels.IndexOf("检测间隔") < topLabels.IndexOf("设置") &&
                         topLabels.Contains("自动连接") &&
                         topLabels.Any(t => t.Contains("仅关闭界面")) &&
                         topLabels.Any(t => t.Contains("退出并停止自动连接"));
@@ -527,36 +531,38 @@ namespace AHU.CampusNetwork.Tray
                     fbUnavail.Message.Contains("未运行") && !fbUnavail.Message.Contains("Worker") &&
                     friendlyBusy.Contains("正在执行") && !friendlyBusy.Contains("in flight");
 
-                // 3. SettingsWindow layout, grouping, defaults, validation, preservation, cancel
+                // 3. SettingsWindow layout, migrated links, validation, preservation, cancel
                 var settings = new SettingsWindow(root, false);
                 results["scrollable"] = settings.MainScrollViewer != null;
-                results["controlCount"] = settings.Controls.Count + 3; // controls + profiles + save + cancel
+                results["controlCount"] = settings.Controls.Count + 6; // controls + profiles + interval links + save + cancel
                 results["settingsAdvancedCollapsedByDefault"] = settings.AdvancedExpander != null && !settings.AdvancedExpander.IsExpanded;
                 results["settingsGroupsPresent"] = settings.GroupTitles.Contains("自动登录") &&
                     settings.GroupTitles.Contains("校园 Wi-Fi") &&
                     settings.GroupTitles.Contains("启动与通知") &&
                     settings.GroupTitles.Contains("高级选项");
+                results["settingsMigratedTimingLinksPresent"] =
+                    !settings.Controls.ContainsKey("checkIntervalSeconds") &&
+                    !settings.Controls.ContainsKey("autoEnableWifiDelaySeconds") &&
+                    !settings.Controls.ContainsKey("retryBaseSeconds") &&
+                    !settings.Controls.ContainsKey("retryMaxSeconds") &&
+                    !settings.Controls.ContainsKey("requestTimeoutSeconds") &&
+                    !settings.Controls.ContainsKey("networkReadyTimeoutSeconds") &&
+                    settings.OpenIntervalsButton != null &&
+                    settings.WifiIntervalsLinkButton != null &&
+                    settings.AdvancedIntervalsLinkButton != null;
                 results["settingsDistinguishesStartupModes"] =
                     ((CheckBox)settings.Controls["loginScriptEnabled"]).Content.ToString().Contains("运行一次") &&
                     ((CheckBox)settings.Controls["startWorkerOnLaunch"]).Content.ToString().Contains("后台持续自动连接");
                 results["settingsKeyboardBindings"] = settings.SaveButton.IsDefault && settings.CancelButton.IsCancel;
 
                 string oldConfig = ReadTextShared(configPath);
-                ((TextBox)settings.Controls["requestTimeoutSeconds"]).Text = "61";
+                ((TextBox)settings.Controls["retentionDays"]).Text = "366";
                 string invalidError = SettingsWindow.Save(root, settings.ConfigValues, settings.Controls, settings.Profiles, false);
                 results["invalidSaveRejected"] = invalidError != null;
-                results["invalidSaveChineseMessage"] = invalidError != null && invalidError.Contains("1 到 60") && !invalidError.Contains("Invalid worker field");
+                results["invalidSaveChineseMessage"] = invalidError != null && invalidError.Contains("1 到 365") && !invalidError.Contains("Invalid");
                 results["invalidSavePreservedFile"] = oldConfig == ReadTextShared(configPath);
 
-                // Verify retry ordering error in Chinese
-                ((TextBox)settings.Controls["requestTimeoutSeconds"]).Text = "10";
-                ((TextBox)settings.Controls["retryBaseSeconds"]).Text = "300";
-                ((TextBox)settings.Controls["retryMaxSeconds"]).Text = "60";
-                string orderError = SettingsWindow.Save(root, settings.ConfigValues, settings.Controls, settings.Profiles, false);
-                results["retryOrderRejectedChinese"] = orderError != null && orderError.Contains("不能小于");
-
-                ((TextBox)settings.Controls["retryBaseSeconds"]).Text = "60";
-                ((TextBox)settings.Controls["retryMaxSeconds"]).Text = "900";
+                ((TextBox)settings.Controls["retentionDays"]).Text = "14";
                 ((CheckBox)settings.Controls["loginScriptEnabled"]).IsChecked = true;
                 string validError = SettingsWindow.Save(root, settings.ConfigValues, settings.Controls, settings.Profiles, false);
                 results["validSave"] = validError == null;
@@ -566,78 +572,270 @@ namespace AHU.CampusNetwork.Tray
                 results["autoEnableControlExists"] = settings.Controls.ContainsKey("autoEnableWifiWhenNoBroadband");
                 results["autoEnableSavedDefaultFalse"] = ((Dictionary<string, object>)saved["worker"]).ContainsKey("autoEnableWifiWhenNoBroadband") &&
                     !Convert.ToBoolean(((Dictionary<string, object>)saved["worker"])["autoEnableWifiWhenNoBroadband"]);
-                results["autoEnableDelayControlExists"] = settings.Controls.ContainsKey("autoEnableWifiDelaySeconds") &&
-                    settings.AutoEnableDelayPreset != null && settings.AutoEnableDelayPreset.Items.Count == 6;
-                results["autoEnableDelaySavedDefaultZero"] = ((Dictionary<string, object>)saved["worker"]).ContainsKey("autoEnableWifiDelaySeconds") &&
-                    Convert.ToInt32(((Dictionary<string, object>)saved["worker"])["autoEnableWifiDelaySeconds"]) == 0;
                 results["unknownFieldPreserved"] = saved.ContainsKey("unknownTop");
                 var savedWorker = saved.ContainsKey("worker") ? saved["worker"] as Dictionary<string, object> : null;
                 results["unknownNestedFieldPreserved"] = savedWorker != null && savedWorker.ContainsKey("unknownNested");
 
-                // Legacy config compatibility: missing autoEnableWifiWhenNoBroadband, autoEnableWifiDelaySeconds, and logging section
+                // 3b. IntervalsWindow: presets, exact order, edit-to-custom, validation, restore defaults, cancel, cross-page non-overwrite, legacy compatibility
                 string savedAfterValid = ReadTextShared(configPath);
-                File.WriteAllText(configPath, "{\"schemaVersion\":1,\"unknownLegacy\":\"keep\",\"worker\":{\"enabled\":true,\"checkIntervalSeconds\":30,\"reconnectWifi\":true,\"autoEnableWifiWhenNoBroadband\":false},\"app\":{\"closeToTray\":true}}", new UTF8Encoding(false));
+                var ivWin = new IntervalsWindow(root);
+                results["intervalsWindowStructure"] =
+                    ivWin.MainScrollViewer != null &&
+                    ivWin.AdvancedExpander != null && !ivWin.AdvancedExpander.IsExpanded &&
+                    ivWin.GroupTitles.SequenceEqual(new[] { "网络检测", "校园网检测", "自动恢复", "高级设置" }) &&
+                    ivWin.BasicFieldOrder.SequenceEqual(new[] {
+                        "wifiRadioCheckSeconds", "wifiConnectCheckSeconds", "wiredBroadbandCheckSeconds",
+                        "checkIntervalSeconds", "internetCheckSeconds",
+                        "networkChangeDebounceSeconds", "autoEnableWifiDelaySeconds", "wifiRetryBaseSeconds", "retryBaseSeconds"
+                    }) &&
+                    ivWin.Controls.Count == 17 &&
+                    ivWin.SaveButton.IsDefault && ivWin.CancelButton.IsCancel && ivWin.RestoreDefaultsButton != null;
+
+                Func<IntervalsWindow, string[]> readBasicTexts = (w) => new[] {
+                    w.Controls["wifiRadioCheckSeconds"].Text, w.Controls["wifiConnectCheckSeconds"].Text, w.Controls["wiredBroadbandCheckSeconds"].Text,
+                    w.Controls["checkIntervalSeconds"].Text, w.Controls["internetCheckSeconds"].Text,
+                    w.Controls["networkChangeDebounceSeconds"].Text, w.Controls["autoEnableWifiDelaySeconds"].Text,
+                    w.Controls["wifiRetryBaseSeconds"].Text, w.Controls["retryBaseSeconds"].Text
+                };
+
+                bool balancedDefaultOk = ivWin.SelectedPreset == "balanced" &&
+                    readBasicTexts(ivWin).SequenceEqual(new[] { "10", "15", "30", "30", "180", "2.5", "0", "60", "60" }) &&
+                    ivWin.Controls["wifiEnablePollSeconds"].Text == "2" &&
+                    ivWin.Controls["wifiEnableTimeoutSeconds"].Text == "15" &&
+                    ivWin.Controls["wifiRetryMaxSeconds"].Text == "240" &&
+                    ivWin.Controls["retryMaxSeconds"].Text == "900" &&
+                    ivWin.Controls["requestTimeoutSeconds"].Text == "10" &&
+                    ivWin.Controls["networkReadyTimeoutSeconds"].Text == "120" &&
+                    ivWin.Controls["heartbeatIntervalSeconds"].Text == "15" &&
+                    ivWin.Controls["uiRefreshIntervalSeconds"].Text == "5";
+
+                ivWin.SelectPreset("powerSaving");
+                bool powerSavingOk = ivWin.SelectedPreset == "powerSaving" &&
+                    readBasicTexts(ivWin).SequenceEqual(new[] { "30", "30", "60", "120", "600", "3", "0", "120", "120" });
+
+                ivWin.SelectPreset("fast");
+                bool fastOk = ivWin.SelectedPreset == "fast" &&
+                    readBasicTexts(ivWin).SequenceEqual(new[] { "5", "5", "15", "15", "60", "1", "0", "30", "30" });
+
+                ivWin.Controls["checkIntervalSeconds"].Text = "22";
+                bool editTurnsCustomOk = ivWin.SelectedPreset == "custom" && ivWin.PresetButtons["custom"].IsChecked == true;
+
+                ivWin.Controls["heartbeatIntervalSeconds"].Text = "40";
+                ivWin.RestoreDefaults();
+                bool restoreDefaultsOk = ivWin.SelectedPreset == "balanced" &&
+                    readBasicTexts(ivWin).SequenceEqual(new[] { "10", "15", "30", "30", "180", "2.5", "0", "60", "60" }) &&
+                    ivWin.Controls["heartbeatIntervalSeconds"].Text == "15" &&
+                    ivWin.Controls["uiRefreshIntervalSeconds"].Text == "5";
+                results["intervalsPresetsAndRestoreDefaults"] = balancedDefaultOk && powerSavingOk && fastOk && editTurnsCustomOk && restoreDefaultsOk;
+
+                // Validation checks (out-of-range + ordering + bad debounce + invalid delay) preserve disk file
+                string cfgBeforeIvErr = ReadTextShared(configPath);
+                string badIvKey;
+                ivWin.Controls["requestTimeoutSeconds"].Text = "2";
+                string reqLowErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
+                ivWin.Controls["requestTimeoutSeconds"].Text = "10";
+                ivWin.Controls["wifiEnablePollSeconds"].Text = "11";
+                string pollHighErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
+                ivWin.Controls["wifiEnablePollSeconds"].Text = "2";
+                ivWin.Controls["wifiRetryBaseSeconds"].Text = "300";
+                ivWin.Controls["wifiRetryMaxSeconds"].Text = "240";
+                string wifiOrderErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
+                ivWin.Controls["wifiRetryBaseSeconds"].Text = "60";
+                ivWin.Controls["retryBaseSeconds"].Text = "300";
+                ivWin.Controls["retryMaxSeconds"].Text = "120";
+                string authOrderErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
+                ivWin.Controls["retryBaseSeconds"].Text = "60";
+                ivWin.Controls["retryMaxSeconds"].Text = "900";
+                ivWin.Controls["networkChangeDebounceSeconds"].Text = "0.2";
+                string debounceErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
+                ivWin.Controls["networkChangeDebounceSeconds"].Text = "2.5";
+                ivWin.Controls["autoEnableWifiDelaySeconds"].Text = "3601";
+                string delayErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
+                ivWin.Controls["autoEnableWifiDelaySeconds"].Text = "0";
+                ivWin.Controls["heartbeatIntervalSeconds"].Text = "4";
+                string hbLowErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
+                ivWin.Controls["heartbeatIntervalSeconds"].Text = "15";
+                ivWin.Controls["uiRefreshIntervalSeconds"].Text = "1";
+                string uiLowErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
+                ivWin.Controls["uiRefreshIntervalSeconds"].Text = "5";
+
+                results["retryOrderRejectedChinese"] = authOrderErr != null && authOrderErr.Contains("不能小于");
+                results["intervalsValidationChinese"] =
+                    reqLowErr != null && reqLowErr.Contains("3 到 60") &&
+                    pollHighErr != null && pollHighErr.Contains("1 到 10") &&
+                    wifiOrderErr != null && wifiOrderErr.Contains("不能小于") &&
+                    authOrderErr != null && authOrderErr.Contains("不能小于") &&
+                    debounceErr != null && debounceErr.Contains("0.5 到 30") &&
+                    delayErr != null && delayErr.Contains("0 到 3600") &&
+                    hbLowErr != null && hbLowErr.Contains("5 到 60") &&
+                    uiLowErr != null && uiLowErr.Contains("2 到 60") &&
+                    cfgBeforeIvErr == ReadTextShared(configPath);
+
+                // Cross-page non-overwrite: open both windows, save Intervals, then save Settings, then save Intervals again
+                var concurrentSettings = new SettingsWindow(root, false);
+                var concurrentIntervals = new IntervalsWindow(root);
+                concurrentIntervals.SelectPreset("fast");
+                concurrentIntervals.Controls["autoEnableWifiDelaySeconds"].Text = "45";
+                concurrentIntervals.Controls["heartbeatIntervalSeconds"].Text = "25";
+                concurrentIntervals.Controls["uiRefreshIntervalSeconds"].Text = "8";
+                string ivSaveErr = IntervalsWindow.Save(root, concurrentIntervals.SelectedPreset, concurrentIntervals.Controls, null, out badIvKey);
+
+                ((CheckBox)concurrentSettings.Controls["showNotifications"]).IsChecked = false;
+                ((TextBox)concurrentSettings.Controls["retentionDays"]).Text = "21";
+                string stSaveErr = SettingsWindow.Save(root, concurrentSettings.ConfigValues, concurrentSettings.Controls, concurrentSettings.Profiles, false);
+
+                var afterCross = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+                var crossW = afterCross["worker"] as Dictionary<string, object>;
+                var crossA = afterCross["app"] as Dictionary<string, object>;
+                var crossL = afterCross["logging"] as Dictionary<string, object>;
+                bool settingsPreservedIntervals = ivSaveErr == null && stSaveErr == null &&
+                    Convert.ToInt32(crossW["wifiRadioCheckSeconds"]) == 5 &&
+                    Convert.ToInt32(crossW["checkIntervalSeconds"]) == 15 &&
+                    Convert.ToInt32(crossW["autoEnableWifiDelaySeconds"]) == 45 &&
+                    Convert.ToInt32(crossW["heartbeatIntervalSeconds"]) == 25 &&
+                    Convert.ToInt32(crossA["uiRefreshIntervalSeconds"]) == 8 &&
+                    !Convert.ToBoolean(crossA["showNotifications"]) &&
+                    Convert.ToInt32(crossL["retentionDays"]) == 21 &&
+                    afterCross.ContainsKey("unknownTop") && crossW.ContainsKey("unknownNested");
+
+                concurrentIntervals.SelectPreset("powerSaving");
+                string ivSaveErr2 = IntervalsWindow.Save(root, concurrentIntervals.SelectedPreset, concurrentIntervals.Controls, null, out badIvKey);
+                var afterCross2 = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+                var crossW2 = afterCross2["worker"] as Dictionary<string, object>;
+                var crossA2 = afterCross2["app"] as Dictionary<string, object>;
+                var crossL2 = afterCross2["logging"] as Dictionary<string, object>;
+                bool intervalsPreservedSettings = ivSaveErr2 == null &&
+                    Convert.ToString(crossW2["intervalPreset"]) == "powerSaving" &&
+                    Convert.ToInt32(crossW2["checkIntervalSeconds"]) == 120 &&
+                    Convert.ToInt32(crossW2["internetCheckSeconds"]) == 600 &&
+                    !Convert.ToBoolean(crossA2["showNotifications"]) &&
+                    Convert.ToInt32(crossL2["retentionDays"]) == 21 &&
+                    afterCross2.ContainsKey("unknownTop") && crossW2.ContainsKey("unknownNested");
+                results["crossPageNonOverwrite"] = settingsPreservedIntervals && intervalsPreservedSettings;
+
+                // Cancel on IntervalsWindow leaves file untouched
+                string beforeIvCancel = ReadTextShared(configPath);
+                var cancelIv = new IntervalsWindow(root);
+                cancelIv.SelectPreset("fast");
+                cancelIv.Show();
+                cancelIv.CancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["intervalsCancelPreservesFile"] = beforeIvCancel == ReadTextShared(configPath);
+
+                // Legacy config compatibility: historical custom values outside new UI range + unknown fields
+                File.WriteAllText(configPath, "{\"schemaVersion\":1,\"unknownLegacy\":\"keep\",\"worker\":{\"enabled\":true,\"checkIntervalSeconds\":45,\"retryBaseSeconds\":5,\"retryMaxSeconds\":5000,\"requestTimeoutSeconds\":2,\"networkReadyTimeoutSeconds\":1000,\"reconnectWifi\":true,\"autoEnableWifiWhenNoBroadband\":false},\"app\":{\"closeToTray\":true}}", new UTF8Encoding(false));
                 var legacySettings = new SettingsWindow(root, false);
-                bool legacyDefaultsOk = ((CheckBox)legacySettings.Controls["autoEnableWifiWhenNoBroadband"]).IsChecked == false &&
+                var legacyIntervals = new IntervalsWindow(root);
+                bool legacyLoadedOk = legacyIntervals.SelectedPreset == "custom" &&
+                    legacyIntervals.Controls["checkIntervalSeconds"].Text == "45" &&
+                    legacyIntervals.Controls["retryBaseSeconds"].Text == "5" &&
+                    legacyIntervals.Controls["retryMaxSeconds"].Text == "5000" &&
+                    legacyIntervals.Controls["requestTimeoutSeconds"].Text == "2" &&
+                    legacyIntervals.Controls["networkReadyTimeoutSeconds"].Text == "1000" &&
+                    legacyIntervals.Controls["wifiRadioCheckSeconds"].Text == "10" &&
+                    legacyIntervals.Controls["autoEnableWifiDelaySeconds"].Text == "0" &&
                     ((CheckBox)legacySettings.Controls["reconnectWifi"]).IsChecked == true &&
-                    legacySettings.AutoEnableDelayPreset.SelectedIndex == 0 &&
-                    ((TextBox)legacySettings.Controls["autoEnableWifiDelaySeconds"]).Text == "0" &&
-                    !legacySettings.AutoEnableDelayPreset.IsEnabled &&
-                    ((TextBox)legacySettings.Controls["retentionDays"]).Text == "14" &&
-                    ((TextBox)legacySettings.Controls["maxFileSizeMb"]).Text == "5";
+                    ((TextBox)legacySettings.Controls["retentionDays"]).Text == "14";
+                legacyIntervals.Controls["wifiRadioCheckSeconds"].Text = "12";
+                string legacyIvErr = legacyIntervals.TrySaveForTest(out badIvKey);
                 string legacySaveErr = SettingsWindow.Save(root, legacySettings.ConfigValues, legacySettings.Controls, legacySettings.Profiles, false);
                 var legacySaved = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
                 var legacySavedWorker = legacySaved["worker"] as Dictionary<string, object>;
-                results["legacyConfigCompatible"] = legacyDefaultsOk && legacySaveErr == null && legacySaved.ContainsKey("unknownLegacy") &&
-                    legacySavedWorker != null && Convert.ToBoolean(legacySavedWorker["reconnectWifi"]) &&
-                    !Convert.ToBoolean(legacySavedWorker["autoEnableWifiWhenNoBroadband"]) &&
-                    Convert.ToInt32(legacySavedWorker["autoEnableWifiDelaySeconds"]) == 0;
+                results["legacyConfigCompatible"] = legacyLoadedOk && legacyIvErr == null && legacySaveErr == null &&
+                    legacySaved.ContainsKey("unknownLegacy") &&
+                    legacySavedWorker != null &&
+                    Convert.ToBoolean(legacySavedWorker["reconnectWifi"]) &&
+                    Convert.ToInt32(legacySavedWorker["wifiRadioCheckSeconds"]) == 12 &&
+                    Convert.ToInt32(legacySavedWorker["checkIntervalSeconds"]) == 45 &&
+                    Convert.ToInt32(legacySavedWorker["retryBaseSeconds"]) == 5 &&
+                    Convert.ToInt32(legacySavedWorker["retryMaxSeconds"]) == 5000 &&
+                    Convert.ToInt32(legacySavedWorker["requestTimeoutSeconds"]) == 2 &&
+                    Convert.ToInt32(legacySavedWorker["networkReadyTimeoutSeconds"]) == 1000;
 
-                // Delay linkage, preset & custom roundtrip, and invalid delay rejection preserving file
-                ((CheckBox)legacySettings.Controls["autoEnableWifiWhenNoBroadband"]).IsChecked = true;
-                bool linkageEnabled = legacySettings.AutoEnableDelayPreset.IsEnabled && legacySettings.Controls["autoEnableWifiDelaySeconds"].IsEnabled;
-                ((CheckBox)legacySettings.Controls["reconnectWifi"]).IsChecked = false;
-                bool linkageDisabledWithoutReconnect = !legacySettings.AutoEnableDelayPreset.IsEnabled;
-                ((CheckBox)legacySettings.Controls["reconnectWifi"]).IsChecked = true;
-                legacySettings.AutoEnableDelayPreset.SelectedIndex = 2; // 15 秒
-                bool presetSelectedOk = ((TextBox)legacySettings.Controls["autoEnableWifiDelaySeconds"]).Text == "15" &&
-                    legacySettings.AutoEnableDelayCustomPanel.Visibility == Visibility.Collapsed;
-                string presetSaveErr = SettingsWindow.Save(root, legacySettings.ConfigValues, legacySettings.Controls, legacySettings.Profiles, false);
-                var reopenedPreset = new SettingsWindow(root, false);
-                bool presetRoundtripOk = presetSaveErr == null && reopenedPreset.AutoEnableDelayPreset.SelectedIndex == 2 &&
-                    ((TextBox)reopenedPreset.Controls["autoEnableWifiDelaySeconds"]).Text == "15" &&
-                    reopenedPreset.AutoEnableDelayPreset.IsEnabled;
-
-                reopenedPreset.AutoEnableDelayPreset.SelectedIndex = 5; // 自定义秒数
-                bool customPanelShown = reopenedPreset.AutoEnableDelayCustomPanel.Visibility == Visibility.Visible;
-                ((TextBox)reopenedPreset.Controls["autoEnableWifiDelaySeconds"]).Text = "45";
-                string customSaveErr = SettingsWindow.Save(root, reopenedPreset.ConfigValues, reopenedPreset.Controls, reopenedPreset.Profiles, false);
-                var reopenedCustom = new SettingsWindow(root, false);
-                bool customRoundtripOk = customSaveErr == null && reopenedCustom.AutoEnableDelayPreset.SelectedIndex == 5 &&
-                    reopenedCustom.AutoEnableDelayCustomPanel.Visibility == Visibility.Visible &&
-                    ((TextBox)reopenedCustom.Controls["autoEnableWifiDelaySeconds"]).Text == "45";
-
-                string configBeforeBadDelay = ReadTextShared(configPath);
-                ((TextBox)reopenedCustom.Controls["autoEnableWifiDelaySeconds"]).Text = "-1";
-                string negDelayErr = SettingsWindow.Save(root, reopenedCustom.ConfigValues, reopenedCustom.Controls, reopenedCustom.Profiles, false);
-                ((TextBox)reopenedCustom.Controls["autoEnableWifiDelaySeconds"]).Text = "3601";
-                string highDelayErr = SettingsWindow.Save(root, reopenedCustom.ConfigValues, reopenedCustom.Controls, reopenedCustom.Profiles, false);
-                ((TextBox)reopenedCustom.Controls["autoEnableWifiDelaySeconds"]).Text = "abc";
-                string textDelayErr = SettingsWindow.Save(root, reopenedCustom.ConfigValues, reopenedCustom.Controls, reopenedCustom.Profiles, false);
-                bool badDelayRejected = negDelayErr != null && negDelayErr.Contains("0 到 3600") &&
-                    highDelayErr != null && highDelayErr.Contains("0 到 3600") &&
-                    textDelayErr != null && textDelayErr.Contains("0 到 3600") &&
-                    configBeforeBadDelay == ReadTextShared(configPath);
-                results["autoEnableDelayLinkageAndRoundtrip"] = linkageEnabled && linkageDisabledWithoutReconnect &&
-                    presetSelectedOk && presetRoundtripOk && customPanelShown && customRoundtripOk && badDelayRejected;
-
-                // Restore previous valid config and verify Cancel leaves config.json untouched
+                // Restore previous valid config and verify Settings Cancel leaves config.json untouched
                 File.WriteAllText(configPath, savedAfterValid, new UTF8Encoding(false));
                 var cancelSettings = new SettingsWindow(root, false);
-                ((TextBox)cancelSettings.Controls["checkIntervalSeconds"]).Text = "123";
+                ((TextBox)cancelSettings.Controls["retentionDays"]).Text = "99";
                 cancelSettings.Show();
                 cancelSettings.CancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 results["settingsCancelPreservesFile"] = savedAfterValid == ReadTextShared(configPath);
+
+                // P1-A / P1-3 / P2 fail-closed verification: locked-on-save, locked-on-open (unlocked before save), corrupt JSON, and decimal schemaVersion (1.2)
+                string failClosedOriginal = "{\"schemaVersion\":1,\"worker\":{\"enabled\":false,\"checkIntervalSeconds\":76,\"wifiRadioCheckSeconds\":55,\"reconnectWifi\":false,\"targetWifiProfile\":\"Fake\"},\"app\":{\"startWithWindows\":false,\"loginScriptEnabled\":true,\"startWorkerOnLaunch\":false,\"closeToTray\":true,\"showNotifications\":false,\"uiRefreshIntervalSeconds\":5},\"logging\":{\"retentionDays\":21,\"maxFileSizeMb\":5},\"unknownKeep\":\"preserve\"}";
+                File.WriteAllText(configPath, failClosedOriginal, new UTF8Encoding(false));
+                byte[] failClosedBytes = File.ReadAllBytes(configPath);
+                var ivForLock = new IntervalsWindow(root);
+                ivForLock.SelectPreset("fast");
+                var setForLock = new SettingsWindow(root, false);
+                ((CheckBox)setForLock.Controls["showNotifications"]).IsChecked = true;
+                string ivLockErr;
+                string setLockErr;
+                using (FileStream lockStream = new FileStream(configPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete))
+                {
+                    ivLockErr = ivForLock.TrySaveForTest(out badIvKey);
+                    setLockErr = SettingsWindow.Save(root, setForLock.ConfigValues, setForLock.Controls, setForLock.Profiles, false);
+                }
+                bool lockPreserved = !String.IsNullOrEmpty(ivLockErr) && !String.IsNullOrEmpty(setLockErr) &&
+                    File.ReadAllBytes(configPath).SequenceEqual(failClosedBytes);
+
+                // P1-3: locked-on-open, unlocked before save MUST NOT overwrite with default values or flip enabled=false to true
+                IntervalsWindow ivLockedOpen;
+                SettingsWindow setLockedOpen;
+                using (FileStream openLockStream = new FileStream(configPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete))
+                {
+                    ivLockedOpen = new IntervalsWindow(root);
+                    setLockedOpen = new SettingsWindow(root, false);
+                }
+                ivLockedOpen.Controls["wifiConnectCheckSeconds"].Text = "23";
+                ((TextBox)setLockedOpen.Controls["retentionDays"]).Text = "28";
+                string ivLockedOpenErr = ivLockedOpen.TrySaveForTest(out badIvKey);
+                string setLockedOpenErr = SettingsWindow.Save(root, setLockedOpen.ConfigValues, setLockedOpen.Controls, setLockedOpen.Profiles, false);
+                bool lockedOnOpenPreserved = !ivLockedOpen.SaveButton.IsEnabled && !setLockedOpen.SaveButton.IsEnabled &&
+                    ivLockedOpen.ErrorText.Visibility == Visibility.Visible && setLockedOpen.ErrorText.Visibility == Visibility.Visible &&
+                    !String.IsNullOrEmpty(ivLockedOpenErr) && !String.IsNullOrEmpty(setLockedOpenErr) &&
+                    File.ReadAllBytes(configPath).SequenceEqual(failClosedBytes);
+
+                // P2: decimal schemaVersion (1.2) MUST be rejected and preserved verbatim
+                string decimalVerRaw = failClosedOriginal.Replace("\"schemaVersion\":1", "\"schemaVersion\":1.2");
+                File.WriteAllText(configPath, decimalVerRaw, new UTF8Encoding(false));
+                byte[] decimalVerBytes = File.ReadAllBytes(configPath);
+                string ivDecErr = ivForLock.TrySaveForTest(out badIvKey);
+                string setDecErr = SettingsWindow.Save(root, setForLock.ConfigValues, setForLock.Controls, setForLock.Profiles, false);
+                bool decimalVerPreserved = !String.IsNullOrEmpty(ivDecErr) && !String.IsNullOrEmpty(setDecErr) &&
+                    File.ReadAllBytes(configPath).SequenceEqual(decimalVerBytes);
+
+                string corruptRaw = "{\"schemaVersion\":1,\"worker\":{\"enabled\":false";
+                File.WriteAllText(configPath, corruptRaw, new UTF8Encoding(false));
+                byte[] corruptBytes = File.ReadAllBytes(configPath);
+                var ivCorrupt = new IntervalsWindow(root);
+                var setCorrupt = new SettingsWindow(root, false);
+                string ivCorruptErr = ivCorrupt.TrySaveForTest(out badIvKey);
+                string setCorruptErr = SettingsWindow.Save(root, setCorrupt.ConfigValues, setCorrupt.Controls, setCorrupt.Profiles, false);
+                bool corruptPreserved = !ivCorrupt.SaveButton.IsEnabled && !setCorrupt.SaveButton.IsEnabled &&
+                    !String.IsNullOrEmpty(ivCorruptErr) && !String.IsNullOrEmpty(setCorruptErr) &&
+                    !String.IsNullOrEmpty(ivCorrupt.ErrorText.Text) && !String.IsNullOrEmpty(setCorrupt.ErrorText.Text) &&
+                    File.ReadAllBytes(configPath).SequenceEqual(corruptBytes);
+                results["configSaveFailClosed"] = lockPreserved && lockedOnOpenPreserved && decimalVerPreserved && corruptPreserved;
+                File.WriteAllText(configPath, savedAfterValid, new UTF8Encoding(false));
+
+                // UI refresh timer hot-reload check
+                refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                ApplyUiRefreshInterval(new Dictionary<string, object> { { "app", new Dictionary<string, object> { { "uiRefreshIntervalSeconds", 12 } } } });
+                bool refreshHotReloadOk = refreshTimer.Interval == TimeSpan.FromSeconds(12);
+                refreshTimer = null;
+                results["uiRefreshHotReload"] = refreshHotReloadOk;
+
+                // Adaptive heartbeat stale threshold check (5s -> 30s, 15s -> 55s, 60s -> 190s)
+                var hbState5 = new Dictionary<string, object> { { "running", true }, { "pid", 0 }, { "heartbeatIntervalSeconds", 5 } };
+                var hbCfg5 = new Dictionary<string, object> { { "worker", new Dictionary<string, object> { { "enabled", true }, { "heartbeatIntervalSeconds", 5 } } } };
+                var hbState60 = new Dictionary<string, object> { { "running", true }, { "pid", 0 }, { "heartbeatIntervalSeconds", 60 } };
+                var hbCfg60 = new Dictionary<string, object> { { "worker", new Dictionary<string, object> { { "enabled", true }, { "heartbeatIntervalSeconds", 60 } } } };
+                DateTime nowCheck = DateTime.UtcNow;
+                results["adaptiveHeartbeatStale"] =
+                    Math.Abs(GetHeartbeatStaleThresholdSeconds(hbState5, hbCfg5) - 30.0) < 0.01 &&
+                    Math.Abs(GetHeartbeatStaleThresholdSeconds(null, null) - 55.0) < 0.01 &&
+                    Math.Abs(GetHeartbeatStaleThresholdSeconds(hbState60, hbCfg60) - 190.0) < 0.01 &&
+                    !ShouldRestartWorker(hbState60, nowCheck.AddSeconds(-120), nowCheck, hbCfg60) &&
+                    ShouldRestartWorker(hbState60, nowCheck.AddSeconds(-200), nowCheck, hbCfg60);
 
                 // Verify WLAN status Chinese formatters
                 results["statusEnablingRadio"] = FormatWlanStatusLine(new Dictionary<string, object> { { "wlanStatus", "EnablingRadio" }, { "wlanReason", "RadioEnableRequested" } }).Contains("正在开启 Wi-Fi");
@@ -815,14 +1013,63 @@ namespace AHU.CampusNetwork.Tray
                 }
                 InvalidateCredentialSummaryCache();
 
-                // 5. StatusWindow states, ExternalAvailable honesty, collapsed troubleshooting, refresh preserves expander, resize/scroll
-                ((Dictionary<string, object>)saved["app"])["closeToTray"] = false;
-                SettingsWindow.Save(root, saved, new Dictionary<string, Control>(), settings.Profiles, false);
+                // 5. StatusWindow states, ExternalAvailable honesty, collapsed troubleshooting, refresh preserves expander, real WPF layout & resize/scroll
+                var closeCfgSettings = new SettingsWindow(root, false);
+                ((CheckBox)closeCfgSettings.Controls["closeToTray"]).IsChecked = false;
+                SettingsWindow.Save(root, closeCfgSettings.ConfigValues, closeCfgSettings.Controls, closeCfgSettings.Profiles, false);
 
                 var status = new StatusWindow(root);
                 results["statusTroubleshootingCollapsedByDefault"] = status.TroubleshootingExpander != null && !status.TroubleshootingExpander.IsExpanded;
                 ActivityWindow.TestHistory(root, results);
                 results["statusScrollableAndResizable"] = status.MainScrollViewer != null && status.ResizeMode == ResizeMode.CanResize;
+
+                // Real WPF layout check: IntervalsButton between AccountButton and SettingsButton; no clipping at default (740), narrow (480), or high-DPI-like (520 + 1.25x font/narrow)
+                int accIdx = status.ActionWrapPanel.Children.IndexOf(status.AccountButton);
+                int ivIdx = status.ActionWrapPanel.Children.IndexOf(status.IntervalsButton);
+                int setIdx = status.ActionWrapPanel.Children.IndexOf(status.SettingsButton);
+                bool btnOrderOk = accIdx >= 0 && ivIdx == accIdx + 1 && setIdx == ivIdx + 1 &&
+                    Convert.ToString(status.IntervalsButton.Content) == "检测间隔";
+                Func<Window, WrapPanel, bool> verifyWrapNoClip = (win, wrap) =>
+                {
+                    win.UpdateLayout();
+                    if (wrap.ActualWidth <= 0) return false;
+                    foreach (UIElement child in wrap.Children)
+                    {
+                        var fe = child as FrameworkElement;
+                        if (fe == null || fe.Visibility != Visibility.Visible) continue;
+                        if (fe.ActualWidth <= 0 || fe.ActualHeight <= 0) return false;
+                        if (fe.ActualWidth + 1.0 < fe.DesiredSize.Width - fe.Margin.Left - fe.Margin.Right) return false;
+                        Point topLeft = fe.TranslatePoint(new Point(0, 0), wrap);
+                        if (topLeft.X < -1.0 || (topLeft.X + fe.ActualWidth) > wrap.ActualWidth + 1.5) return false;
+                    }
+                    return true;
+                };
+                status.Show();
+                status.Width = 740; status.Height = 540;
+                bool layoutDefaultOk = verifyWrapNoClip(status, status.ActionWrapPanel);
+                status.Width = 480; status.Height = 420;
+                bool layoutNarrowOk = verifyWrapNoClip(status, status.ActionWrapPanel);
+                // Simulate high-DPI density pressure (narrow logical width 480 + larger UI font size 16)
+                double origFontSize = status.FontSize;
+                status.FontSize = 16;
+                bool layoutHighDpiOk = verifyWrapNoClip(status, status.ActionWrapPanel);
+                status.FontSize = origFontSize;
+                status.Width = 740; status.Height = 540;
+
+                // Also verify IntervalsWindow real WPF layout at default (640x680) and narrow (480x460)
+                var layoutIv = new IntervalsWindow(root);
+                layoutIv.Show();
+                layoutIv.Width = 640; layoutIv.Height = 680;
+                layoutIv.UpdateLayout();
+                bool ivDefaultOk = layoutIv.SaveButton.ActualWidth > 40 && layoutIv.CancelButton.ActualWidth > 40 &&
+                    layoutIv.RestoreDefaultsButton.ActualWidth > 40 && layoutIv.MainScrollViewer.ViewportWidth > 0;
+                layoutIv.Width = 480; layoutIv.Height = 460;
+                layoutIv.AdvancedExpander.IsExpanded = true;
+                layoutIv.UpdateLayout();
+                bool ivNarrowOk = layoutIv.SaveButton.ActualWidth > 40 && layoutIv.CancelButton.ActualWidth > 40 &&
+                    layoutIv.RestoreDefaultsButton.ActualWidth > 40 && layoutIv.Controls["uiRefreshIntervalSeconds"].ActualWidth >= 80;
+                layoutIv.Close();
+                results["statusIntervalsButtonAndLayout"] = btnOrderOk && layoutDefaultOk && layoutNarrowOk && layoutHighDpiOk && ivDefaultOk && ivNarrowOk;
 
                 // 5a. ExternalAvailable -> must say 当前网络可上网 / 暂无需校园网登录, MUST NOT claim 校园网已登录
                 string nowIso = DateTime.UtcNow.ToString("o");
@@ -1200,6 +1447,7 @@ namespace AHU.CampusNetwork.Tray
 
             menu.Items.Add(new WinForms.ToolStripSeparator());
             menu.Items.Add("账号管理", null, (s, e) => OpenCredentialDialog());
+            menu.Items.Add("检测间隔", null, (s, e) => OpenIntervalsDialog());
             menu.Items.Add("设置", null, (s, e) => OpenSettingsDialog());
             menu.Items.Add("连接记录", null, (s, e) => ShowActivity());
 
@@ -1227,7 +1475,8 @@ namespace AHU.CampusNetwork.Tray
             var appIcon = System.Drawing.Icon.ExtractAssociatedIcon(WinForms.Application.ExecutablePath);
             tray = new WinForms.NotifyIcon { Icon = appIcon, Text = "校园网助手", Visible = true, ContextMenuStrip = menu };
             tray.MouseClick += OnTrayMouseClick;
-            refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            int initialRefreshSec = GetConfiguredUiRefreshSeconds();
+            refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(initialRefreshSec) };
             refreshTimer.Tick += (s, e) =>
             {
                 if (!IsUserInteractionActive) Refresh();
@@ -1251,10 +1500,16 @@ namespace AHU.CampusNetwork.Tray
             finally
             {
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-                refreshTimer.Stop();
-                tray.Visible = false;
-                tray.Dispose();
-                appIcon.Dispose();
+                if (refreshTimer != null) refreshTimer.Stop();
+                if (tray != null)
+                {
+                    tray.MouseClick -= OnTrayMouseClick;
+                    tray.Visible = false;
+                    tray.Dispose();
+                }
+                if (menu != null) menu.Dispose();
+                if (appIcon != null) appIcon.Dispose();
+                if (activityWindow != null) activityWindow.Close();
                 if (statusWindow != null) statusWindow.Close();
             }
         }
@@ -1292,6 +1547,24 @@ namespace AHU.CampusNetwork.Tray
             activityWindow.Activate();
         }
 
+        internal static bool OpenIntervalsDialog(Window owner = null)
+        {
+            EnterUserInteraction();
+            try
+            {
+                var win = new IntervalsWindow(root);
+                if (owner != null && owner.IsVisible) win.Owner = owner;
+                bool? res = win.ShowDialog();
+                return res == true;
+            }
+            finally
+            {
+                LeaveUserInteraction();
+                ApplyUiRefreshInterval(TryReadConfigDictionary());
+                Refresh();
+            }
+        }
+
         internal static void OpenSettingsDialog(Window owner = null)
         {
             EnterUserInteraction();
@@ -1304,6 +1577,7 @@ namespace AHU.CampusNetwork.Tray
             finally
             {
                 LeaveUserInteraction();
+                ApplyUiRefreshInterval(TryReadConfigDictionary());
                 Refresh();
             }
         }
@@ -1327,19 +1601,47 @@ namespace AHU.CampusNetwork.Tray
 
         internal static void Refresh() { if (statusWindow != null) RefreshStatus(statusWindow); else MonitorWorkerBackground(); }
 
+        internal static int GetConfiguredUiRefreshSeconds(Dictionary<string, object> config = null)
+        {
+            try
+            {
+                var cfg = config ?? TryReadConfigDictionary();
+                if (cfg != null && cfg.ContainsKey("app"))
+                {
+                    var app = cfg["app"] as Dictionary<string, object>;
+                    if (app != null && app.ContainsKey("uiRefreshIntervalSeconds") && app["uiRefreshIntervalSeconds"] != null)
+                    {
+                        int val = Convert.ToInt32(app["uiRefreshIntervalSeconds"], CultureInfo.InvariantCulture);
+                        if (val >= 2 && val <= 60) return val;
+                    }
+                }
+            }
+            catch { }
+            return 5;
+        }
+
+        internal static void ApplyUiRefreshInterval(Dictionary<string, object> config)
+        {
+            int seconds = GetConfiguredUiRefreshSeconds(config);
+            TimeSpan next = TimeSpan.FromSeconds(seconds);
+            if (refreshTimer != null && refreshTimer.Interval != next) refreshTimer.Interval = next;
+            if (activityWindow != null) activityWindow.UpdateRefreshIntervalSeconds(seconds);
+        }
+
         private static void MonitorWorkerBackground()
         {
             try
             {
+                var config = TryReadConfigDictionary();
+                ApplyUiRefreshInterval(config);
                 if (!File.Exists(statePath))
                 {
                     UpdateTrayTooltip("校园网助手 - 后台自动连接未运行");
                     return;
                 }
                 var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
-                var config = TryReadConfigDictionary();
                 var cred = ReadSavedCredentialSummary(root);
-                string note = MonitorWorker(state);
+                string note = MonitorWorker(state, config);
                 var vm = BuildStatusViewModel(state, true, true, cred, config, note, root);
                 UpdateTrayTooltip(vm.TrayTooltipText);
                 NotifyAuthIfNeeded(state);
@@ -1599,6 +1901,60 @@ namespace AHU.CampusNetwork.Tray
             return DateTime.MinValue;
         }
 
+        private static int ReadHeartbeatIntervalFromFile(string expectedInstanceId)
+        {
+            if (String.IsNullOrEmpty(expectedInstanceId) || !File.Exists(heartbeatPath)) return 0;
+            try
+            {
+                var hb = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(heartbeatPath));
+                if (GetString(hb, "instanceId") == expectedInstanceId)
+                {
+                    int sec = GetInt(hb, "heartbeatIntervalSeconds");
+                    if (sec >= 5 && sec <= 60) return sec;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        internal static int GetEffectiveHeartbeatSeconds(Dictionary<string, object> state, Dictionary<string, object> config)
+        {
+            int effective = 0;
+            if (config != null && config.ContainsKey("worker"))
+            {
+                var w = config["worker"] as Dictionary<string, object>;
+                if (w != null && w.ContainsKey("heartbeatIntervalSeconds") && w["heartbeatIntervalSeconds"] != null)
+                {
+                    try
+                    {
+                        int cfgSec = Convert.ToInt32(w["heartbeatIntervalSeconds"], CultureInfo.InvariantCulture);
+                        if (cfgSec >= 5 && cfgSec <= 60) effective = Math.Max(effective, cfgSec);
+                    }
+                    catch { }
+                }
+            }
+            if (state != null)
+            {
+                int stateSec = GetInt(state, "heartbeatIntervalSeconds");
+                if (stateSec >= 5 && stateSec <= 60) effective = Math.Max(effective, stateSec);
+                int fileSec = ReadHeartbeatIntervalFromFile(GetString(state, "instanceId"));
+                if (fileSec >= 5 && fileSec <= 60) effective = Math.Max(effective, fileSec);
+            }
+            return effective > 0 ? effective : 15;
+        }
+
+        internal static double GetHeartbeatStaleThresholdSeconds(Dictionary<string, object> state, Dictionary<string, object> config)
+        {
+            int hbSec = GetEffectiveHeartbeatSeconds(state, config);
+            return Math.Max(30.0, (hbSec * 3.0) + 10.0);
+        }
+
+        internal static double GetWakeGraceSeconds(Dictionary<string, object> state, Dictionary<string, object> config)
+        {
+            int hbSec = GetEffectiveHeartbeatSeconds(state, config);
+            return Math.Max(30.0, (hbSec * 2.0) + 10.0);
+        }
+
         private static DateTime ReadLatestHeartbeatUtc(Dictionary<string, object> state)
         {
             DateTime hb1 = ParseUtcOrMin(GetString(state, "heartbeatUtc"));
@@ -1729,9 +2085,10 @@ namespace AHU.CampusNetwork.Tray
             tech.Add("安装目录：" + rootPath);
             vm.TechnicalDetailsText = String.Join("\n", tech);
 
-            // Check whether background service is stopped or dead
+            // Check whether background service is stopped or dead (adaptive to configured heartbeat interval)
             bool processAlive = ProcessIdentityMatches(state);
-            bool heartbeatStale = latestHb != DateTime.MinValue && (DateTime.UtcNow - latestHb).TotalSeconds > 35;
+            double staleThreshold = GetHeartbeatStaleThresholdSeconds(state, config);
+            bool heartbeatStale = latestHb != DateTime.MinValue && (DateTime.UtcNow - latestHb).TotalSeconds > (staleThreshold + 5.0);
 
             if (!running || lastCmdOutcome == "Stopped")
             {
@@ -1951,6 +2308,7 @@ namespace AHU.CampusNetwork.Tray
             {
                 var cred = ReadSavedCredentialSummary(root);
                 var config = TryReadConfigDictionary();
+                ApplyUiRefreshInterval(config);
                 if (!File.Exists(statePath))
                 {
                     var vmMissing = BuildStatusViewModel(null, false, true, cred, config, "", root);
@@ -1960,7 +2318,7 @@ namespace AHU.CampusNetwork.Tray
                     return;
                 }
                 var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
-                string monitorNote = MonitorWorker(state);
+                string monitorNote = MonitorWorker(state, config);
                 var vm = BuildStatusViewModel(state, true, true, cred, config, monitorNote, root);
                 target.ApplyViewModel(vm);
                 target.RefreshDiagnosticsPreview();
@@ -2064,47 +2422,56 @@ namespace AHU.CampusNetwork.Tray
             catch { return false; }
         }
 
-        private static bool InWakeGrace(Dictionary<string, object> state, DateTime now)
+        private static bool InWakeGrace(Dictionary<string, object> state, DateTime now, Dictionary<string, object> config)
         {
             DateTime wake = ParseUtcOrMin(GetString(state, "lastWakeUtc"));
             if (localLastWakeUtc > wake) wake = localLastWakeUtc;
-            return wake != DateTime.MinValue && (now - wake).TotalSeconds >= 0 && (now - wake).TotalSeconds <= 30;
+            double wakeGrace = GetWakeGraceSeconds(state, config);
+            return wake != DateTime.MinValue && (now - wake).TotalSeconds >= 0 && (now - wake).TotalSeconds <= wakeGrace;
         }
 
-        internal static bool ShouldRestartWorker(Dictionary<string, object> state, DateTime heartbeat, DateTime now)
+        internal static bool ShouldRestartWorker(Dictionary<string, object> state, DateTime heartbeat, DateTime now, Dictionary<string, object> config = null)
         {
             if (state == null || !Convert.ToBoolean(state["running"])) return false;
             if (GetString(state, "lastCommandOutcome") == "Stopped") return false;
-            if (InWakeGrace(state, now)) return false;
+            Dictionary<string, object> cfg = config;
+            if (cfg == null)
+            {
+                try { cfg = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath)); }
+                catch { return false; }
+            }
+            if (InWakeGrace(state, now, cfg)) return false;
             try
             {
-                var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
-                if (!Convert.ToBoolean(((Dictionary<string, object>)config["worker"])["enabled"])) return false;
+                if (!Convert.ToBoolean(((Dictionary<string, object>)cfg["worker"])["enabled"])) return false;
             }
             catch { return false; }
             if (ProcessIdentityMatches(state)) return false;
-            if (heartbeat == DateTime.MinValue || (now - heartbeat.ToUniversalTime()).TotalSeconds <= 30) return false;
+            double staleThreshold = GetHeartbeatStaleThresholdSeconds(state, cfg);
+            if (heartbeat == DateTime.MinValue || (now - heartbeat.ToUniversalTime()).TotalSeconds <= staleThreshold) return false;
             restartHistory.RemoveAll(t => (now - t).TotalMinutes > 10);
             return restartHistory.Count < 3;
         }
 
-        private static string MonitorWorker(Dictionary<string, object> state)
+        private static string MonitorWorker(Dictionary<string, object> state, Dictionary<string, object> config = null)
         {
             DateTime now = DateTime.UtcNow;
             DateTime heartbeat = ReadLatestHeartbeatUtc(state);
+            Dictionary<string, object> cfg = config ?? TryReadConfigDictionary();
+            double staleThreshold = GetHeartbeatStaleThresholdSeconds(state, cfg);
             if (!Convert.ToBoolean(state["running"])) return "后台自动连接已停止，不自动重启。";
             if (GetString(state, "lastCommandOutcome") == "Stopped") return "已确认停止，不自动重启。";
-            if (InWakeGrace(state, now)) return "系统刚从休眠唤醒，正在等待网络恢复。";
-            if (ShouldRestartWorker(state, heartbeat, now))
+            if (InWakeGrace(state, now, cfg)) return "系统刚从休眠唤醒，正在等待网络恢复。";
+            if (ShouldRestartWorker(state, heartbeat, now, cfg))
             {
                 restartHistory.Add(now);
                 StartWorker();
                 return "检测到后台服务意外退出，已自动重新启动（10 分钟内第 " + restartHistory.Count + "/3 次）。";
             }
             restartHistory.RemoveAll(t => (now - t).TotalMinutes > 10);
-            if (!ProcessIdentityMatches(state) && heartbeat != DateTime.MinValue && (now - heartbeat).TotalSeconds > 30 && restartHistory.Count >= 3)
+            if (!ProcessIdentityMatches(state) && heartbeat != DateTime.MinValue && (now - heartbeat).TotalSeconds > staleThreshold && restartHistory.Count >= 3)
                 return "后台自动连接服务多次异常退出，已暂停自动重启（3/3）。请展开“故障排查”查看日志后手动启动。";
-            if (heartbeat != DateTime.MinValue && (now - heartbeat).TotalSeconds > 30)
+            if (heartbeat != DateTime.MinValue && (now - heartbeat).TotalSeconds > staleThreshold)
                 return "后台自动连接服务长时间未响应，请稍候或检查网络状态。";
             return "后台服务运行正常。";
         }
@@ -2792,8 +3159,10 @@ namespace AHU.CampusNetwork.Tray
         private readonly Button detectButton;
         private readonly Button loginButton;
         private readonly Button wifiRetryButton;
-        private readonly Button accountButton;
-        private readonly Button settingsButton;
+        internal readonly Button AccountButton;
+        internal readonly Button IntervalsButton;
+        internal readonly Button SettingsButton;
+        internal readonly WrapPanel ActionWrapPanel;
         private readonly Button autoConnectActionButton;
         private readonly Border autoDot;
         private readonly Border accountDot;
@@ -2817,7 +3186,7 @@ namespace AHU.CampusNetwork.Tray
         public StatusWindow(string root)
         {
             this.root = root;
-            UiTheme.ApplyWindowDefaults(this, "AHU 校园网助手", 680, 520, 520, 420);
+            UiTheme.ApplyWindowDefaults(this, "AHU 校园网助手", 740, 540, 480, 420);
             ResizeMode = ResizeMode.CanResize;
 
             var page = new StackPanel { Margin = new Thickness(20, 18, 20, 20) };
@@ -2892,40 +3261,54 @@ namespace AHU.CampusNetwork.Tray
             };
             heroBody.Children.Add(busyBanner);
 
-            // Primary / Secondary Action Bar
-            var actionWrap = new WrapPanel { Orientation = Orientation.Horizontal };
+            // Primary / Secondary Action Bar (compact spacing + WrapPanel for narrow/high-DPI safety)
+            ActionWrapPanel = new WrapPanel { Orientation = Orientation.Horizontal };
+            Thickness actionPadding = new Thickness(11, 6, 11, 6);
             detectButton = UiTheme.CreatePrimaryButton("检测校园网");
-            detectButton.Margin = new Thickness(0, 0, 8, 8);
+            detectButton.Padding = actionPadding;
+            detectButton.Margin = new Thickness(0, 0, 6, 6);
             detectButton.Click += (s, e) => RunAsyncCommand("Detect", "正在检测校园网状态，请稍候...");
 
             loginButton = UiTheme.CreateSecondaryButton("登录校园网");
-            loginButton.Margin = new Thickness(0, 0, 8, 8);
+            loginButton.Padding = actionPadding;
+            loginButton.Margin = new Thickness(0, 0, 6, 6);
             loginButton.ToolTip = "使用已保存的账号密码在学校认证页登录一次。即使已在线也会提交。";
             loginButton.Click += (s, e) => RunAsyncCommand("Authenticate", "正在打开学校认证页并填写账号密码…");
 
             wifiRetryButton = UiTheme.CreateSecondaryButton("重试校园 Wi-Fi");
-            wifiRetryButton.Margin = new Thickness(0, 0, 8, 8);
+            wifiRetryButton.Padding = actionPadding;
+            wifiRetryButton.Margin = new Thickness(0, 0, 6, 6);
             wifiRetryButton.Click += (s, e) => RunAsyncCommand("ReconnectWifi", "正在重试连接校园 Wi-Fi，请稍候...");
 
-            accountButton = UiTheme.CreateSecondaryButton("账号管理");
-            accountButton.Margin = new Thickness(0, 0, 8, 8);
-            accountButton.Click += (s, e) => Program.OpenCredentialDialog(this);
+            AccountButton = UiTheme.CreateSecondaryButton("账号管理");
+            AccountButton.Padding = actionPadding;
+            AccountButton.Margin = new Thickness(0, 0, 6, 6);
+            AccountButton.Click += (s, e) => Program.OpenCredentialDialog(this);
 
-            settingsButton = UiTheme.CreateSecondaryButton("设置");
-            settingsButton.Margin = new Thickness(0, 0, 8, 8);
-            settingsButton.Click += (s, e) => Program.OpenSettingsDialog(this);
+            IntervalsButton = UiTheme.CreateSecondaryButton("检测间隔");
+            IntervalsButton.Padding = actionPadding;
+            IntervalsButton.Margin = new Thickness(0, 0, 6, 6);
+            IntervalsButton.ToolTip = "设置 Wi-Fi、校园网检测与自动恢复的频率及高级超时参数。";
+            IntervalsButton.Click += (s, e) => Program.OpenIntervalsDialog(this);
+
+            SettingsButton = UiTheme.CreateSecondaryButton("设置");
+            SettingsButton.Padding = actionPadding;
+            SettingsButton.Margin = new Thickness(0, 0, 6, 6);
+            SettingsButton.Click += (s, e) => Program.OpenSettingsDialog(this);
 
             RefreshButton = UiTheme.CreateSecondaryButton("刷新");
-            RefreshButton.Margin = new Thickness(0, 0, 0, 8);
+            RefreshButton.Padding = actionPadding;
+            RefreshButton.Margin = new Thickness(0, 0, 0, 6);
             RefreshButton.Click += (s, e) => Program.RefreshStatus(this);
 
-            actionWrap.Children.Add(detectButton);
-            actionWrap.Children.Add(loginButton);
-            actionWrap.Children.Add(wifiRetryButton);
-            actionWrap.Children.Add(accountButton);
-            actionWrap.Children.Add(settingsButton);
-            actionWrap.Children.Add(RefreshButton);
-            heroBody.Children.Add(actionWrap);
+            ActionWrapPanel.Children.Add(detectButton);
+            ActionWrapPanel.Children.Add(loginButton);
+            ActionWrapPanel.Children.Add(wifiRetryButton);
+            ActionWrapPanel.Children.Add(AccountButton);
+            ActionWrapPanel.Children.Add(IntervalsButton);
+            ActionWrapPanel.Children.Add(SettingsButton);
+            ActionWrapPanel.Children.Add(RefreshButton);
+            heroBody.Children.Add(ActionWrapPanel);
 
             heroGrid.Children.Add(heroBody);
             page.Children.Add(UiTheme.CreateCard(heroGrid, new Thickness(18, 16, 18, 12), new Thickness(0, 0, 0, 12)));
@@ -3278,11 +3661,13 @@ namespace AHU.CampusNetwork.Tray
 
     internal sealed class SettingsWindow : Window
     {
+        private readonly string root;
         internal readonly Dictionary<string, Control> Controls = new Dictionary<string, Control>();
         internal readonly ComboBox Profiles;
-        internal readonly ComboBox AutoEnableDelayPreset;
-        internal readonly StackPanel AutoEnableDelayCustomPanel;
-        internal readonly TextBlock AutoEnableDelayHint;
+        internal readonly TextBlock IntervalsSummaryText;
+        internal readonly Button OpenIntervalsButton;
+        internal readonly Button WifiIntervalsLinkButton;
+        internal readonly Button AdvancedIntervalsLinkButton;
         internal readonly Button SaveButton;
         internal readonly Button CancelButton;
         internal readonly ScrollViewer MainScrollViewer;
@@ -3290,46 +3675,39 @@ namespace AHU.CampusNetwork.Tray
         internal readonly List<string> GroupTitles = new List<string>();
         internal readonly TextBlock ErrorText;
         internal Dictionary<string, object> ConfigValues;
+        internal readonly bool ConfigLoadedReliably;
+        internal readonly string InitialLoadError;
         private readonly bool updateRegistry;
 
         private static readonly HashSet<string> AdvancedKeys = new HashSet<string>
         {
-            "retryBaseSeconds", "retryMaxSeconds", "requestTimeoutSeconds", "networkReadyTimeoutSeconds", "retentionDays", "maxFileSizeMb"
+            "retentionDays", "maxFileSizeMb"
         };
 
         public SettingsWindow(string root, bool updateRegistry = true)
         {
+            this.root = root;
             this.updateRegistry = updateRegistry;
-            UiTheme.ApplyWindowDefaults(this, "设置 - AHU 校园网助手", 600, 660, 480, 460);
+            UiTheme.ApplyWindowDefaults(this, "设置 - AHU 校园网助手", 600, 640, 480, 460);
             ResizeMode = ResizeMode.CanResize;
 
-            var values = new Dictionary<string, object>();
-            try
-            {
-                string cfgFile = Path.Combine(root, "config.json");
-                if (File.Exists(cfgFile))
-                    values = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Program.ReadTextShared(cfgFile)) ?? new Dictionary<string, object>();
-            }
-            catch { }
-
-            var worker = (values.ContainsKey("worker") && values["worker"] is Dictionary<string, object>)
-                ? (Dictionary<string, object>)values["worker"] : new Dictionary<string, object>();
-            var app = (values.ContainsKey("app") && values["app"] is Dictionary<string, object>)
-                ? (Dictionary<string, object>)values["app"] : new Dictionary<string, object>();
-            var logging = (values.ContainsKey("logging") && values["logging"] is Dictionary<string, object>)
-                ? (Dictionary<string, object>)values["logging"] : new Dictionary<string, object>();
-            values["worker"] = worker;
-            values["app"] = app;
-            values["logging"] = logging;
+            bool initialExisted;
+            Dictionary<string, object> values;
+            string initialLoadError;
+            bool loadedOk = TryLoadExistingConfig(root, out initialExisted, out values, out initialLoadError);
+            ConfigLoadedReliably = loadedOk;
+            InitialLoadError = loadedOk ? null : (initialLoadError + " 为防止默认值覆盖原有设置，已禁止保存；请关闭并在恢复配置后重新打开窗口。");
+            if (!loadedOk)
+                values = new Dictionary<string, object>();
+            var worker = EnsureSection(values, "worker");
+            var app = EnsureSection(values, "app");
+            var logging = EnsureSection(values, "logging");
+            if (!loadedOk)
+                values["__unreliableLoadError"] = InitialLoadError;
             ConfigValues = values;
 
             var defaults = new Dictionary<string, object>
             {
-                { "checkIntervalSeconds", 30 },
-                { "retryBaseSeconds", 60 },
-                { "retryMaxSeconds", 900 },
-                { "requestTimeoutSeconds", 10 },
-                { "networkReadyTimeoutSeconds", 120 },
                 { "retentionDays", 14 },
                 { "maxFileSizeMb", 5 }
             };
@@ -3403,7 +3781,34 @@ namespace AHU.CampusNetwork.Tray
             autoLoginStack.Children.Add(UiTheme.CreateSectionTitle("自动登录"));
             addBool(autoLoginStack, "enabled", "开启后台自动登录", "检测到校园网离线且无法上网时，自动尝试登录。", worker, true);
             addBool(autoLoginStack, "checkAfterResume", "电脑唤醒后立即检测校园网", "从睡眠或休眠恢复后主动检查一次网络状态。", worker, true);
-            addNumber(autoLoginStack, "checkIntervalSeconds", "常规检测间隔", "秒", "建议 30 秒，可填 15–300 秒", worker);
+
+            // Unified single entry point link for all detection/retry/timeout intervals
+            var intervalLinkGrid = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+            intervalLinkGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            intervalLinkGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            IntervalsSummaryText = UiTheme.CreateHintText("");
+            IntervalsSummaryText.VerticalAlignment = VerticalAlignment.Center;
+            IntervalsSummaryText.Margin = new Thickness(0, 0, 10, 0);
+            Grid.SetColumn(IntervalsSummaryText, 0);
+            intervalLinkGrid.Children.Add(IntervalsSummaryText);
+
+            OpenIntervalsButton = UiTheme.CreateCompactButton("打开检测间隔设置");
+            OpenIntervalsButton.VerticalAlignment = VerticalAlignment.Center;
+            OpenIntervalsButton.Click += (s, e) => OpenLinkedIntervals();
+            Grid.SetColumn(OpenIntervalsButton, 1);
+            intervalLinkGrid.Children.Add(OpenIntervalsButton);
+
+            var intervalLinkBox = new Border
+            {
+                Background = UiTheme.SubtleBg,
+                BorderBrush = UiTheme.DividerBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 6, 0, 0),
+                Child = intervalLinkGrid
+            };
+            autoLoginStack.Children.Add(intervalLinkBox);
             contentStack.Children.Add(UiTheme.CreateCard(autoLoginStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
 
             // --- Group 2: 校园 Wi-Fi ---
@@ -3441,116 +3846,22 @@ namespace AHU.CampusNetwork.Tray
             addBool(wifiStack, "autoEnableWifiWhenNoBroadband", "无宽带时自动开启 Wi-Fi",
                 "仅在开启上方自动重连、已选目标校园 Wi-Fi、未使用有线/宽带拨号且未开飞行模式时尝试开启系统 Wi-Fi 开关。", worker, false);
 
-            var delayHeader = new TextBlock
-            {
-                Text = "Wi-Fi 关闭后的自动开启时间",
-                Foreground = UiTheme.TextPrimary,
-                Margin = new Thickness(22, 6, 0, 4)
-            };
-            wifiStack.Children.Add(delayHeader);
+            var wifiTimingRow = new Grid { Margin = new Thickness(22, 6, 0, 2) };
+            wifiTimingRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            wifiTimingRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var wifiTimingHint = UiTheme.CreateHintText("自动打开 Wi-Fi 延时、Wi-Fi 检测与重试间隔已统一迁移至「检测间隔」设置。");
+            wifiTimingHint.VerticalAlignment = VerticalAlignment.Center;
+            wifiTimingHint.Margin = new Thickness(0, 0, 8, 0);
+            Grid.SetColumn(wifiTimingHint, 0);
+            wifiTimingRow.Children.Add(wifiTimingHint);
 
-            int[] delayPresets = new[] { 0, 5, 15, 30, 60 };
-            string[] delayLabels = new[] { "立即开启（0 秒）", "5 秒", "15 秒", "30 秒", "60 秒", "自定义秒数" };
-            int initialDelay = 0;
-            bool initialDelayParsed = false;
-            string initialDelayRaw = "0";
-            if (worker.ContainsKey("autoEnableWifiDelaySeconds") && worker["autoEnableWifiDelaySeconds"] != null)
-            {
-                initialDelayRaw = Convert.ToString(worker["autoEnableWifiDelaySeconds"], CultureInfo.InvariantCulture).Trim();
-                initialDelayParsed = Int32.TryParse(initialDelayRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out initialDelay);
-            }
-            else
-            {
-                initialDelayParsed = true;
-            }
-            int initialPresetIndex = initialDelayParsed ? Array.IndexOf(delayPresets, initialDelay) : -1;
-            bool isCustomDelay = initialPresetIndex < 0;
+            WifiIntervalsLinkButton = UiTheme.CreateCompactButton("调整检测间隔");
+            WifiIntervalsLinkButton.VerticalAlignment = VerticalAlignment.Center;
+            WifiIntervalsLinkButton.Click += (s, e) => OpenLinkedIntervals();
+            Grid.SetColumn(WifiIntervalsLinkButton, 1);
+            wifiTimingRow.Children.Add(WifiIntervalsLinkButton);
+            wifiStack.Children.Add(wifiTimingRow);
 
-            var delayRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(22, 0, 0, 4)
-            };
-            AutoEnableDelayPreset = new ComboBox { IsEditable = false, Width = 170 };
-            UiTheme.StyleInputControl(AutoEnableDelayPreset);
-            foreach (string label in delayLabels) AutoEnableDelayPreset.Items.Add(label);
-            AutoEnableDelayPreset.SelectedIndex = isCustomDelay ? delayPresets.Length : initialPresetIndex;
-            delayRow.Children.Add(AutoEnableDelayPreset);
-
-            var delayBox = new TextBox
-            {
-                Width = 88,
-                Text = initialDelayParsed ? initialDelay.ToString(CultureInfo.InvariantCulture) : initialDelayRaw
-            };
-            UiTheme.StyleInputControl(delayBox);
-            delayBox.VerticalAlignment = VerticalAlignment.Center;
-            Controls["autoEnableWifiDelaySeconds"] = delayBox;
-
-            AutoEnableDelayCustomPanel = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(10, 0, 0, 0),
-                Visibility = isCustomDelay ? Visibility.Visible : Visibility.Collapsed
-            };
-            AutoEnableDelayCustomPanel.Children.Add(delayBox);
-            AutoEnableDelayCustomPanel.Children.Add(new TextBlock
-            {
-                Text = "秒（0–3600）",
-                Foreground = UiTheme.TextSecondary,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(6, 0, 0, 0)
-            });
-            delayRow.Children.Add(AutoEnableDelayCustomPanel);
-            wifiStack.Children.Add(delayRow);
-
-            AutoEnableDelayPreset.SelectionChanged += (s, e) =>
-            {
-                int idx = AutoEnableDelayPreset.SelectedIndex;
-                if (idx >= 0 && idx < delayPresets.Length)
-                {
-                    delayBox.Text = delayPresets[idx].ToString(CultureInfo.InvariantCulture);
-                    AutoEnableDelayCustomPanel.Visibility = Visibility.Collapsed;
-                }
-                else
-                {
-                    AutoEnableDelayCustomPanel.Visibility = Visibility.Visible;
-                    if (IsLoaded && delayBox.IsEnabled)
-                    {
-                        delayBox.Focus();
-                        delayBox.SelectAll();
-                    }
-                }
-            };
-
-            AutoEnableDelayHint = UiTheme.CreateHintText("");
-            AutoEnableDelayHint.Margin = new Thickness(22, 0, 0, 6);
-            wifiStack.Children.Add(AutoEnableDelayHint);
-
-            Action refreshAutoEnableDelayUi = () =>
-            {
-                bool reconnectOn = ((CheckBox)Controls["reconnectWifi"]).IsChecked == true;
-                bool autoEnableOn = ((CheckBox)Controls["autoEnableWifiWhenNoBroadband"]).IsChecked == true;
-                bool active = reconnectOn && autoEnableOn;
-                AutoEnableDelayPreset.IsEnabled = active;
-                delayBox.IsEnabled = active;
-                if (active)
-                {
-                    AutoEnableDelayHint.Text = "检测到 Wi-Fi 软件开关关闭且无有线/拨号宽带时，按此时间自动尝试开启。设为“立即开启”会在同一轮直接请求开启，自定义范围 0–3600 秒。";
-                }
-                else if (!reconnectOn)
-                {
-                    AutoEnableDelayHint.Text = "需先勾选上方“断网时自动尝试连接校园 Wi-Fi”和“无宽带时自动开启 Wi-Fi”后生效；当前已保留设置值。";
-                }
-                else
-                {
-                    AutoEnableDelayHint.Text = "需先勾选上方“无宽带时自动开启 Wi-Fi”后生效；当前已保留设置值。";
-                }
-            };
-            ((CheckBox)Controls["reconnectWifi"]).Checked += (s, e) => refreshAutoEnableDelayUi();
-            ((CheckBox)Controls["reconnectWifi"]).Unchecked += (s, e) => refreshAutoEnableDelayUi();
-            ((CheckBox)Controls["autoEnableWifiWhenNoBroadband"]).Checked += (s, e) => refreshAutoEnableDelayUi();
-            ((CheckBox)Controls["autoEnableWifiWhenNoBroadband"]).Unchecked += (s, e) => refreshAutoEnableDelayUi();
-            refreshAutoEnableDelayUi();
             contentStack.Children.Add(UiTheme.CreateCard(wifiStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
 
             // --- Group 3: 启动与通知 ---
@@ -3567,18 +3878,30 @@ namespace AHU.CampusNetwork.Tray
             // --- Group 4: 高级选项（默认折叠） ---
             GroupTitles.Add("高级选项");
             var advStack = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-            addNumber(advStack, "retryBaseSeconds", "失败后首次重试等待", "秒", "默认 60 秒，范围 1–86400 秒（不可大于最长等待）", worker);
-            addNumber(advStack, "retryMaxSeconds", "连续失败最长重试等待", "秒", "默认 900 秒，范围 1–86400 秒", worker);
-            addNumber(advStack, "requestTimeoutSeconds", "单次网络请求超时", "秒", "默认 10 秒，范围 1–60 秒", worker);
-            addNumber(advStack, "networkReadyTimeoutSeconds", "系统登录后等待网络就绪上限", "秒", "默认 120 秒，范围 1–3600 秒", worker);
             addNumber(advStack, "retentionDays", "运行日志保留天数", "天", "默认 14 天，范围 1–365 天", logging);
             addNumber(advStack, "maxFileSizeMb", "单个日志文件大小上限", "MB", "默认 5 MB，范围 1–100 MB", logging);
+
+            var advLinkRow = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+            advLinkRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            advLinkRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var advLinkHint = UiTheme.CreateHintText("失败重试上限、请求超时、开机网络等待、心跳与界面刷新已统一归入「检测间隔」。");
+            advLinkHint.VerticalAlignment = VerticalAlignment.Center;
+            advLinkHint.Margin = new Thickness(0, 0, 8, 0);
+            Grid.SetColumn(advLinkHint, 0);
+            advLinkRow.Children.Add(advLinkHint);
+
+            AdvancedIntervalsLinkButton = UiTheme.CreateCompactButton("前往检测间隔");
+            AdvancedIntervalsLinkButton.VerticalAlignment = VerticalAlignment.Center;
+            AdvancedIntervalsLinkButton.Click += (s, e) => OpenLinkedIntervals();
+            Grid.SetColumn(AdvancedIntervalsLinkButton, 1);
+            advLinkRow.Children.Add(AdvancedIntervalsLinkButton);
+            advStack.Children.Add(advLinkRow);
 
             AdvancedExpander = new Expander
             {
                 Header = new TextBlock
                 {
-                    Text = "高级选项（重试间隔、超时与日志）",
+                    Text = "高级选项（日志保留与大小）",
                     FontSize = 13.5,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = UiTheme.TextPrimary
@@ -3587,6 +3910,8 @@ namespace AHU.CampusNetwork.Tray
                 Content = advStack
             };
             contentStack.Children.Add(UiTheme.CreateCard(AdvancedExpander, new Thickness(16, 12, 16, 12), new Thickness(0, 0, 0, 4)));
+
+            RefreshIntervalsSummary();
 
             // --- Root Layout: Scrollable body + Fixed bottom action bar ---
             var rootGrid = new Grid();
@@ -3609,7 +3934,8 @@ namespace AHU.CampusNetwork.Tray
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 8),
-                Visibility = Visibility.Collapsed
+                Visibility = String.IsNullOrEmpty(InitialLoadError) ? Visibility.Collapsed : Visibility.Visible,
+                Text = InitialLoadError ?? ""
             };
             footerPanel.Children.Add(ErrorText);
 
@@ -3623,6 +3949,7 @@ namespace AHU.CampusNetwork.Tray
             SaveButton = UiTheme.CreatePrimaryButton("保存设置");
             SaveButton.IsDefault = true;
             SaveButton.MinWidth = 100;
+            SaveButton.IsEnabled = ConfigLoadedReliably;
             SaveButton.Click += (s, e) =>
             {
                 string badKey;
@@ -3646,8 +3973,6 @@ namespace AHU.CampusNetwork.Tray
                     ErrorText.Visibility = Visibility.Visible;
                     if (!String.IsNullOrEmpty(badKey) && AdvancedKeys.Contains(badKey))
                         AdvancedExpander.IsExpanded = true;
-                    if (badKey == "autoEnableWifiDelaySeconds")
-                        AutoEnableDelayCustomPanel.Visibility = Visibility.Visible;
                     if (!String.IsNullOrEmpty(badKey) && Controls.ContainsKey(badKey))
                     {
                         Controls[badKey].Focus();
@@ -3673,6 +3998,165 @@ namespace AHU.CampusNetwork.Tray
             Content = rootGrid;
         }
 
+        private void OpenLinkedIntervals()
+        {
+            Program.OpenIntervalsDialog(this);
+            RefreshIntervalsSummary();
+        }
+
+        internal void RefreshIntervalsSummary()
+        {
+            bool existed;
+            Dictionary<string, object> latest;
+            string loadErr;
+            if (!TryLoadExistingConfig(root, out existed, out latest, out loadErr))
+            {
+                IntervalsSummaryText.Text = "现有配置文件暂时无法读取或格式异常，请先检查 config.json 后再调整检测间隔。";
+                return;
+            }
+            var w = EnsureSection(latest, "worker");
+            string modeLabel = IntervalsWindow.FormatPresetLabel(IntervalsWindow.ResolvePresetFromWorker(w));
+            int campusSec = IntervalsWindow.ReadIntOrDefault(w, "checkIntervalSeconds", 30);
+            int internetSec = IntervalsWindow.ReadIntOrDefault(w, "internetCheckSeconds", 180);
+            int delaySec = IntervalsWindow.ReadIntOrDefault(w, "autoEnableWifiDelaySeconds", 0);
+            IntervalsSummaryText.Text = "检测频率与超时已统一到「检测间隔」：当前为" + modeLabel +
+                "（校园网 " + campusSec + " 秒 / 外网 " + internetSec + " 秒 / 自动开 Wi-Fi 延时 " + delaySec + " 秒）。";
+        }
+
+        internal static bool TryLoadExistingConfig(string rootPath, out bool existed, out Dictionary<string, object> parsed, out string error)
+        {
+            existed = false;
+            parsed = null;
+            error = null;
+            string cfgFile = Path.Combine(rootPath, "config.json");
+            if (Directory.Exists(cfgFile))
+            {
+                existed = true;
+                error = "配置文件路径异常（不是文件），为避免覆盖原有设置已取消保存。";
+                return false;
+            }
+            if (!File.Exists(cfgFile))
+            {
+                existed = false;
+                parsed = new Dictionary<string, object>();
+                return true;
+            }
+            existed = true;
+            string text;
+            try
+            {
+                text = Program.ReadTextShared(cfgFile);
+            }
+            catch
+            {
+                error = "无法读取现有配置文件（可能正被其他程序占用或无访问权限），为避免覆盖原有设置与自动登录开关已取消保存，请稍后重试。";
+                return false;
+            }
+            if (String.IsNullOrWhiteSpace(text))
+            {
+                error = "现有配置文件为空或损坏，为避免覆盖原有设置与自动登录开关已取消保存，请检查 config.json 后重试。";
+                return false;
+            }
+            try
+            {
+                object rawObj = new JavaScriptSerializer().DeserializeObject(text);
+                var dict = rawObj as Dictionary<string, object>;
+                if (dict == null)
+                {
+                    error = "现有配置文件格式无效，为避免覆盖原有设置与自动登录开关已取消保存，请检查 config.json 后重试。";
+                    return false;
+                }
+                object svObj;
+                if (!dict.TryGetValue("schemaVersion", out svObj) || svObj == null)
+                {
+                    error = "现有配置文件缺少有效的 schemaVersion，为避免覆盖原有设置已取消保存。";
+                    return false;
+                }
+                int sv;
+                if (svObj is int) sv = (int)svObj;
+                else if (svObj is long && (long)svObj >= Int32.MinValue && (long)svObj <= Int32.MaxValue) sv = (int)(long)svObj;
+                else
+                {
+                    error = "现有配置文件 schemaVersion 必须为整数 1，为避免覆盖原有设置已取消保存。";
+                    return false;
+                }
+                if (sv != 1)
+                {
+                    error = "现有配置文件版本不受支持，为避免覆盖原有设置已取消保存。";
+                    return false;
+                }
+                object workerObj;
+                if (!dict.TryGetValue("worker", out workerObj) || !(workerObj is Dictionary<string, object>))
+                {
+                    error = "现有配置文件缺少有效的 worker 配置段，为避免覆盖原有设置与自动登录开关已取消保存。";
+                    return false;
+                }
+                object appObj;
+                if (dict.TryGetValue("app", out appObj) && !(appObj is Dictionary<string, object>))
+                {
+                    error = "现有配置文件 app 配置段格式无效，为避免覆盖原有设置已取消保存。";
+                    return false;
+                }
+                object logObj;
+                if (dict.TryGetValue("logging", out logObj) && !(logObj is Dictionary<string, object>))
+                {
+                    error = "现有配置文件 logging 配置段格式无效，为避免覆盖原有设置已取消保存。";
+                    return false;
+                }
+                parsed = dict;
+                return true;
+            }
+            catch
+            {
+                error = "现有配置文件损坏或 JSON 解析失败，为避免覆盖原有设置与自动登录开关已取消保存，请检查 config.json 后重试。";
+                return false;
+            }
+        }
+
+        internal static Dictionary<string, object> LoadConfigDictionaryOrEmpty(string rootPath)
+        {
+            bool existed;
+            Dictionary<string, object> parsed;
+            string ignored;
+            return TryLoadExistingConfig(rootPath, out existed, out parsed, out ignored) && parsed != null
+                ? parsed : new Dictionary<string, object>();
+        }
+
+        internal static Dictionary<string, object> EnsureSection(Dictionary<string, object> rootDict, string name)
+        {
+            object existing;
+            if (rootDict.TryGetValue(name, out existing) && existing is Dictionary<string, object>)
+                return (Dictionary<string, object>)existing;
+            var created = new Dictionary<string, object>();
+            rootDict[name] = created;
+            return created;
+        }
+
+        internal static void WriteValidatedConfigAtomic(string rootPath, Dictionary<string, object> values)
+        {
+            string path = Path.Combine(rootPath, "config.json");
+            string candidatePath = Path.Combine(rootPath, ".config-candidate-" + Guid.NewGuid().ToString("N") + ".json");
+            string json = new JavaScriptSerializer().Serialize(values);
+            Runspace rs;
+            using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
+            {
+                try
+                {
+                    ps.AddScript("$storage = Import-Module " + Program.PsQuote(Path.Combine(rootPath, "CampusStorage.psm1")) + " -PassThru -Force; " +
+                        "$configModule = Import-Module " + Program.PsQuote(Path.Combine(rootPath, "CampusConfig.psm1")) + " -PassThru -Force; " +
+                        "$candidate = " + Program.PsQuote(json) + " | ConvertFrom-Json; " +
+                        "[IO.File]::WriteAllText(" + Program.PsQuote(candidatePath) + ", " + Program.PsQuote(json) + ", [Text.UTF8Encoding]::new($false)); " +
+                        "$check = & $configModule { param($Path) Get-CampusConfig $Path } " + Program.PsQuote(candidatePath) + "; " +
+                        "if ($check.State -ne 'Valid') { throw ('Invalid configuration: ' + $check.Failure) }; " +
+                        "& $storage { param($Path, $Value) Write-CampusAtomicJson $Path $Value } " + Program.PsQuote(path) + " $candidate");
+                    ps.Invoke();
+                    if (ps.HadErrors) throw new InvalidOperationException(String.Join("; ", ps.Streams.Error.Select(e => e.Exception.GetBaseException().Message)));
+                }
+                finally { rs.Dispose(); try { if (File.Exists(candidatePath)) File.Delete(candidatePath); } catch { } }
+            }
+            AHU.CampusNetwork.CampusWindowsEventSource.PulseSignal("Config", path);
+        }
+
         private static string ValidateNumericField(Dictionary<string, Control> controls, string key, string label, int min, int max, string unit, out int parsedValue)
         {
             parsedValue = 0;
@@ -3693,34 +4177,19 @@ namespace AHU.CampusNetwork.Tray
         internal static string Save(string root, Dictionary<string, object> values, Dictionary<string, Control> controls, ComboBox profiles, bool updateRegistry, out string invalidKey)
         {
             invalidKey = null;
+            if (values != null && values.ContainsKey("__unreliableLoadError"))
+            {
+                string initialErr = Convert.ToString(values["__unreliableLoadError"]);
+                return String.IsNullOrWhiteSpace(initialErr)
+                    ? "打开设置窗口时未能可靠读取现有配置，为防止默认值覆盖原配置已禁止保存，请关闭后重新打开窗口。"
+                    : initialErr;
+            }
+            Mutex saveMutex = null;
+            bool locked = false;
             try
             {
-                int checkInterval, retryBase, retryMax, reqTimeout, netReadyTimeout, retentionDays, maxFileSizeMb, autoEnableDelay;
+                int retentionDays, maxFileSizeMb;
                 string err;
-
-                err = ValidateNumericField(controls, "checkIntervalSeconds", "常规检测间隔", 15, 300, "秒", out checkInterval);
-                if (err != null) { invalidKey = "checkIntervalSeconds"; return err; }
-
-                err = ValidateNumericField(controls, "autoEnableWifiDelaySeconds", "Wi-Fi 关闭后的自动开启时间", 0, 3600, "秒", out autoEnableDelay);
-                if (err != null) { invalidKey = "autoEnableWifiDelaySeconds"; return err; }
-
-                err = ValidateNumericField(controls, "retryBaseSeconds", "失败后首次重试等待", 1, 86400, "秒", out retryBase);
-                if (err != null) { invalidKey = "retryBaseSeconds"; return err; }
-
-                err = ValidateNumericField(controls, "retryMaxSeconds", "连续失败最长重试等待", 1, 86400, "秒", out retryMax);
-                if (err != null) { invalidKey = "retryMaxSeconds"; return err; }
-
-                if (controls.ContainsKey("retryBaseSeconds") && controls.ContainsKey("retryMaxSeconds") && retryMax < retryBase)
-                {
-                    invalidKey = "retryMaxSeconds";
-                    return "“连续失败最长重试等待”不能小于“失败后首次重试等待”。";
-                }
-
-                err = ValidateNumericField(controls, "requestTimeoutSeconds", "单次网络请求超时", 1, 60, "秒", out reqTimeout);
-                if (err != null) { invalidKey = "requestTimeoutSeconds"; return err; }
-
-                err = ValidateNumericField(controls, "networkReadyTimeoutSeconds", "系统登录后等待网络就绪上限", 1, 3600, "秒", out netReadyTimeout);
-                if (err != null) { invalidKey = "networkReadyTimeoutSeconds"; return err; }
 
                 err = ValidateNumericField(controls, "retentionDays", "运行日志保留天数", 1, 365, "天", out retentionDays);
                 if (err != null) { invalidKey = "retentionDays"; return err; }
@@ -3728,14 +4197,30 @@ namespace AHU.CampusNetwork.Tray
                 err = ValidateNumericField(controls, "maxFileSizeMb", "单个日志文件大小上限", 1, 100, "MB", out maxFileSizeMb);
                 if (err != null) { invalidKey = "maxFileSizeMb"; return err; }
 
-                var worker = (values.ContainsKey("worker") && values["worker"] is Dictionary<string, object>)
-                    ? (Dictionary<string, object>)values["worker"] : new Dictionary<string, object>();
-                var app = (values.ContainsKey("app") && values["app"] is Dictionary<string, object>)
-                    ? (Dictionary<string, object>)values["app"] : new Dictionary<string, object>();
-                var logging = (values.ContainsKey("logging") && values["logging"] is Dictionary<string, object>)
-                    ? (Dictionary<string, object>)values["logging"] : new Dictionary<string, object>();
+                string profileName = profiles.SelectedItem != null ? Convert.ToString(profiles.SelectedItem) : (profiles.Text ?? "");
+                if (profileName.Length > 256)
+                {
+                    invalidKey = "targetWifiProfile";
+                    return "目标校园 Wi-Fi 名称长度不能超过 256 个字符。";
+                }
 
-                var workerKeys = new HashSet<string> { "enabled", "checkIntervalSeconds", "retryBaseSeconds", "retryMaxSeconds", "requestTimeoutSeconds", "networkReadyTimeoutSeconds", "checkAfterResume", "reconnectWifi", "autoEnableWifiWhenNoBroadband", "autoEnableWifiDelaySeconds", "targetWifiProfile" };
+                saveMutex = new Mutex(false, Program.BuildRootScopedMutexName("ConfigSave", root));
+                try { locked = saveMutex.WaitOne(5000); }
+                catch (AbandonedMutexException) { locked = true; }
+                if (!locked) return "配置文件正在被保存，请稍后重试。";
+
+                // Always fail closed if an existing config.json cannot be reliably read or parsed.
+                // Never fall back to empty defaults or stale in-memory snapshots.
+                bool existed;
+                Dictionary<string, object> latest;
+                string loadErr;
+                if (!TryLoadExistingConfig(root, out existed, out latest, out loadErr))
+                    return loadErr;
+                var worker = EnsureSection(latest, "worker");
+                var app = EnsureSection(latest, "app");
+                var logging = EnsureSection(latest, "logging");
+
+                var workerKeys = new HashSet<string> { "enabled", "checkAfterResume", "reconnectWifi", "autoEnableWifiWhenNoBroadband", "targetWifiProfile" };
                 var appKeys = new HashSet<string> { "startWithWindows", "loginScriptEnabled", "startWorkerOnLaunch", "closeToTray", "showNotifications" };
                 var loggingKeys = new HashSet<string> { "retentionDays", "maxFileSizeMb" };
 
@@ -3754,41 +4239,20 @@ namespace AHU.CampusNetwork.Tray
                     else if (loggingKeys.Contains(pair.Key)) logging[pair.Key] = value;
                 }
 
-                string profileName = profiles.SelectedItem != null ? Convert.ToString(profiles.SelectedItem) : (profiles.Text ?? "");
-                if (profileName.Length > 256)
-                {
-                    invalidKey = "targetWifiProfile";
-                    return "目标校园 Wi-Fi 名称长度不能超过 256 个字符。";
-                }
-                worker["targetWifiProfile"] = profileName;
-                values["schemaVersion"] = 1;
-                values["worker"] = worker;
-                values["app"] = app;
-                values["logging"] = logging;
+                if (profiles != null && controls.Count > 0)
+                    worker["targetWifiProfile"] = profileName;
+                latest["schemaVersion"] = 1;
+                latest["worker"] = worker;
+                latest["app"] = app;
+                latest["logging"] = logging;
 
-                string path = Path.Combine(root, "config.json");
-                string candidatePath = Path.Combine(root, ".config-candidate-" + Guid.NewGuid().ToString("N") + ".json");
-                string json = new JavaScriptSerializer().Serialize(values);
-                Runspace rs;
-                using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
-                {
-                    try
-                    {
-                        ps.AddScript("$storage = Import-Module " + Program.PsQuote(Path.Combine(root, "CampusStorage.psm1")) + " -PassThru -Force; " +
-                            "$configModule = Import-Module " + Program.PsQuote(Path.Combine(root, "CampusConfig.psm1")) + " -PassThru -Force; " +
-                            "$candidate = " + Program.PsQuote(json) + " | ConvertFrom-Json; " +
-                            "[IO.File]::WriteAllText(" + Program.PsQuote(candidatePath) + ", " + Program.PsQuote(json) + ", [Text.UTF8Encoding]::new($false)); " +
-                            "$check = & $configModule { param($Path) Get-CampusConfig $Path } " + Program.PsQuote(candidatePath) + "; " +
-                            "if ($check.State -ne 'Valid') { throw ('Invalid configuration: ' + $check.Failure) }; " +
-                            "& $storage { param($Path, $Value) Write-CampusAtomicJson $Path $Value } " + Program.PsQuote(path) + " $candidate");
-                        ps.Invoke();
-                        if (ps.HadErrors) throw new InvalidOperationException(String.Join("; ", ps.Streams.Error.Select(e => e.Exception.GetBaseException().Message)));
-                    }
-                    finally { rs.Dispose(); try { if (File.Exists(candidatePath)) File.Delete(candidatePath); } catch { } }
-                }
+                WriteValidatedConfigAtomic(root, latest);
 
-                bool remember = worker.ContainsKey("reconnectWifi") && Convert.ToBoolean(worker["reconnectWifi"]);
-                new AHU.CampusNetwork.NativeCampusWlanReconnector(root).RememberTarget(remember ? profileName : "");
+                if (controls.Count > 0)
+                {
+                    bool remember = worker.ContainsKey("reconnectWifi") && Convert.ToBoolean(worker["reconnectWifi"]);
+                    new AHU.CampusNetwork.NativeCampusWlanReconnector(root).RememberTarget(remember ? profileName : "");
+                }
                 if (updateRegistry)
                 {
                     string runName = Program.ResolveRunValueName(root);
@@ -3814,6 +4278,11 @@ namespace AHU.CampusNetwork.Tray
             {
                 return TranslateSettingsSaveError(ex);
             }
+            finally
+            {
+                if (locked && saveMutex != null) { try { saveMutex.ReleaseMutex(); } catch { } }
+                if (saveMutex != null) saveMutex.Dispose();
+            }
         }
 
         private static string TranslateSettingsSaveError(Exception ex)
@@ -3824,6 +4293,703 @@ namespace AHU.CampusNetwork.Tray
             if (msg.IndexOf("Invalid configuration", StringComparison.OrdinalIgnoreCase) >= 0)
                 return "部分配置项数值超出允许范围，请检查输入后重试。";
             return Program.FormatFriendlyException(ex, "保存设置");
+        }
+    }
+
+    internal sealed class IntervalsWindow : Window
+    {
+        internal sealed class PresetValues
+        {
+            public int WifiRadio;
+            public int WifiConnect;
+            public int WiredBroadband;
+            public int CampusAuth;
+            public int Internet;
+            public double NetworkDebounce;
+            public int AutoEnableWifiDelay;
+            public int WifiRetryBase;
+            public int AuthRetryBase;
+        }
+
+        internal static readonly PresetValues PowerSavingPreset = new PresetValues
+        {
+            WifiRadio = 30, WifiConnect = 30, WiredBroadband = 60,
+            CampusAuth = 120, Internet = 600,
+            NetworkDebounce = 3.0, AutoEnableWifiDelay = 0, WifiRetryBase = 120, AuthRetryBase = 120
+        };
+
+        internal static readonly PresetValues BalancedPreset = new PresetValues
+        {
+            WifiRadio = 10, WifiConnect = 15, WiredBroadband = 30,
+            CampusAuth = 30, Internet = 180,
+            NetworkDebounce = 2.5, AutoEnableWifiDelay = 0, WifiRetryBase = 60, AuthRetryBase = 60
+        };
+
+        internal static readonly PresetValues FastPreset = new PresetValues
+        {
+            WifiRadio = 5, WifiConnect = 5, WiredBroadband = 15,
+            CampusAuth = 15, Internet = 60,
+            NetworkDebounce = 1.0, AutoEnableWifiDelay = 0, WifiRetryBase = 30, AuthRetryBase = 30
+        };
+
+        private static readonly string[] BasicOrder = new[]
+        {
+            "wifiRadioCheckSeconds", "wifiConnectCheckSeconds", "wiredBroadbandCheckSeconds",
+            "checkIntervalSeconds", "internetCheckSeconds",
+            "networkChangeDebounceSeconds", "autoEnableWifiDelaySeconds", "wifiRetryBaseSeconds", "retryBaseSeconds"
+        };
+
+        private static readonly HashSet<string> AdvancedKeys = new HashSet<string>
+        {
+            "wifiEnablePollSeconds", "wifiEnableTimeoutSeconds", "wifiRetryMaxSeconds", "retryMaxSeconds",
+            "requestTimeoutSeconds", "networkReadyTimeoutSeconds", "heartbeatIntervalSeconds", "uiRefreshIntervalSeconds"
+        };
+
+        private readonly string root;
+        private readonly Dictionary<string, string> initialLegacyValues = new Dictionary<string, string>();
+        private bool suppressPresetSwitch;
+
+        internal readonly Dictionary<string, TextBox> Controls = new Dictionary<string, TextBox>();
+        internal readonly Dictionary<string, RadioButton> PresetButtons = new Dictionary<string, RadioButton>();
+        internal readonly List<string> GroupTitles = new List<string>();
+        internal readonly List<string> BasicFieldOrder = new List<string>();
+        internal readonly TextBlock ModeHintText;
+        internal readonly Expander AdvancedExpander;
+        internal readonly ScrollViewer MainScrollViewer;
+        internal readonly Button RestoreDefaultsButton;
+        internal readonly Button CancelButton;
+        internal readonly Button SaveButton;
+        internal readonly TextBlock ErrorText;
+        internal readonly bool ConfigLoadedReliably;
+        internal readonly string InitialLoadError;
+        internal string SelectedPreset { get; private set; }
+
+        public IntervalsWindow(string root)
+        {
+            this.root = root;
+            UiTheme.ApplyWindowDefaults(this, "检测间隔 - AHU 校园网助手", 640, 680, 480, 460);
+            ResizeMode = ResizeMode.CanResize;
+
+            bool ivExisted;
+            Dictionary<string, object> loaded;
+            string ivLoadError;
+            bool ivLoadedOk = SettingsWindow.TryLoadExistingConfig(root, out ivExisted, out loaded, out ivLoadError);
+            ConfigLoadedReliably = ivLoadedOk;
+            InitialLoadError = ivLoadedOk ? null : (ivLoadError + " 为防止默认值覆盖原有设置，已禁止保存；请关闭并在恢复配置后重新打开窗口。");
+            if (!ivLoadedOk)
+                loaded = new Dictionary<string, object>();
+            var worker = SettingsWindow.EnsureSection(loaded, "worker");
+            var app = SettingsWindow.EnsureSection(loaded, "app");
+
+            var contentStack = new StackPanel { Margin = new Thickness(20, 18, 20, 14) };
+
+            // --- Mode Preset Card ---
+            var modeStack = new StackPanel();
+            modeStack.Children.Add(UiTheme.CreateSectionTitle("检测模式"));
+            var modeWrap = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 6) };
+            string radioGroupName = "IntervalPresetGroup_" + Guid.NewGuid().ToString("N");
+            Action<string, string, string> addModeOption = (key, title, desc) =>
+            {
+                var rb = new RadioButton
+                {
+                    GroupName = radioGroupName,
+                    Margin = new Thickness(0, 0, 14, 6),
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    FontSize = 13,
+                    Foreground = UiTheme.TextPrimary,
+                    Content = title,
+                    ToolTip = desc
+                };
+                rb.Checked += (s, e) =>
+                {
+                    if (suppressPresetSwitch) return;
+                    SelectedPreset = key;
+                    if (key == "powerSaving") ApplyPreset(PowerSavingPreset, "powerSaving");
+                    else if (key == "balanced") ApplyPreset(BalancedPreset, "balanced");
+                    else if (key == "fast") ApplyPreset(FastPreset, "fast");
+                    else UpdateModeHint("custom");
+                };
+                PresetButtons[key] = rb;
+                modeWrap.Children.Add(rb);
+            };
+            addModeOption("powerSaving", "节能", "更低唤醒频率，减少后台检测与网络请求");
+            addModeOption("balanced", "均衡（默认）", "兼顾响应速度与低资源占用，推荐日常使用");
+            addModeOption("fast", "快速", "更高检测频率，适合容易掉线的无线环境");
+            addModeOption("custom", "自定义", "修改任一预设参数后自动切换为自定义");
+            modeStack.Children.Add(modeWrap);
+
+            ModeHintText = UiTheme.CreateHintText("");
+            modeStack.Children.Add(ModeHintText);
+            contentStack.Children.Add(UiTheme.CreateCard(modeStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
+
+            Action<StackPanel, string, string, string, string, bool> addIntervalRow = (parent, key, label, hint, initialText, isBasic) =>
+            {
+                var rowGrid = new Grid { Margin = new Thickness(0, 6, 0, 4) };
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+
+                var labelStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+                labelStack.Children.Add(new TextBlock { Text = label, Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap });
+                if (!String.IsNullOrEmpty(hint))
+                    labelStack.Children.Add(UiTheme.CreateHintText(hint));
+                Grid.SetColumn(labelStack, 0);
+                rowGrid.Children.Add(labelStack);
+
+                var box = new TextBox { Width = 88, Text = initialText };
+                UiTheme.StyleInputControl(box);
+                box.VerticalAlignment = VerticalAlignment.Center;
+                if (isBasic)
+                {
+                    BasicFieldOrder.Add(key);
+                    box.TextChanged += (s, e) =>
+                    {
+                        if (suppressPresetSwitch) return;
+                        if (SelectedPreset != "custom")
+                        {
+                            suppressPresetSwitch = true;
+                            try
+                            {
+                                SelectedPreset = "custom";
+                                PresetButtons["custom"].IsChecked = true;
+                                UpdateModeHint("custom");
+                            }
+                            finally { suppressPresetSwitch = false; }
+                        }
+                    };
+                }
+                Grid.SetColumn(box, 1);
+                rowGrid.Children.Add(box);
+                Controls[key] = box;
+
+                var unitText = new TextBlock
+                {
+                    Text = "秒",
+                    Foreground = UiTheme.TextSecondary,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 0)
+                };
+                Grid.SetColumn(unitText, 2);
+                rowGrid.Children.Add(unitText);
+
+                parent.Children.Add(rowGrid);
+            };
+
+            // --- Group 1: 网络检测 ---
+            GroupTitles.Add("网络检测");
+            var netStack = new StackPanel();
+            netStack.Children.Add(UiTheme.CreateSectionTitle("网络检测"));
+            addIntervalRow(netStack, "wifiRadioCheckSeconds", "Wi-Fi 开关检测间隔",
+                "仅本地检查无线开关状态，不顺带请求学校或外网（2–300 秒）",
+                ReadIntOrDefault(worker, "wifiRadioCheckSeconds", BalancedPreset.WifiRadio).ToString(CultureInfo.InvariantCulture), true);
+            addIntervalRow(netStack, "wifiConnectCheckSeconds", "Wi-Fi 连接检测间隔",
+                "断网时检查无线连接与重连状态的周期（2–300 秒）",
+                ReadIntOrDefault(worker, "wifiConnectCheckSeconds", BalancedPreset.WifiConnect).ToString(CultureInfo.InvariantCulture), true);
+            addIntervalRow(netStack, "wiredBroadbandCheckSeconds", "有线及宽带检测间隔",
+                "本地检查有线网卡与宽带拨号，避免抢占正在使用的网络（5–600 秒）",
+                ReadIntOrDefault(worker, "wiredBroadbandCheckSeconds", BalancedPreset.WiredBroadband).ToString(CultureInfo.InvariantCulture), true);
+            contentStack.Children.Add(UiTheme.CreateCard(netStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
+
+            // --- Group 2: 校园网检测 ---
+            GroupTitles.Add("校园网检测");
+            var campusStack = new StackPanel();
+            campusStack.Children.Add(UiTheme.CreateSectionTitle("校园网检测"));
+            addIntervalRow(campusStack, "checkIntervalSeconds", "校园网认证状态检测间隔",
+                "检查学校认证页是否在线的常规周期（15–600 秒）",
+                ReadIntOrDefault(worker, "checkIntervalSeconds", BalancedPreset.CampusAuth).ToString(CultureInfo.InvariantCulture), true);
+            addIntervalRow(campusStack, "internetCheckSeconds", "互联网连通性检测间隔",
+                "网络稳定时复核外网连通性的周期，减少多余请求（30–3600 秒）",
+                ReadIntOrDefault(worker, "internetCheckSeconds", BalancedPreset.Internet).ToString(CultureInfo.InvariantCulture), true);
+            contentStack.Children.Add(UiTheme.CreateCard(campusStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
+
+            // --- Group 3: 自动恢复 ---
+            GroupTitles.Add("自动恢复");
+            var recoveryStack = new StackPanel();
+            recoveryStack.Children.Add(UiTheme.CreateSectionTitle("自动恢复"));
+            addIntervalRow(recoveryStack, "networkChangeDebounceSeconds", "网络变化等待时间",
+                "Wi-Fi 变化、网卡地址变更或系统唤醒后的合并防抖等待，支持小数（0.5–30 秒）",
+                FormatDouble(ReadDoubleOrDefault(worker, "networkChangeDebounceSeconds", BalancedPreset.NetworkDebounce)), true);
+            addIntervalRow(recoveryStack, "autoEnableWifiDelaySeconds", "自动打开 Wi-Fi 延时",
+                "Wi-Fi 软件关闭且无宽带时等待多久再自动开启，0 为立即开启（0–3600 秒）",
+                ReadIntOrDefault(worker, "autoEnableWifiDelaySeconds", BalancedPreset.AutoEnableWifiDelay).ToString(CultureInfo.InvariantCulture), true);
+            addIntervalRow(recoveryStack, "wifiRetryBaseSeconds", "Wi-Fi 首次失败重试间隔",
+                "自动连接校园 Wi-Fi 失败后的首次等待时间（10–1800 秒）",
+                ReadIntOrDefault(worker, "wifiRetryBaseSeconds", BalancedPreset.WifiRetryBase).ToString(CultureInfo.InvariantCulture), true);
+            string initRetryBase = ReadIntOrDefault(worker, "retryBaseSeconds", BalancedPreset.AuthRetryBase).ToString(CultureInfo.InvariantCulture);
+            addIntervalRow(recoveryStack, "retryBaseSeconds", "登录首次失败重试间隔",
+                "校园网自动登录未成功后的首次重试等待时间（10–3600 秒）",
+                initRetryBase, true);
+            contentStack.Children.Add(UiTheme.CreateCard(recoveryStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
+
+            // --- Group 4: 高级设置（默认折叠） ---
+            GroupTitles.Add("高级设置");
+            var advStack = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            addIntervalRow(advStack, "wifiEnablePollSeconds", "Wi-Fi 开启确认轮询",
+                "请求打开 Wi-Fi 后确认开关已就绪的轮询周期（默认 2 秒，范围 1–10 秒）",
+                ReadIntOrDefault(worker, "wifiEnablePollSeconds", 2).ToString(CultureInfo.InvariantCulture), false);
+            addIntervalRow(advStack, "wifiEnableTimeoutSeconds", "Wi-Fi 开启超时",
+                "等待系统确认 Wi-Fi 开关开启的最长时间（默认 15 秒，范围 5–60 秒）",
+                ReadIntOrDefault(worker, "wifiEnableTimeoutSeconds", 15).ToString(CultureInfo.InvariantCulture), false);
+            addIntervalRow(advStack, "wifiRetryMaxSeconds", "Wi-Fi 最大重试间隔",
+                "Wi-Fi 连续失败退避等待上限，不可小于首次重试（默认 240 秒，范围 60–1800 秒）",
+                ReadIntOrDefault(worker, "wifiRetryMaxSeconds", 240).ToString(CultureInfo.InvariantCulture), false);
+            string initRetryMax = ReadIntOrDefault(worker, "retryMaxSeconds", 900).ToString(CultureInfo.InvariantCulture);
+            addIntervalRow(advStack, "retryMaxSeconds", "认证最大重试间隔",
+                "校园网认证连续失败退避等待上限，不可小于首次重试（默认 900 秒，范围 60–3600 秒）",
+                initRetryMax, false);
+            string initReqTimeout = ReadIntOrDefault(worker, "requestTimeoutSeconds", 10).ToString(CultureInfo.InvariantCulture);
+            addIntervalRow(advStack, "requestTimeoutSeconds", "请求超时",
+                "单次校园网检测或登录请求的超时上限（默认 10 秒，范围 3–60 秒）",
+                initReqTimeout, false);
+            string initNetReady = ReadIntOrDefault(worker, "networkReadyTimeoutSeconds", 120).ToString(CultureInfo.InvariantCulture);
+            addIntervalRow(advStack, "networkReadyTimeoutSeconds", "开机网络等待",
+                "开机一次登录等待网络就绪的最长时间（默认 120 秒，范围 15–600 秒）",
+                initNetReady, false);
+            addIntervalRow(advStack, "heartbeatIntervalSeconds", "后台心跳",
+                "后台服务更新独立心跳文件的周期，托盘失联判定会自动适配（默认 15 秒，范围 5–60 秒）",
+                ReadIntOrDefault(worker, "heartbeatIntervalSeconds", 15).ToString(CultureInfo.InvariantCulture), false);
+            addIntervalRow(advStack, "uiRefreshIntervalSeconds", "主界面刷新",
+                "主窗口与托盘自动刷新的周期（默认 5 秒，范围 2–60 秒）",
+                ReadIntOrDefault(app, "uiRefreshIntervalSeconds", 5).ToString(CultureInfo.InvariantCulture), false);
+
+            // Track historical legacy values that were valid in older versions so untouched legacy fields remain compatible on save.
+            RecordLegacyIfOutsideUiRange("retryBaseSeconds", initRetryBase, 10, 3600, 1, 86400);
+            RecordLegacyIfOutsideUiRange("retryMaxSeconds", initRetryMax, 60, 3600, 1, 86400);
+            RecordLegacyIfOutsideUiRange("requestTimeoutSeconds", initReqTimeout, 3, 60, 1, 60);
+            RecordLegacyIfOutsideUiRange("networkReadyTimeoutSeconds", initNetReady, 15, 600, 1, 3600);
+
+            AdvancedExpander = new Expander
+            {
+                Header = new TextBlock
+                {
+                    Text = "高级设置（开启确认、重试上限、超时、心跳与刷新）",
+                    FontSize = 13.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = UiTheme.TextPrimary
+                },
+                IsExpanded = false,
+                Content = advStack
+            };
+            contentStack.Children.Add(UiTheme.CreateCard(AdvancedExpander, new Thickness(16, 12, 16, 12), new Thickness(0, 0, 0, 4)));
+
+            // Initialize mode selection from loaded config
+            string initialPreset = ResolvePresetFromWorker(worker);
+            suppressPresetSwitch = true;
+            try
+            {
+                SelectedPreset = initialPreset;
+                PresetButtons[initialPreset].IsChecked = true;
+                UpdateModeHint(initialPreset);
+            }
+            finally { suppressPresetSwitch = false; }
+
+            // --- Root Layout: Scrollable body + Fixed bottom action bar ---
+            var rootGrid = new Grid();
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            MainScrollViewer = new ScrollViewer
+            {
+                Content = contentStack,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Grid.SetRow(MainScrollViewer, 0);
+            rootGrid.Children.Add(MainScrollViewer);
+
+            var footerPanel = new StackPanel();
+            ErrorText = new TextBlock
+            {
+                Foreground = UiTheme.BrushFromHex("#C42B1C"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 8),
+                Visibility = String.IsNullOrEmpty(InitialLoadError) ? Visibility.Collapsed : Visibility.Visible,
+                Text = InitialLoadError ?? ""
+            };
+            footerPanel.Children.Add(ErrorText);
+
+            var footerRow = new DockPanel { LastChildFill = false };
+            RestoreDefaultsButton = UiTheme.CreateSecondaryButton("恢复默认");
+            RestoreDefaultsButton.MinWidth = 88;
+            RestoreDefaultsButton.IsEnabled = ConfigLoadedReliably;
+            RestoreDefaultsButton.Click += (s, e) => RestoreDefaults();
+            DockPanel.SetDock(RestoreDefaultsButton, Dock.Left);
+            footerRow.Children.Add(RestoreDefaultsButton);
+
+            var rightButtons = new StackPanel { Orientation = Orientation.Horizontal };
+            CancelButton = UiTheme.CreateSecondaryButton("取消");
+            CancelButton.IsCancel = true;
+            CancelButton.MinWidth = 84;
+            CancelButton.Margin = new Thickness(0, 0, 8, 0);
+            CancelButton.Click += (s, e) => Close();
+
+            SaveButton = UiTheme.CreatePrimaryButton("保存");
+            SaveButton.IsDefault = true;
+            SaveButton.MinWidth = 92;
+            SaveButton.IsEnabled = ConfigLoadedReliably;
+            SaveButton.Click += (s, e) =>
+            {
+                string badKey;
+                string error = TrySaveForTest(out badKey);
+                if (error == null)
+                {
+                    ErrorText.Visibility = Visibility.Collapsed;
+                    Program.ApplyUiRefreshInterval(SettingsWindow.LoadConfigDictionaryOrEmpty(root));
+                    MessageBox.Show(this, "检测间隔已保存并即时生效，无需重启。", "检测间隔", MessageBoxButton.OK, MessageBoxImage.Information);
+                    if (System.Windows.Interop.ComponentDispatcher.IsThreadModal) DialogResult = true;
+                    Close();
+                }
+                else
+                {
+                    ErrorText.Text = error;
+                    ErrorText.Visibility = Visibility.Visible;
+                    if (!String.IsNullOrEmpty(badKey) && AdvancedKeys.Contains(badKey))
+                        AdvancedExpander.IsExpanded = true;
+                    if (!String.IsNullOrEmpty(badKey) && Controls.ContainsKey(badKey))
+                    {
+                        Controls[badKey].Focus();
+                        Controls[badKey].BringIntoView();
+                    }
+                }
+            };
+            rightButtons.Children.Add(CancelButton);
+            rightButtons.Children.Add(SaveButton);
+            DockPanel.SetDock(rightButtons, Dock.Right);
+            footerRow.Children.Add(rightButtons);
+            footerPanel.Children.Add(footerRow);
+
+            var footerBorder = new Border
+            {
+                Background = UiTheme.CardBg,
+                BorderBrush = UiTheme.CardBorder,
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(20, 12, 20, 12),
+                Child = footerPanel
+            };
+            Grid.SetRow(footerBorder, 1);
+            rootGrid.Children.Add(footerBorder);
+
+            Content = rootGrid;
+        }
+
+        private void RecordLegacyIfOutsideUiRange(string key, string text, int uiMin, int uiMax, int legacyMin, int legacyMax)
+        {
+            int val;
+            if (Int32.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out val))
+            {
+                if ((val < uiMin || val > uiMax) && val >= legacyMin && val <= legacyMax)
+                    initialLegacyValues[key] = text;
+            }
+        }
+
+        internal void SelectPreset(string presetKey)
+        {
+            if (!PresetButtons.ContainsKey(presetKey)) return;
+            PresetButtons[presetKey].IsChecked = true;
+        }
+
+        internal string TrySaveForTest(out string invalidKey)
+        {
+            if (!ConfigLoadedReliably)
+            {
+                invalidKey = null;
+                return InitialLoadError;
+            }
+            return Save(root, SelectedPreset, Controls, initialLegacyValues, out invalidKey);
+        }
+
+        private void ApplyPreset(PresetValues preset, string presetKey)
+        {
+            suppressPresetSwitch = true;
+            try
+            {
+                SelectedPreset = presetKey;
+                Controls["wifiRadioCheckSeconds"].Text = preset.WifiRadio.ToString(CultureInfo.InvariantCulture);
+                Controls["wifiConnectCheckSeconds"].Text = preset.WifiConnect.ToString(CultureInfo.InvariantCulture);
+                Controls["wiredBroadbandCheckSeconds"].Text = preset.WiredBroadband.ToString(CultureInfo.InvariantCulture);
+                Controls["checkIntervalSeconds"].Text = preset.CampusAuth.ToString(CultureInfo.InvariantCulture);
+                Controls["internetCheckSeconds"].Text = preset.Internet.ToString(CultureInfo.InvariantCulture);
+                Controls["networkChangeDebounceSeconds"].Text = FormatDouble(preset.NetworkDebounce);
+                Controls["autoEnableWifiDelaySeconds"].Text = preset.AutoEnableWifiDelay.ToString(CultureInfo.InvariantCulture);
+                Controls["wifiRetryBaseSeconds"].Text = preset.WifiRetryBase.ToString(CultureInfo.InvariantCulture);
+                Controls["retryBaseSeconds"].Text = preset.AuthRetryBase.ToString(CultureInfo.InvariantCulture);
+                if (PresetButtons.ContainsKey(presetKey)) PresetButtons[presetKey].IsChecked = true;
+                UpdateModeHint(presetKey);
+                if (ConfigLoadedReliably) ErrorText.Visibility = Visibility.Collapsed;
+            }
+            finally { suppressPresetSwitch = false; }
+        }
+
+        internal void RestoreDefaults()
+        {
+            suppressPresetSwitch = true;
+            try
+            {
+                ApplyPreset(BalancedPreset, "balanced");
+                Controls["wifiEnablePollSeconds"].Text = "2";
+                Controls["wifiEnableTimeoutSeconds"].Text = "15";
+                Controls["wifiRetryMaxSeconds"].Text = "240";
+                Controls["retryMaxSeconds"].Text = "900";
+                Controls["requestTimeoutSeconds"].Text = "10";
+                Controls["networkReadyTimeoutSeconds"].Text = "120";
+                Controls["heartbeatIntervalSeconds"].Text = "15";
+                Controls["uiRefreshIntervalSeconds"].Text = "5";
+                initialLegacyValues.Clear();
+                ErrorText.Visibility = Visibility.Collapsed;
+            }
+            finally { suppressPresetSwitch = false; }
+        }
+
+        private void UpdateModeHint(string presetKey)
+        {
+            switch (presetKey)
+            {
+                case "powerSaving":
+                    ModeHintText.Text = "节能模式：更低频轮询（Wi-Fi 开关 30 秒 / 校园网 120 秒 / 外网 600 秒），适合注重续航与极低后台开销的场景。";
+                    break;
+                case "fast":
+                    ModeHintText.Text = "快速模式：更高频检测与更短重试等待（Wi-Fi 开关 5 秒 / 校园网 15 秒 / 外网 60 秒），适合网络波动较多的环境。";
+                    break;
+                case "custom":
+                    ModeHintText.Text = "自定义模式：按下方填写的数值即时调度；也可随时切回预设或点击左下角“恢复默认”。";
+                    break;
+                default:
+                    ModeHintText.Text = "均衡模式（新用户默认）：本地 Wi-Fi 10/15 秒独立检测，校园网 30 秒、外网 180 秒，兼顾响应速度与低功耗。";
+                    break;
+            }
+        }
+
+        internal static string FormatPresetLabel(string presetKey)
+        {
+            switch (presetKey)
+            {
+                case "powerSaving": return "节能模式";
+                case "fast": return "快速模式";
+                case "custom": return "自定义模式";
+                default: return "均衡模式";
+            }
+        }
+
+        internal static int ReadIntOrDefault(Dictionary<string, object> dict, string key, int fallback)
+        {
+            if (dict == null || !dict.ContainsKey(key) || dict[key] == null) return fallback;
+            try { return Convert.ToInt32(dict[key], CultureInfo.InvariantCulture); }
+            catch { return fallback; }
+        }
+
+        internal static double ReadDoubleOrDefault(Dictionary<string, object> dict, string key, double fallback)
+        {
+            if (dict == null || !dict.ContainsKey(key) || dict[key] == null) return fallback;
+            try { return Convert.ToDouble(dict[key], CultureInfo.InvariantCulture); }
+            catch { return fallback; }
+        }
+
+        internal static string FormatDouble(double value)
+        {
+            return Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture);
+        }
+
+        private static bool MatchesPreset(Dictionary<string, object> w, PresetValues p)
+        {
+            return ReadIntOrDefault(w, "wifiRadioCheckSeconds", BalancedPreset.WifiRadio) == p.WifiRadio &&
+                ReadIntOrDefault(w, "wifiConnectCheckSeconds", BalancedPreset.WifiConnect) == p.WifiConnect &&
+                ReadIntOrDefault(w, "wiredBroadbandCheckSeconds", BalancedPreset.WiredBroadband) == p.WiredBroadband &&
+                ReadIntOrDefault(w, "checkIntervalSeconds", BalancedPreset.CampusAuth) == p.CampusAuth &&
+                ReadIntOrDefault(w, "internetCheckSeconds", BalancedPreset.Internet) == p.Internet &&
+                Math.Abs(ReadDoubleOrDefault(w, "networkChangeDebounceSeconds", BalancedPreset.NetworkDebounce) - p.NetworkDebounce) < 0.001 &&
+                ReadIntOrDefault(w, "autoEnableWifiDelaySeconds", BalancedPreset.AutoEnableWifiDelay) == p.AutoEnableWifiDelay &&
+                ReadIntOrDefault(w, "wifiRetryBaseSeconds", BalancedPreset.WifiRetryBase) == p.WifiRetryBase &&
+                ReadIntOrDefault(w, "retryBaseSeconds", BalancedPreset.AuthRetryBase) == p.AuthRetryBase;
+        }
+
+        internal static string ResolveNumericPresetFromWorker(Dictionary<string, object> worker)
+        {
+            if (MatchesPreset(worker, PowerSavingPreset)) return "powerSaving";
+            if (MatchesPreset(worker, BalancedPreset)) return "balanced";
+            if (MatchesPreset(worker, FastPreset)) return "fast";
+            return "custom";
+        }
+
+        internal static string ResolvePresetFromWorker(Dictionary<string, object> worker)
+        {
+            string declared = (worker != null && worker.ContainsKey("intervalPreset") && worker["intervalPreset"] != null)
+                ? Convert.ToString(worker["intervalPreset"], CultureInfo.InvariantCulture) : "";
+            if (declared == "custom") return "custom";
+            return ResolveNumericPresetFromWorker(worker);
+        }
+
+        private static string ValidateInt(Dictionary<string, TextBox> controls, Dictionary<string, string> legacyUntouched,
+            string key, string label, int uiMin, int uiMax, int legacyMin, int legacyMax, out int parsed)
+        {
+            parsed = 0;
+            TextBox box;
+            if (!controls.TryGetValue(key, out box)) return null;
+            string raw = (box.Text ?? "").Trim();
+            if (!Int32.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+                return "“" + label + "”需要填写 " + uiMin + " 到 " + uiMax + " 之间的整数（单位：秒）。";
+            if (parsed >= uiMin && parsed <= uiMax) return null;
+            string initialLegacy;
+            if (legacyUntouched != null && legacyUntouched.TryGetValue(key, out initialLegacy) &&
+                String.Equals(raw, initialLegacy, StringComparison.Ordinal) &&
+                parsed >= legacyMin && parsed <= legacyMax)
+                return null;
+            return "“" + label + "”需要填写 " + uiMin + " 到 " + uiMax + " 之间的整数（单位：秒）。";
+        }
+
+        private static string ValidateDouble(Dictionary<string, TextBox> controls, string key, string label, double min, double max, out double parsed)
+        {
+            parsed = 0;
+            TextBox box;
+            if (!controls.TryGetValue(key, out box)) return null;
+            string raw = (box.Text ?? "").Trim();
+            if (!Double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) ||
+                Double.IsNaN(parsed) || Double.IsInfinity(parsed) || parsed < min || parsed > max)
+                return "“" + label + "”需要填写 " + FormatDouble(min) + " 到 " + FormatDouble(max) + " 之间的数字（单位：秒）。";
+            parsed = Math.Round(parsed, 2);
+            return null;
+        }
+
+        internal static string Save(string rootPath, string selectedPreset, Dictionary<string, TextBox> controls,
+            Dictionary<string, string> legacyUntouched, out string invalidKey)
+        {
+            invalidKey = null;
+            Mutex saveMutex = null;
+            bool locked = false;
+            try
+            {
+                int wifiRadio, wifiConnect, wiredBroadband, campusAuth, internetCheck, autoEnableDelay, wifiRetryBase, retryBase;
+                int wifiEnablePoll, wifiEnableTimeout, wifiRetryMax, retryMax, reqTimeout, netReadyTimeout, heartbeatSec, uiRefreshSec;
+                double debounceSec;
+                string err;
+
+                err = ValidateInt(controls, legacyUntouched, "wifiRadioCheckSeconds", "Wi-Fi 开关检测间隔", 2, 300, 2, 300, out wifiRadio);
+                if (err != null) { invalidKey = "wifiRadioCheckSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "wifiConnectCheckSeconds", "Wi-Fi 连接检测间隔", 2, 300, 2, 300, out wifiConnect);
+                if (err != null) { invalidKey = "wifiConnectCheckSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "wiredBroadbandCheckSeconds", "有线及宽带检测间隔", 5, 600, 5, 600, out wiredBroadband);
+                if (err != null) { invalidKey = "wiredBroadbandCheckSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "checkIntervalSeconds", "校园网认证状态检测间隔", 15, 600, 15, 600, out campusAuth);
+                if (err != null) { invalidKey = "checkIntervalSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "internetCheckSeconds", "互联网连通性检测间隔", 30, 3600, 30, 3600, out internetCheck);
+                if (err != null) { invalidKey = "internetCheckSeconds"; return err; }
+
+                err = ValidateDouble(controls, "networkChangeDebounceSeconds", "网络变化等待时间", 0.5, 30.0, out debounceSec);
+                if (err != null) { invalidKey = "networkChangeDebounceSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "autoEnableWifiDelaySeconds", "自动打开 Wi-Fi 延时", 0, 3600, 0, 3600, out autoEnableDelay);
+                if (err != null) { invalidKey = "autoEnableWifiDelaySeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "wifiRetryBaseSeconds", "Wi-Fi 首次失败重试间隔", 10, 1800, 10, 1800, out wifiRetryBase);
+                if (err != null) { invalidKey = "wifiRetryBaseSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "retryBaseSeconds", "登录首次失败重试间隔", 10, 3600, 1, 86400, out retryBase);
+                if (err != null) { invalidKey = "retryBaseSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "wifiEnablePollSeconds", "Wi-Fi 开启确认轮询", 1, 10, 1, 10, out wifiEnablePoll);
+                if (err != null) { invalidKey = "wifiEnablePollSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "wifiEnableTimeoutSeconds", "Wi-Fi 开启超时", 5, 60, 5, 60, out wifiEnableTimeout);
+                if (err != null) { invalidKey = "wifiEnableTimeoutSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "wifiRetryMaxSeconds", "Wi-Fi 最大重试间隔", 60, 1800, 60, 1800, out wifiRetryMax);
+                if (err != null) { invalidKey = "wifiRetryMaxSeconds"; return err; }
+
+                if (wifiRetryMax < wifiRetryBase)
+                {
+                    invalidKey = "wifiRetryMaxSeconds";
+                    return "“Wi-Fi 最大重试间隔”不能小于“Wi-Fi 首次失败重试间隔”。";
+                }
+
+                err = ValidateInt(controls, legacyUntouched, "retryMaxSeconds", "认证最大重试间隔", 60, 3600, 1, 86400, out retryMax);
+                if (err != null) { invalidKey = "retryMaxSeconds"; return err; }
+
+                if (retryMax < retryBase)
+                {
+                    invalidKey = "retryMaxSeconds";
+                    return "“认证最大重试间隔”不能小于“登录首次失败重试间隔”。";
+                }
+
+                err = ValidateInt(controls, legacyUntouched, "requestTimeoutSeconds", "请求超时", 3, 60, 1, 60, out reqTimeout);
+                if (err != null) { invalidKey = "requestTimeoutSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "networkReadyTimeoutSeconds", "开机网络等待", 15, 600, 1, 3600, out netReadyTimeout);
+                if (err != null) { invalidKey = "networkReadyTimeoutSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "heartbeatIntervalSeconds", "后台心跳", 5, 60, 5, 60, out heartbeatSec);
+                if (err != null) { invalidKey = "heartbeatIntervalSeconds"; return err; }
+
+                err = ValidateInt(controls, legacyUntouched, "uiRefreshIntervalSeconds", "主界面刷新", 2, 60, 2, 60, out uiRefreshSec);
+                if (err != null) { invalidKey = "uiRefreshIntervalSeconds"; return err; }
+
+                saveMutex = new Mutex(false, Program.BuildRootScopedMutexName("ConfigSave", rootPath));
+                try { locked = saveMutex.WaitOne(5000); }
+                catch (AbandonedMutexException) { locked = true; }
+                if (!locked) return "配置文件正在被保存，请稍后重试。";
+
+                // Always fail closed if an existing config.json cannot be reliably read or parsed.
+                // Never overwrite disabled auto-login, notifications, logging, or unknown fields with defaults.
+                bool existed;
+                Dictionary<string, object> latest;
+                string loadErr;
+                if (!SettingsWindow.TryLoadExistingConfig(rootPath, out existed, out latest, out loadErr))
+                    return loadErr;
+                var worker = SettingsWindow.EnsureSection(latest, "worker");
+                var app = SettingsWindow.EnsureSection(latest, "app");
+
+                worker["wifiRadioCheckSeconds"] = wifiRadio;
+                worker["wifiConnectCheckSeconds"] = wifiConnect;
+                worker["wiredBroadbandCheckSeconds"] = wiredBroadband;
+                worker["checkIntervalSeconds"] = campusAuth;
+                worker["internetCheckSeconds"] = internetCheck;
+                worker["networkChangeDebounceSeconds"] = debounceSec;
+                worker["autoEnableWifiDelaySeconds"] = autoEnableDelay;
+                worker["wifiRetryBaseSeconds"] = wifiRetryBase;
+                worker["retryBaseSeconds"] = retryBase;
+                worker["wifiEnablePollSeconds"] = wifiEnablePoll;
+                worker["wifiEnableTimeoutSeconds"] = wifiEnableTimeout;
+                worker["wifiRetryMaxSeconds"] = wifiRetryMax;
+                worker["retryMaxSeconds"] = retryMax;
+                worker["requestTimeoutSeconds"] = reqTimeout;
+                worker["networkReadyTimeoutSeconds"] = netReadyTimeout;
+                worker["heartbeatIntervalSeconds"] = heartbeatSec;
+                string normalizedPreset = (selectedPreset == "powerSaving" || selectedPreset == "balanced" || selectedPreset == "fast")
+                    ? selectedPreset : "custom";
+                if (normalizedPreset != "custom")
+                {
+                    string matched = ResolveNumericPresetFromWorker(worker);
+                    if (matched != normalizedPreset) normalizedPreset = "custom";
+                }
+                worker["intervalPreset"] = normalizedPreset;
+                app["uiRefreshIntervalSeconds"] = uiRefreshSec;
+
+                latest["schemaVersion"] = 1;
+                latest["worker"] = worker;
+                latest["app"] = app;
+
+                SettingsWindow.WriteValidatedConfigAtomic(rootPath, latest);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                string msg = ex != null ? (ex.Message ?? "") : "";
+                if (msg.IndexOf("wifi retry ordering", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return "“Wi-Fi 最大重试间隔”不能小于“Wi-Fi 首次失败重试间隔”。";
+                if (msg.IndexOf("retry ordering", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return "“认证最大重试间隔”不能小于“登录首次失败重试间隔”。";
+                if (msg.IndexOf("Invalid configuration", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return "部分检测间隔数值超出允许范围，请检查输入后重试。";
+                return Program.FormatFriendlyException(ex, "保存检测间隔");
+            }
+            finally
+            {
+                if (locked && saveMutex != null) { try { saveMutex.ReleaseMutex(); } catch { } }
+                if (saveMutex != null) saveMutex.Dispose();
+            }
         }
     }
 

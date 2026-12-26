@@ -24,6 +24,45 @@ function Test-DetectionRoute {
     return $true
 }
 
+function Get-CampusLocalRoute {
+    [CmdletBinding()]
+    param(
+        [AHU.CampusNetwork.ICampusRouteProvider]$RouteProvider
+    )
+
+    try {
+        $initialRoute = $RouteProvider.GetRoute()
+        $source = $null
+        if (-not [Net.IPAddress]::TryParse([string]$initialRoute.SourceIPv4, [ref]$source) -or
+            $source.Equals([Net.IPAddress]::Any)) {
+            return [pscustomobject]@{
+                HasRoute = $false; RouteKey = 'NONE'; Reason = 'RouteSourceInvalid'
+                SourceIPv4 = ''; InterfaceIndex = 0; InterfaceType = 0; InterfaceName = ''
+            }
+        }
+        if (-not (Test-DetectionRoute $initialRoute $source)) {
+            return [pscustomobject]@{
+                HasRoute = $false; RouteKey = 'NONE'; Reason = 'RouteInterfaceUnavailable'
+                SourceIPv4 = ''; InterfaceIndex = 0; InterfaceType = 0; InterfaceName = ''
+            }
+        }
+        $sourceText = $source.ToString()
+        $routeKey = ('{0}|{1}|{2}|{3}' -f $initialRoute.InterfaceIndex, $sourceText, $initialRoute.InterfaceType, $initialRoute.InterfaceName)
+        return [pscustomobject]@{
+            HasRoute = $true; RouteKey = $routeKey; Reason = ''
+            SourceIPv4 = $sourceText
+            InterfaceIndex = $initialRoute.InterfaceIndex
+            InterfaceType = $initialRoute.InterfaceType
+            InterfaceName = $initialRoute.InterfaceName
+        }
+    } catch {
+        return [pscustomobject]@{
+            HasRoute = $false; RouteKey = 'NONE'; Reason = 'RouteQueryFailed'
+            SourceIPv4 = ''; InterfaceIndex = 0; InterfaceType = 0; InterfaceName = ''
+        }
+    }
+}
+
 function Get-CampusNetworkDetection {
     [CmdletBinding()]
     param(
@@ -32,6 +71,7 @@ function Get-CampusNetworkDetection {
         [ValidateRange(1, 60000)][int]$StatusTimeoutMs = 8000,
         [ValidateRange(1, 60000)][int]$InternetTimeoutMs = 5000,
         [switch]$SkipInternetWhenOnline,
+        [switch]$AssumeInternetAvailable,
         [switch]$PortalOnly
     )
 
@@ -139,6 +179,12 @@ function Get-CampusNetworkDetection {
         $result.Reason = 'OnlineExternalProbeSkipped'
         return $result
     }
+    if ($AssumeInternetAvailable -and $status.State -eq 'Offline') {
+        $result.Kind = 'InternetAvailable'
+        $result.ExternalConnectivity = $true
+        $result.Reason = 'OfflineExternalProbeCached'
+        return $result
+    }
 
     try {
         $internetBytes = $HttpClient.GetBytes($internetUri, [TimeSpan]::FromMilliseconds($InternetTimeoutMs), $source)
@@ -191,4 +237,45 @@ function Get-CampusNetworkDetection {
     return $result
 }
 
-Export-ModuleMember -Function Get-CampusNetworkDetection
+function Test-CampusExternalConnectivity {
+    [CmdletBinding()]
+    param(
+        [AHU.CampusNetwork.ICampusRouteProvider]$RouteProvider,
+        [AHU.CampusNetwork.ICampusHttpClient]$HttpClient,
+        [string]$ExpectedRouteKey = '',
+        [ValidateRange(1, 60000)][int]$InternetTimeoutMs = 5000
+    )
+
+    $internetUri = [uri]'http://www.msftconnecttest.com/connecttest.txt'
+    $encoding = [Text.Encoding]::GetEncoding(936)
+    $before = Get-CampusLocalRoute -RouteProvider $RouteProvider
+    if (-not $before.HasRoute) {
+        return [pscustomobject]@{ Kind = 'NoUsableRoute'; ExternalConnectivity = $null; RouteKey = 'NONE'; Reason = $before.Reason }
+    }
+    if ($ExpectedRouteKey -and $before.RouteKey -cne $ExpectedRouteKey) {
+        return [pscustomobject]@{ Kind = 'RouteChanged'; ExternalConnectivity = $null; RouteKey = $before.RouteKey; Reason = 'RouteChangedBeforeExternalProbe' }
+    }
+    $source = [Net.IPAddress]::Parse($before.SourceIPv4)
+    $externalOk = $false
+    try {
+        $internetBytes = $HttpClient.GetBytes($internetUri, [TimeSpan]::FromMilliseconds($InternetTimeoutMs), $source)
+        $internetText = $encoding.GetString($internetBytes)
+        $externalOk = ($internetText.Trim() -ceq 'Microsoft Connect Test')
+    } catch [AHU.CampusNetwork.CampusSourceBindingException] {
+        return [pscustomobject]@{ Kind = 'SourceBindingFailed'; ExternalConnectivity = $null; RouteKey = $before.RouteKey; Reason = 'SourceBindingFailed' }
+    } catch {
+        $externalOk = $false
+    }
+    $after = Get-CampusLocalRoute -RouteProvider $RouteProvider
+    if (-not $after.HasRoute -or $after.RouteKey -cne $before.RouteKey) {
+        return [pscustomobject]@{ Kind = 'RouteChanged'; ExternalConnectivity = $null; RouteKey = $after.RouteKey; Reason = 'RouteChangedDuringExternalProbe' }
+    }
+    return [pscustomobject]@{
+        Kind = 'Checked'
+        ExternalConnectivity = $externalOk
+        RouteKey = $after.RouteKey
+        Reason = if ($externalOk) { 'ExternalConnectivityAvailable' } else { 'ExternalConnectivityUnavailable' }
+    }
+}
+
+Export-ModuleMember -Function Get-CampusNetworkDetection,Get-CampusLocalRoute,Test-CampusExternalConnectivity

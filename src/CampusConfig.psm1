@@ -10,19 +10,121 @@ function Test-ConfigInteger {
     return ([decimal]$Value -ge $Minimum -and [decimal]$Value -le $Maximum)
 }
 
+function Test-ConfigNumber {
+    param($Value, [double]$Minimum, [double]$Maximum)
+    if ($null -eq $Value -or $Value -is [bool] -or $Value -is [string]) { return $false }
+    if ($Value -isnot [byte] -and $Value -isnot [sbyte] -and $Value -isnot [int16] -and
+        $Value -isnot [uint16] -and $Value -isnot [int] -and $Value -isnot [uint32] -and
+        $Value -isnot [int64] -and $Value -isnot [uint64] -and $Value -isnot [single] -and
+        $Value -isnot [double] -and $Value -isnot [decimal]) { return $false }
+    $num = [double]$Value
+    if ([double]::IsNaN($num) -or [double]::IsInfinity($num)) { return $false }
+    return ($num -ge $Minimum -and $num -le $Maximum)
+}
+
+function Get-CampusConfigSignalName {
+    param([Parameter(Mandatory)][string]$ConfigPath)
+    $fullPath = [IO.Path]::GetFullPath($ConfigPath).TrimEnd('\').ToLowerInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $suffix = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($fullPath))).Replace('-', '').Substring(0, 24)
+        return 'Local\AHUCampusHelper-ConfigSignal-' + $suffix
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Send-CampusConfigSignal {
+    param([Parameter(Mandatory)][string]$ConfigPath)
+    try {
+        $name = Get-CampusConfigSignalName $ConfigPath
+        $handle = $null
+        if ([Threading.EventWaitHandle]::TryOpenExisting($name, [ref]$handle)) {
+            try { $null = $handle.Set() } finally { $handle.Dispose() }
+        }
+    } catch { }
+}
+
+function Get-CampusIntervalPresets {
+    return [ordered]@{
+        powerSaving = [pscustomobject]@{
+            wifiRadioCheckSeconds = 30
+            wifiConnectCheckSeconds = 30
+            wiredBroadbandCheckSeconds = 60
+            checkIntervalSeconds = 120
+            internetCheckSeconds = 600
+            networkChangeDebounceSeconds = 3.0
+            autoEnableWifiDelaySeconds = 0
+            wifiRetryBaseSeconds = 120
+            retryBaseSeconds = 120
+        }
+        balanced = [pscustomobject]@{
+            wifiRadioCheckSeconds = 10
+            wifiConnectCheckSeconds = 15
+            wiredBroadbandCheckSeconds = 30
+            checkIntervalSeconds = 30
+            internetCheckSeconds = 180
+            networkChangeDebounceSeconds = 2.5
+            autoEnableWifiDelaySeconds = 0
+            wifiRetryBaseSeconds = 60
+            retryBaseSeconds = 60
+        }
+        fast = [pscustomobject]@{
+            wifiRadioCheckSeconds = 5
+            wifiConnectCheckSeconds = 5
+            wiredBroadbandCheckSeconds = 15
+            checkIntervalSeconds = 15
+            internetCheckSeconds = 60
+            networkChangeDebounceSeconds = 1.0
+            autoEnableWifiDelaySeconds = 0
+            wifiRetryBaseSeconds = 30
+            retryBaseSeconds = 30
+        }
+    }
+}
+
+function Resolve-CampusIntervalPreset {
+    param($Worker)
+    if ($null -eq $Worker) { return 'balanced' }
+    $presets = Get-CampusIntervalPresets
+    foreach ($presetName in @('powerSaving', 'balanced', 'fast')) {
+        $preset = $presets[$presetName]
+        $matched = $true
+        foreach ($prop in $preset.PSObject.Properties) {
+            if ($null -eq $Worker.PSObject.Properties[$prop.Name]) { $matched = $false; break }
+            $actual = [double]$Worker.($prop.Name)
+            $expected = [double]$prop.Value
+            if ([Math]::Abs($actual - $expected) -gt 0.0001) { $matched = $false; break }
+        }
+        if ($matched) { return $presetName }
+    }
+    return 'custom'
+}
+
 function New-DefaultCampusConfig {
     return [pscustomobject]@{
         Worker = [pscustomobject]@{
             enabled = $true
+            intervalPreset = 'balanced'
+            wifiRadioCheckSeconds = 10
+            wifiConnectCheckSeconds = 15
+            wiredBroadbandCheckSeconds = 30
             checkIntervalSeconds = 30
+            internetCheckSeconds = 180
+            networkChangeDebounceSeconds = 2.5
+            autoEnableWifiDelaySeconds = 0
+            wifiRetryBaseSeconds = 60
             retryBaseSeconds = 60
+            wifiEnablePollSeconds = 2
+            wifiEnableTimeoutSeconds = 15
+            wifiRetryMaxSeconds = 240
             retryMaxSeconds = 900
             requestTimeoutSeconds = 10
             networkReadyTimeoutSeconds = 120
+            heartbeatIntervalSeconds = 15
             checkAfterResume = $true
             reconnectWifi = $false
             autoEnableWifiWhenNoBroadband = $false
-            autoEnableWifiDelaySeconds = 0
             targetWifiProfile = ''
         }
         App = [pscustomobject]@{
@@ -31,6 +133,7 @@ function New-DefaultCampusConfig {
             startWorkerOnLaunch = $true
             closeToTray = $true
             showNotifications = $true
+            uiRefreshIntervalSeconds = 5
         }
         Logging = [pscustomobject]@{ retentionDays = 14; maxFileSizeMb = 5 }
     }
@@ -64,12 +167,21 @@ function Get-CampusConfig {
         }
         $worker = New-DefaultCampusConfig | ForEach-Object { $_.Worker }
         $integerRules = @{
-            checkIntervalSeconds = @(15, 300)
+            wifiRadioCheckSeconds = @(2, 300)
+            wifiConnectCheckSeconds = @(2, 300)
+            wiredBroadbandCheckSeconds = @(5, 600)
+            checkIntervalSeconds = @(15, 600)
+            internetCheckSeconds = @(30, 3600)
+            autoEnableWifiDelaySeconds = @(0, 3600)
+            wifiRetryBaseSeconds = @(10, 1800)
             retryBaseSeconds = @(1, 86400)
+            wifiEnablePollSeconds = @(1, 10)
+            wifiEnableTimeoutSeconds = @(5, 60)
+            wifiRetryMaxSeconds = @(60, 1800)
             retryMaxSeconds = @(1, 86400)
             requestTimeoutSeconds = @(1, 60)
             networkReadyTimeoutSeconds = @(1, 3600)
-            autoEnableWifiDelaySeconds = @(0, 3600)
+            heartbeatIntervalSeconds = @(5, 60)
         }
         foreach ($name in $integerRules.Keys) {
             if ($null -ne $raw.worker.PSObject.Properties[$name]) {
@@ -79,6 +191,21 @@ function Get-CampusConfig {
                 }
                 $worker.$name = [int]$value
             }
+        }
+        if ($null -ne $raw.worker.PSObject.Properties['networkChangeDebounceSeconds']) {
+            $debounceVal = $raw.worker.networkChangeDebounceSeconds
+            if (-not (Test-ConfigNumber $debounceVal 0.5 30.0)) {
+                throw 'Invalid worker field: networkChangeDebounceSeconds'
+            }
+            $worker.networkChangeDebounceSeconds = [Math]::Round([double]$debounceVal, 2)
+        }
+        $declaredPreset = $null
+        if ($null -ne $raw.worker.PSObject.Properties['intervalPreset']) {
+            $presetVal = $raw.worker.intervalPreset
+            if ($presetVal -isnot [string] -or $presetVal -notin @('powerSaving', 'balanced', 'fast', 'custom')) {
+                throw 'Invalid worker field: intervalPreset'
+            }
+            $declaredPreset = [string]$presetVal
         }
         foreach ($name in @('enabled', 'checkAfterResume', 'reconnectWifi', 'autoEnableWifiWhenNoBroadband')) {
             if ($null -ne $raw.worker.PSObject.Properties[$name]) {
@@ -93,6 +220,17 @@ function Get-CampusConfig {
             $worker.targetWifiProfile = $raw.worker.targetWifiProfile
         }
         if ($worker.retryMaxSeconds -lt $worker.retryBaseSeconds) { throw 'Invalid worker retry ordering.' }
+        if ($worker.wifiRetryMaxSeconds -lt $worker.wifiRetryBaseSeconds) { throw 'Invalid worker wifi retry ordering.' }
+        $resolvedPreset = Resolve-CampusIntervalPreset $worker
+        if ($null -eq $declaredPreset) {
+            $worker.intervalPreset = $resolvedPreset
+        } elseif ($declaredPreset -eq 'custom') {
+            $worker.intervalPreset = 'custom'
+        } elseif ($resolvedPreset -eq $declaredPreset) {
+            $worker.intervalPreset = $declaredPreset
+        } else {
+            $worker.intervalPreset = 'custom'
+        }
 
         $app = New-DefaultCampusConfig | ForEach-Object { $_.App }
         if ($null -ne $raw.PSObject.Properties['app']) {
@@ -102,6 +240,12 @@ function Get-CampusConfig {
                     if ($raw.app.$name -isnot [bool]) { throw ('Invalid app field: ' + $name) }
                     $app.$name = $raw.app.$name
                 }
+            }
+            if ($null -ne $raw.app.PSObject.Properties['uiRefreshIntervalSeconds']) {
+                if (-not (Test-ConfigInteger $raw.app.uiRefreshIntervalSeconds 2 60)) {
+                    throw 'Invalid app field: uiRefreshIntervalSeconds'
+                }
+                $app.uiRefreshIntervalSeconds = [int]$raw.app.uiRefreshIntervalSeconds
             }
         }
         $logging = New-DefaultCampusConfig | ForEach-Object { $_.Logging }
@@ -152,6 +296,7 @@ function Write-CampusConfig {
         }
     }
     Write-CampusAtomicJson $Path $raw
+    Send-CampusConfigSignal $Path
 }
 
-Export-ModuleMember -Function Get-CampusConfig,Write-CampusConfig,New-DefaultCampusConfig
+Export-ModuleMember -Function Get-CampusConfig,Write-CampusConfig,New-DefaultCampusConfig,Get-CampusIntervalPresets,Resolve-CampusIntervalPreset,Get-CampusConfigSignalName,Send-CampusConfigSignal

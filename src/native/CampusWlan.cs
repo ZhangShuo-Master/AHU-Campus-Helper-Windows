@@ -599,6 +599,17 @@ namespace AHU.CampusNetwork
                 };
             }
 
+            if (CampusAirplaneModeDetector.Probe() == CampusAirplaneModeState.On)
+            {
+                return new CampusWlanAttemptResult
+                {
+                    Accepted = false,
+                    RadioState = CampusWlanRadioState.SoftwareOff,
+                    Win32Error = 0,
+                    OutcomeCode = "AirplaneModeOn"
+                };
+            }
+
             IntPtr handle = IntPtr.Zero;
             IntPtr profilePtr = IntPtr.Zero;
             try

@@ -27,11 +27,13 @@ if ($SelfTest) {
     } | ConvertTo-Json
     exit 0
 }
-$events = [AHU.CampusNetwork.CampusWindowsEventSource]::new()
+$configPath = Join-Path $root 'config.json'
+$commandPath = Join-Path $root 'command.json'
+$events = [AHU.CampusNetwork.CampusWindowsEventSource]::new($commandPath, $configPath)
 try {
-    Start-CampusWorker -ConfigPath (Join-Path $root 'config.json') `
+    Start-CampusWorker -ConfigPath $configPath `
         -CredentialPath (Join-Path $root 'credential.xml') -RecordPath (Join-Path $root 'auth-record.json') `
-        -StatePath (Join-Path $root 'worker-state.json') -CommandPath (Join-Path $root 'command.json') -EventSource $events `
+        -StatePath (Join-Path $root 'worker-state.json') -CommandPath $commandPath -EventSource $events `
         -MutexName $MutexName `
         -RouteProvider ([AHU.CampusNetwork.WindowsCampusRouteProvider]::new()) `
         -HttpClient ([AHU.CampusNetwork.CampusHttpClient]::new())

@@ -2,6 +2,29 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'CampusStorage.psm1') -Force
 
+function Get-CampusCommandSignalName {
+    param([Parameter(Mandatory)][string]$CommandPath)
+    $fullPath = [IO.Path]::GetFullPath($CommandPath).TrimEnd('\').ToLowerInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $suffix = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($fullPath))).Replace('-', '').Substring(0, 24)
+        return 'Local\AHUCampusHelper-CommandSignal-' + $suffix
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Send-CampusCommandSignal {
+    param([Parameter(Mandatory)][string]$CommandPath)
+    try {
+        $name = Get-CampusCommandSignalName $CommandPath
+        $handle = $null
+        if ([Threading.EventWaitHandle]::TryOpenExisting($name, [ref]$handle)) {
+            try { $null = $handle.Set() } finally { $handle.Dispose() }
+        }
+    } catch { }
+}
+
 function Send-CampusWorkerCommand {
     [CmdletBinding()]
     param(
@@ -48,6 +71,7 @@ function Send-CampusWorkerCommand {
             targetInstanceId = $TargetInstanceId
         }
         Write-CampusAtomicJson $CommandPath $command
+        Send-CampusCommandSignal $CommandPath
         return $command
     } finally {
         if ($locked) { $publisherMutex.ReleaseMutex() }
@@ -85,4 +109,4 @@ function Read-CampusWorkerCommand {
     }
 }
 
-Export-ModuleMember -Function Send-CampusWorkerCommand,Read-CampusWorkerCommand
+Export-ModuleMember -Function Send-CampusWorkerCommand,Read-CampusWorkerCommand,Get-CampusCommandSignalName,Send-CampusCommandSignal

@@ -96,9 +96,10 @@ try {
     Assert-Equal 'already online tooltip and primary action' $true $ui.confirmingAlreadyOnline
     Assert-Equal 'clock change status and feedback' $true $ui.clockChangeGuidance
     Assert-Equal 'settings layout scrollable' $true $ui.scrollable
-    Assert-Equal 'settings interactive control count' $true ($ui.controlCount -ge 18)
+    Assert-Equal 'settings interactive control count' $true ($ui.controlCount -ge 16)
     Assert-Equal 'settings advanced section collapsed by default' $true $ui.settingsAdvancedCollapsedByDefault
     Assert-Equal 'settings groups present' $true $ui.settingsGroupsPresent
+    Assert-Equal 'settings migrated timing fields linked to IntervalsWindow' $true $ui.settingsMigratedTimingLinksPresent
     Assert-Equal 'settings distinguishes one-shot logon vs background auto-connect' $true $ui.settingsDistinguishesStartupModes
     Assert-Equal 'settings keyboard default/cancel bindings' $true $ui.settingsKeyboardBindings
     Assert-Equal 'invalid settings save rejected' $true $ui.invalidSaveRejected
@@ -109,13 +110,18 @@ try {
     Assert-Equal 'loginScriptEnabled saved in app' $true $ui.loginScriptInApp
     Assert-Equal 'autoEnableWifiWhenNoBroadband control present' $true $ui.autoEnableControlExists
     Assert-Equal 'autoEnableWifiWhenNoBroadband saved default false' $true $ui.autoEnableSavedDefaultFalse
-    Assert-Equal 'autoEnableWifiDelaySeconds control present' $true $ui.autoEnableDelayControlExists
-    Assert-Equal 'autoEnableWifiDelaySeconds saved default 0' $true $ui.autoEnableDelaySavedDefaultZero
-    Assert-Equal 'autoEnableWifiDelaySeconds linkage, roundtrip, and validation' $true $ui.autoEnableDelayLinkageAndRoundtrip
+    Assert-Equal 'intervals window structure and 17 controls' $true $ui.intervalsWindowStructure
+    Assert-Equal 'intervals presets, edit-to-custom, and restore defaults' $true $ui.intervalsPresetsAndRestoreDefaults
+    Assert-Equal 'intervals validation in Chinese and preserves file' $true $ui.intervalsValidationChinese
+    Assert-Equal 'cross-page Settings and Intervals saves never overwrite each other' $true $ui.crossPageNonOverwrite
+    Assert-Equal 'intervals cancel preserves config file' $true $ui.intervalsCancelPreservesFile
     Assert-Equal 'settings unknown top-level field preserved' $true $ui.unknownFieldPreserved
     Assert-Equal 'settings unknown nested field preserved' $true $ui.unknownNestedFieldPreserved
-    Assert-Equal 'settings legacy config compatible' $true $ui.legacyConfigCompatible
+    Assert-Equal 'settings and intervals legacy config compatible' $true $ui.legacyConfigCompatible
     Assert-Equal 'settings cancel preserves config file' $true $ui.settingsCancelPreservesFile
+    Assert-Equal 'locked or corrupt config fails closed on both Settings and Intervals' $true $ui.configSaveFailClosed
+    Assert-Equal 'UI refresh interval hot-reloads immediately' $true $ui.uiRefreshHotReload
+    Assert-Equal 'tray heartbeat stale threshold adapts dynamically' $true $ui.adaptiveHeartbeatStale
     Assert-Equal 'credential missing state shows form' $true $ui.credMissingState
     Assert-Equal 'credential first-time save updates immediately' $true $ui.credFirstSaveOk
     Assert-Equal 'credential saved state shows username and hides password' $true $ui.credSavedShowsUserNotPass
@@ -140,6 +146,7 @@ try {
     Assert-Equal 'filter includes archived radio events' $true $ui.activityFilter
     Assert-Equal 'activity delay and waiting radio entries traceable' $true $ui.activityAutoEnableDelayTraceable
     Assert-Equal 'status scrollable and resizable' $true $ui.statusScrollableAndResizable
+    Assert-Equal 'status top bar Intervals button order and real WPF layout no truncation' $true $ui.statusIntervalsButtonAndLayout
     Assert-Equal 'status ExternalAvailable honest and never claims campus logged in' $true $ui.statusExternalAvailableHonest
     Assert-Equal 'status OnlineExternalFailure clearly states external failure' $true $ui.statusOnlineExternalFailureClear
     Assert-Equal 'status Rejected guides account change' $true $ui.statusRejectedGuidesAccountChange
