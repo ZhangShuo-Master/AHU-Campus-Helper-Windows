@@ -2,7 +2,8 @@
 param(
     [ValidatePattern('\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z')]
     [string]$Version = '1.0.17',
-    [string]$OutputDirectory = ''
+    [string]$OutputDirectory = '',
+    [Security.Cryptography.X509Certificates.X509Certificate2]$SigningCertificate
 )
 
 Set-StrictMode -Version Latest
@@ -13,7 +14,16 @@ if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repoRoot 'dist' }
 
 # 1. Cleanly rebuild Core DLL & WPF Tray EXE using Windows PowerShell 5.1 / csc.exe
 $ps51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-& $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'Build-All.ps1') -ReleaseVersion $Version
+$buildOptions = @('-ReleaseVersion', $Version)
+if ($PSBoundParameters.ContainsKey('SigningCertificate')) {
+    if (!$SigningCertificate -or !$SigningCertificate.HasPrivateKey) { throw 'An RSA signing certificate with its private key is required.' }
+    $pub = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($SigningCertificate)
+    try {
+        if (!$pub -or $pub.KeySize -lt 2048 -or $pub.KeySize -gt 8192) { throw 'Expected a 2048 to 8192 bit RSA key.' }
+    } finally { if ($pub) { $pub.Dispose() } }
+    $buildOptions += @('-PublisherCertificate', [Convert]::ToBase64String($SigningCertificate.RawData))
+}
+& $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'Build-All.ps1') @buildOptions
 if ($LASTEXITCODE -ne 0) { throw "Build-All.ps1 failed with exit code $LASTEXITCODE." }
 
 if (-not [IO.Directory]::Exists($OutputDirectory)) {
@@ -23,6 +33,8 @@ if (-not [IO.Directory]::Exists($OutputDirectory)) {
 $packageName = 'AHU-Campus-Helper-Windows-v' + $Version
 $zipPath = Join-Path $OutputDirectory ($packageName + '.zip')
 $shaPath = $zipPath + '.sha256'
+$sigPath = $shaPath + '.sig'
+if ([IO.File]::Exists($sigPath)) { throw 'A signature already exists. Use a fresh -OutputDirectory to avoid stale release files.' }
 $stageBase = Join-Path ([IO.Path]::GetTempPath()) ('AHU-ReleaseStage-' + [Guid]::NewGuid().ToString('N'))
 $stageRoot = Join-Path $stageBase $packageName
 
@@ -86,12 +98,20 @@ try {
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText($shaPath, ($hash + '  ' + [IO.Path]::GetFileName($zipPath) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
 
+    if ($SigningCertificate) {
+        $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($SigningCertificate)
+        try {
+            $signature = $key.SignData([IO.File]::ReadAllBytes($shaPath), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            [IO.File]::WriteAllBytes($sigPath, $signature)
+        } finally { if ($key) { $key.Dispose() } }
+    }
     $zipInfo = New-Object IO.FileInfo($zipPath)
     $output = [pscustomobject]@{
         Version = $Version
         FileName = $zipInfo.Name
         ZipPath = $zipInfo.FullName
         Sha256Path = $shaPath
+        SignaturePath = $(if ($SigningCertificate) { $sigPath } else { $null })
         Sha256 = $hash
         SizeBytes = $zipInfo.Length
         FileCount = $stagedFiles.Count

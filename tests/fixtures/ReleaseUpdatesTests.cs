@@ -10,7 +10,7 @@ using AHU.CampusNetwork.Tray;
 
 [assembly: System.Reflection.AssemblyInformationalVersion("1.2.9")]
 
-internal static class ReleaseUpdatesTests
+internal static partial class ReleaseUpdatesTests
 {
     private static int count;
     private static void Expect(bool ok, string name)
@@ -34,8 +34,15 @@ internal static class ReleaseUpdatesTests
             try
             {
                 await Run(args[0]);
+                await Downloads(args[0]);
                 Console.WriteLine("Release update checks passed: " + count);
-                if (args[1] == "True") Console.WriteLine("GitHub stable tag: v" + ReleaseUpdates.Fetch().Number);
+                if (args[1] == "True")
+                {
+                    var release = await Task.Run(() => ReleaseUpdates.Fetch());
+                    if (release.Package == null) throw new Exception("Live release has no trusted package");
+                    var path = await release.Package.Download(args[0], null, CancellationToken.None);
+                    Console.WriteLine("GitHub verified: {0} ({1} bytes)", Path.GetFileName(path), new FileInfo(path).Length);
+                }
                 result = 0;
             }
             catch (Exception error) { Console.Error.WriteLine(error); }

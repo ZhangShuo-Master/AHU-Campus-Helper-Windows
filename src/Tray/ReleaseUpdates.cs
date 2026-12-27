@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -18,6 +19,7 @@ namespace AHU.CampusNetwork.Tray
     {
         public Version Number;
         public string Notes;
+        public ReleasePackage Package;
     }
 
     // This cache must never cause a config hot reload or overwrite an unrelated file.
@@ -113,7 +115,9 @@ namespace AHU.CampusNetwork.Tray
                 throw new InvalidDataException();
             item.TryGetValue("body", out body);
             string notes = (body as string ?? "").Trim();
-            return new ReleaseInfo { Number = new Version(tag.Substring(1)),
+            var version = new Version(tag.Substring(1));
+            return new ReleaseInfo { Number = version,
+                Package = ReleasePackage.Select(item, version, ReleasePackage.PublisherCertificate()),
                 Notes = notes.Length > 4000 ? notes.Substring(0, 4000) + "…" : notes };
         }
 
@@ -264,18 +268,142 @@ namespace AHU.CampusNetwork.Tray
         private readonly TextBlock notes = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = UiTheme.TextSecondary };
         private readonly Button skip = UiTheme.CreateSecondaryButton("跳过此版本");
         private readonly Button later = UiTheme.CreateSecondaryButton("明天提醒");
-        private readonly Button page = UiTheme.CreatePrimaryButton("打开发布页");
+        private readonly Button page = UiTheme.CreateSecondaryButton("发布页");
         private ReleaseInfo release;
+
+        private readonly Button download = UiTheme.CreatePrimaryButton("下载安装包");
+        private readonly TextBlock transfer = UiTheme.CreateHintText("");
+        private readonly ProgressBar progress = new ProgressBar { Height = 6, Maximum = 100,
+            Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+        private CancellationTokenSource active;
+        private string saved;
+        private bool closing;
+        private bool closed;
+
+        private static string Bytes(long value)
+        {
+            return value >= 1048576 ? (value / 1048576.0).ToString("0.00") + " MB"
+                : (value / 1024.0).ToString("0.0") + " KB";
+        }
+
+        private void ConfigureDownload(bool newer)
+        {
+            if (!newer) return;
+            if (release.Package == null)
+            {
+                transfer.Text = "缺少符合要求的正式安装包或验证信息，无法在助手内下载。";
+                return;
+            }
+            download.Visibility = Visibility.Visible;
+            transfer.Text = "安装包  " + Bytes(release.Package.Size) + "    ·    保存前核对发布账号、SHA-256" +
+                (release.Package.Signed ? " 和发布签名。" : "。此客户端未配置签名公钥。");
+        }
+
+        private async void DownloadClick(object sender, RoutedEventArgs e)
+        {
+            if (active != null)
+            {
+                download.IsEnabled = false;
+                transfer.Text = "正在取消下载…";
+                active.Cancel();
+                return;
+            }
+            if (saved != null)
+            {
+                try
+                {
+                    if (!File.Exists(saved)) throw new FileNotFoundException();
+                    Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                        "explorer.exe"), "/select,\"" + saved + "\"") { UseShellExecute = false });
+                }
+                catch
+                {
+                    transfer.Text = "无法定位已保存的安装包，请检查文件是否已移动。";
+                    saved = null;
+                    download.Content = "重新下载";
+                }
+                return;
+            }
+            string folder;
+            using (var dialog = new WinForms.FolderBrowserDialog {
+                Description = "选择安装包保存文件夹（不会覆盖同名文件）",
+                ShowNewFolderButton = true, SelectedPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) })
+            {
+                if (dialog.ShowDialog() != WinForms.DialogResult.OK || closed) return;
+                folder = dialog.SelectedPath;
+            }
+            await SavePackage(folder);
+        }
+
+        internal async Task SavePackage(string folder, HttpMessageHandler handler = null)
+        {
+            var package = release.Package;
+            if (active != null || closed || saved != null || package == null) return;
+            var attempt = new CancellationTokenSource();
+            active = attempt;
+            skip.IsEnabled = later.IsEnabled = page.IsEnabled = false;
+            download.Content = "取消下载";
+            progress.Value = 0;
+            progress.Visibility = Visibility.Visible;
+            progress.IsIndeterminate = true;
+            transfer.Text = "正在检查发布信息…";
+            var report = new Progress<long>(count => {
+                if (active != attempt || closed || attempt.IsCancellationRequested) return;
+                progress.IsIndeterminate = false;
+                progress.Value = 100.0 * count / package.Size;
+                transfer.Text = count == package.Size ? "正在校验安装包…" :
+                    String.Format("正在下载  {0} / {1}    {2:0}%", Bytes(count), Bytes(package.Size), progress.Value);
+            });
+            try
+            {
+                saved = await Task.Run(() => package.Download(folder, report, attempt.Token, handler));
+                status.Text = "安装包已保存 · v" + release.Number;
+                transfer.Text = (package.Signed ? "发布账号、签名和 SHA-256 已核验。" : "已核对 GitHub 账号和 SHA-256，未验证独立签名。") +
+                    "请完整解压后运行“安装.cmd”。\n" + saved;
+                skip.Visibility = later.Visibility = Visibility.Collapsed;
+            }
+            catch (OperationCanceledException) { transfer.Text = "已取消下载。"; }
+            catch (TimeoutException) { transfer.Text = "下载超时，请检查网络后重试。"; }
+            catch (HttpRequestException) { transfer.Text = "无法从 GitHub 下载，请检查网络或稍后重试。"; }
+            catch (InvalidDataException) { transfer.Text = "安装包、校验信息或下载来源不符合要求，已中止保存。"; }
+            catch (System.Security.Cryptography.CryptographicException) { transfer.Text = "发布签名校验失败，已中止保存。"; }
+            catch (UnauthorizedAccessException) { transfer.Text = "没有写入权限，请选择其他文件夹。"; }
+            catch (IOException)
+            {
+                transfer.Text = File.Exists(Path.Combine(folder, package.Name)) ?
+                    "已有同名文件，未覆盖。请重试并选择其他文件夹。" : "下载中断或文件写入失败，请检查网络和磁盘空间。";
+            }
+            catch (Exception) { transfer.Text = "下载失败，请更换保存位置或稍后重试。"; }
+            finally
+            {
+                active = null;
+                attempt.Dispose();
+                progress.IsIndeterminate = false;
+                progress.Visibility = Visibility.Collapsed;
+                download.Content = saved == null ? "重试下载" : "打开文件位置";
+                download.IsEnabled = skip.IsEnabled = later.IsEnabled = page.IsEnabled = true;
+                if (closing && !closed) Close();
+            }
+        }
 
         internal UpdateWindow(ReleaseUpdates service, ReleaseInfo cached)
         {
             updates = service;
-            UiTheme.ApplyWindowDefaults(this, "软件更新 - AHU 校园网助手", 520, 380, 440, 300);
+            UiTheme.ApplyWindowDefaults(this, "软件更新 - AHU 校园网助手", 590, 456, 480, 360);
             var root = new DockPanel { Margin = new Thickness(20) };
             var bar = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
             DockPanel.SetDock(bar, Dock.Bottom);
             root.Children.Add(bar);
             var close = UiTheme.CreateSecondaryButton("关闭");
+            download.Visibility = Visibility.Collapsed;
+            download.Click += DownloadClick;
+            Closing += (s, e) => {
+                if (active == null) return;
+                closing = true;
+                e.Cancel = true;
+                active.Cancel();
+            };
+            Closed += (s, e) => { closed = true; if (active != null) active.Cancel(); };
             close.IsCancel = true;
             close.Click += (s, e) => Close();
             skip.Click += (s, e) => Decide(true);
@@ -289,15 +417,20 @@ namespace AHU.CampusNetwork.Tray
                 catch { MessageBox.Show(this, "无法启动浏览器，请手动访问\n" + ReleaseUpdates.Page, "软件更新"); }
             };
             skip.Visibility = later.Visibility = Visibility.Collapsed;
-            foreach (var button in new[] { skip, later, close, page })
+            foreach (var button in new[] { skip, later, close, page, download })
             {
                 button.Margin = new Thickness(4, 0, 0, 4);
                 bar.Children.Add(button);
             }
+            var details = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+            details.Children.Add(transfer);
+            details.Children.Add(progress);
+            DockPanel.SetDock(details, Dock.Bottom);
+            root.Children.Add(details);
             var heading = new StackPanel();
             DockPanel.SetDock(heading, Dock.Top);
             heading.Children.Add(status);
-            var hint = UiTheme.CreateHintText("当前版本  " + ReleaseUpdates.VersionText + "    ·    由 GitHub 提供正式版，需手动下载安装。");
+            var hint = UiTheme.CreateHintText("当前版本  " + ReleaseUpdates.VersionText + "    ·    来自 GitHub 正式发布页，下载后由你决定何时安装。");
             hint.Margin = new Thickness(0, 0, 0, 14);
             heading.Children.Add(hint);
             root.Children.Add(heading);
@@ -329,6 +462,7 @@ namespace AHU.CampusNetwork.Tray
             status.Text = newer ? "发现新版本 v" + result.Number :
                 (ReleaseUpdates.Current == null ? "最新正式版 v" : "未发现更新 · 最新正式版 v") + result.Number;
             if (newer) skip.Visibility = later.Visibility = Visibility.Visible;
+            ConfigureDownload(newer);
             notes.Text = String.IsNullOrEmpty(result.Notes) ? "本次发布没有附带更新说明。" : result.Notes;
         }
 

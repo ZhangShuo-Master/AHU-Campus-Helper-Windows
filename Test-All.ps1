@@ -8,7 +8,7 @@ if ($IncludePowerShell7 -and $PSVersionTable.PSVersion.Major -lt 6) {
     exit $LASTEXITCODE
 }
 $tests = @('PortalProtocol.Tests.ps1', 'CampusDetection.Tests.ps1', 'CampusHttpClient.Tests.ps1',
-    'CampusAuthentication.Tests.ps1', 'CampusWifiTarget.Tests.ps1', 'CampusWorker.Tests.ps1', 'ReleaseUpdates.Tests.ps1', 'CampusDelivery.Tests.ps1')
+    'CampusAuthentication.Tests.ps1', 'CampusWifiTarget.Tests.ps1', 'CampusWorker.Tests.ps1', 'ReleaseUpdates.Tests.ps1', 'ReleaseSigning.Tests.ps1', 'CampusDelivery.Tests.ps1')
 & (Join-Path $root 'Build-All.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 foreach ($test in $tests) {

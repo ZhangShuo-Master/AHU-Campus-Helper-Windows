@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$ReleaseVersion = '')
+param([string]$ReleaseVersion = '', [string]$PublisherCertificate = '')
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -37,9 +37,17 @@ $versionSource = Join-Path $sourceRoot 'bin\TrayVersion.g.cs'
 if ($ReleaseVersion -and $ReleaseVersion -cnotmatch '\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z') {
     throw 'Expected release version X.Y.Z.'
 }
-[IO.File]::WriteAllText($versionSource, ('[assembly: System.Reflection.AssemblyInformationalVersion("' + $ReleaseVersion + '")]'))
+$metadata = '[assembly: System.Reflection.AssemblyInformationalVersion("' + $ReleaseVersion + '")]'
+if ($PublisherCertificate) {
+    $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($PublisherCertificate))
+    try {
+        if ($public.HasPrivateKey) { throw 'Use a public certificate only.' }
+        $metadata += [Environment]::NewLine + '[assembly: System.Reflection.AssemblyMetadata("AHU.PublisherCertificate","' + [Convert]::ToBase64String($public.RawData) + '")]'
+    } finally { $public.Dispose() }
+}
+[IO.File]::WriteAllText($versionSource, $metadata)
 & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /warn:4 /out:$output /main:AHU.CampusNetwork.Tray.Program `
-    /win32icon:$icon @references /r:$core /r:System.Net.Http.dll $versionSource (Join-Path $sourceRoot 'Tray\ReleaseUpdates.cs') (Join-Path $sourceRoot 'Tray\CampusTray.cs') (Join-Path $sourceRoot 'Tray\ActivityWindow.cs')
+    /win32icon:$icon @references /r:$core /r:System.Net.Http.dll /r:System.IO.Compression.dll $versionSource (Join-Path $sourceRoot 'Tray\ReleasePackage.cs') (Join-Path $sourceRoot 'Tray\ReleaseUpdates.cs') (Join-Path $sourceRoot 'Tray\CampusTray.cs') (Join-Path $sourceRoot 'Tray\ActivityWindow.cs')
 if ($LASTEXITCODE -ne 0) { throw "Tray compilation failed with exit code $LASTEXITCODE." }
 Copy-Item -LiteralPath $core -Destination (Join-Path $sourceRoot 'Tray\CampusNetwork.Core.dll') -Force
 Write-Output $output
