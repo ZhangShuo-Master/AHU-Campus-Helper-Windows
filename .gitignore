@@ -8,6 +8,7 @@
 wifi-target.bin
 wifi-target.bin.*.tmp
 /src/config.json
+/src/release-check.json
 /src/auth-record.json
 /src/command.json
 /src/worker-state.json*

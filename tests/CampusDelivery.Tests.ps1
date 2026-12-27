@@ -86,6 +86,8 @@ try {
     $uiReportRaw = Get-Content -LiteralPath $uiReport -Raw -Encoding UTF8
     Assert-Equal 'UI self-test report excludes synthetic passwords' $false ($uiReportRaw.Contains('SyntheticPass#101') -or $uiReportRaw.Contains('SyntheticPass#202'))
     $ui = $uiReportRaw | ConvertFrom-Json
+    Assert-Equal 'legacy settings enable automatic update checks' $true $ui.updateDefault
+    Assert-Equal 'opt out of update checks survives settings reload' $true $ui.updateOptOut
     Assert-Equal 'tray menu order and grouping' $true $ui.trayMenuOrderAndGrouping
     Assert-Equal 'tray menu excludes Worker jargon' $true $ui.trayMenuNoWorkerJargon
     Assert-Equal 'command feedback translated to Chinese' $true $ui.commandFeedbackTranslated
@@ -815,7 +817,9 @@ Start-CampusWorker -ConfigPath (Join-Path $RootDir 'config.json') `
         [IO.File]::WriteAllText((Join-Path $root $oldScript), 'synthetic old script')
     }
     [IO.File]::WriteAllText((Join-Path $root 'wifi-target.bin'), 'synthetic')
+    [IO.File]::WriteAllText((Join-Path $root 'release-check.json'), '{"Format":"AHU.CampusHelper.ReleaseCheck.1","LastSuccess":123}')
     Uninstall-CampusAutoLogin -RootPath $root
+    Assert-Equal 'uninstall removes release cache' $false ([IO.File]::Exists((Join-Path $root 'release-check.json')))
     Assert-Equal 'uninstall removes saved target' $false ([IO.File]::Exists((Join-Path $root 'wifi-target.bin')))
     Assert-Equal 'uninstall removes old Setup script' $false ([IO.File]::Exists((Join-Path $root 'Setup.ps1')))
     Assert-Equal 'uninstall removes old Install script' $false ([IO.File]::Exists((Join-Path $root 'Install.ps1')))

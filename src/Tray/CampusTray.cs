@@ -266,7 +266,7 @@ namespace AHU.CampusNetwork.Tray
         }
     }
 
-    internal static class Program
+    internal static partial class Program
     {
         private static string root;
         private static string statePath;
@@ -483,7 +483,7 @@ namespace AHU.CampusNetwork.Tray
                         topLabels.Contains("账号管理") &&
                         topLabels.Contains("检测间隔") &&
                         topLabels.Contains("连接记录") &&
-                        topLabels.Contains("设置") &&
+                        topLabels.Contains("设置") && topLabels.Contains("检查更新") &&
                         topLabels.IndexOf("账号管理") < topLabels.IndexOf("检测间隔") &&
                         topLabels.IndexOf("检测间隔") < topLabels.IndexOf("设置") &&
                         topLabels.Contains("自动连接") &&
@@ -534,6 +534,8 @@ namespace AHU.CampusNetwork.Tray
                 // 3. SettingsWindow layout, migrated links, validation, preservation, cancel
                 var settings = new SettingsWindow(root, false);
                 results["scrollable"] = settings.MainScrollViewer != null;
+                results["updateDefault"] = ((CheckBox)settings.Controls["checkForUpdates"]).IsChecked == true;
+                ((CheckBox)settings.Controls["checkForUpdates"]).IsChecked = false;
                 results["controlCount"] = settings.Controls.Count + 6; // controls + profiles + interval links + save + cancel
                 results["settingsAdvancedCollapsedByDefault"] = settings.AdvancedExpander != null && !settings.AdvancedExpander.IsExpanded;
                 results["settingsGroupsPresent"] = settings.GroupTitles.Contains("自动登录") &&
@@ -565,6 +567,8 @@ namespace AHU.CampusNetwork.Tray
                 ((TextBox)settings.Controls["retentionDays"]).Text = "14";
                 ((CheckBox)settings.Controls["loginScriptEnabled"]).IsChecked = true;
                 string validError = SettingsWindow.Save(root, settings.ConfigValues, settings.Controls, settings.Profiles, false);
+                results["updateOptOut"] = !ReleaseUpdates.Enabled(TryReadConfigDictionary()) &&
+                    ((CheckBox)new SettingsWindow(root, false).Controls["checkForUpdates"]).IsChecked == false;
                 results["validSave"] = validError == null;
                 results["validSaveError"] = validError;
                 var saved = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
@@ -1449,6 +1453,7 @@ namespace AHU.CampusNetwork.Tray
             menu.Items.Add("账号管理", null, (s, e) => OpenCredentialDialog());
             menu.Items.Add("检测间隔", null, (s, e) => OpenIntervalsDialog());
             menu.Items.Add("设置", null, (s, e) => OpenSettingsDialog());
+            menu.Items.Add("检查更新", null, (s, e) => OpenUpdates(null));
             menu.Items.Add("连接记录", null, (s, e) => ShowActivity());
 
             menu.Items.Add(new WinForms.ToolStripSeparator());
@@ -1475,6 +1480,8 @@ namespace AHU.CampusNetwork.Tray
             var appIcon = System.Drawing.Icon.ExtractAssociatedIcon(WinForms.Application.ExecutablePath);
             tray = new WinForms.NotifyIcon { Icon = appIcon, Text = "校园网助手", Visible = true, ContextMenuStrip = menu };
             tray.MouseClick += OnTrayMouseClick;
+            updates = new ReleaseUpdates(root, ReleaseUpdates.Fetch);
+            tray.BalloonTipClicked += OnUpdateClick;
             int initialRefreshSec = GetConfiguredUiRefreshSeconds();
             refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(initialRefreshSec) };
             refreshTimer.Tick += (s, e) =>
@@ -1503,6 +1510,7 @@ namespace AHU.CampusNetwork.Tray
                 if (refreshTimer != null) refreshTimer.Stop();
                 if (tray != null)
                 {
+                    tray.BalloonTipClicked -= OnUpdateClick;
                     tray.MouseClick -= OnTrayMouseClick;
                     tray.Visible = false;
                     tray.Dispose();
@@ -1647,6 +1655,7 @@ namespace AHU.CampusNetwork.Tray
                 NotifyAuthIfNeeded(state);
                 NotifyMonitorIfNeeded(note);
                 NotifyWlanAlertIfNeeded(state);
+                ConsiderUpdates(state, config);
             }
             catch { }
         }
@@ -2326,6 +2335,7 @@ namespace AHU.CampusNetwork.Tray
                 NotifyAuthIfNeeded(state);
                 NotifyMonitorIfNeeded(monitorNote);
                 NotifyWlanAlertIfNeeded(state);
+                ConsiderUpdates(state, config);
             }
             catch
             {
@@ -2354,7 +2364,7 @@ namespace AHU.CampusNetwork.Tray
             if (tray == null || !NotificationsEnabled()) return;
             string original = ReadLoginReply(state, GetString(state, "instanceId"), "");
             if (original.Length > 0) {
-                tray.ShowBalloonTip(3500, "学校认证页", original, auth == "Rejected" ? WinForms.ToolTipIcon.Warning : WinForms.ToolTipIcon.Info);
+                ShowStatusBalloon(3500, "学校认证页", original, auth == "Rejected" ? WinForms.ToolTipIcon.Warning : WinForms.ToolTipIcon.Info);
                 return;
             }
 
@@ -2382,7 +2392,7 @@ namespace AHU.CampusNetwork.Tray
                     return; // Skip routine DetectionOnly / AlreadyOnline / None / Cooldown noise
             }
             if (!String.IsNullOrEmpty(text))
-                tray.ShowBalloonTip(3500, "校园网助手", text, icon);
+                ShowStatusBalloon(3500, "校园网助手", text, icon);
         }
 
         private static void NotifyWlanAlertIfNeeded(Dictionary<string, object> state)
@@ -2401,7 +2411,7 @@ namespace AHU.CampusNetwork.Tray
             string key = wlanStatus + ":" + wlanReason + ":" + phase;
             if (key == lastWlanAlert) return;
             lastWlanAlert = key;
-            tray.ShowBalloonTip(4000, "校园网助手", FormatWlanStatusLine(state), WinForms.ToolTipIcon.Warning);
+            ShowStatusBalloon(4000, "校园网助手", FormatWlanStatusLine(state), WinForms.ToolTipIcon.Warning);
         }
 
         private static void NotifyMonitorIfNeeded(string monitorNote)
@@ -2409,7 +2419,7 @@ namespace AHU.CampusNetwork.Tray
             if (String.IsNullOrEmpty(monitorNote) || monitorNote == lastMonitorAlert) return;
             lastMonitorAlert = monitorNote;
             if (tray != null && NotificationsEnabled() && (monitorNote.Contains("长时间未响应") || monitorNote.Contains("多次异常退出")))
-                tray.ShowBalloonTip(4000, "校园网助手", monitorNote, WinForms.ToolTipIcon.Warning);
+                ShowStatusBalloon(4000, "校园网助手", monitorNote, WinForms.ToolTipIcon.Warning);
         }
 
         private static bool NotificationsEnabled()
@@ -3873,6 +3883,16 @@ namespace AHU.CampusNetwork.Tray
             addBool(startupStack, "startWorkerOnLaunch", "打开托盘时自动启动后台持续自动连接", "在后台持续监测断网与唤醒，并按需自动登录校园网。", app, true);
             addBool(startupStack, "closeToTray", "关闭状态窗口时收起到托盘", "关闭窗口后，左键单击托盘图标即可重新打开。", app, true);
             addBool(startupStack, "showNotifications", "重要状态变化或异常时显示桌面通知", "如登录成功、账号被拒绝或 Wi-Fi 自动开启受阻时发出提醒。", app, true);
+            addBool(startupStack, "checkForUpdates", "自动检查软件更新", "托盘在后台联网正常时每天查询一次 GitHub 正式版。仅提醒，不自动下载安装。", app, true);
+            var updateRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+            var checkButton = UiTheme.CreateCompactButton("检查更新");
+            checkButton.Click += (s, e) => Program.OpenUpdates(this);
+            DockPanel.SetDock(checkButton, Dock.Right);
+            updateRow.Children.Add(checkButton);
+            var versionHint = UiTheme.CreateHintText("当前版本  " + ReleaseUpdates.VersionText);
+            versionHint.VerticalAlignment = VerticalAlignment.Center;
+            updateRow.Children.Add(versionHint);
+            startupStack.Children.Add(updateRow);
             contentStack.Children.Add(UiTheme.CreateCard(startupStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
 
             // --- Group 4: 高级选项（默认折叠） ---
@@ -4221,7 +4241,7 @@ namespace AHU.CampusNetwork.Tray
                 var logging = EnsureSection(latest, "logging");
 
                 var workerKeys = new HashSet<string> { "enabled", "checkAfterResume", "reconnectWifi", "autoEnableWifiWhenNoBroadband", "targetWifiProfile" };
-                var appKeys = new HashSet<string> { "startWithWindows", "loginScriptEnabled", "startWorkerOnLaunch", "closeToTray", "showNotifications" };
+                var appKeys = new HashSet<string> { "startWithWindows", "loginScriptEnabled", "startWorkerOnLaunch", "closeToTray", "showNotifications", "checkForUpdates" };
                 var loggingKeys = new HashSet<string> { "retentionDays", "maxFileSizeMb" };
 
                 foreach (var pair in controls)

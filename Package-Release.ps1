@@ -1,5 +1,6 @@
 ﻿[CmdletBinding()]
 param(
+    [ValidatePattern('\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z')]
     [string]$Version = '1.0.17',
     [string]$OutputDirectory = ''
 )
@@ -12,7 +13,7 @@ if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repoRoot 'dist' }
 
 # 1. Cleanly rebuild Core DLL & WPF Tray EXE using Windows PowerShell 5.1 / csc.exe
 $ps51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-& $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'Build-All.ps1')
+& $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'Build-All.ps1') -ReleaseVersion $Version
 if ($LASTEXITCODE -ne 0) { throw "Build-All.ps1 failed with exit code $LASTEXITCODE." }
 
 if (-not [IO.Directory]::Exists($OutputDirectory)) {

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([string]$ReleaseVersion = '')
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -32,8 +32,14 @@ function Resolve-GacAssembly {
 $references = @('WindowsBase', 'PresentationCore', 'PresentationFramework', 'System.Xaml',
     'System.Management.Automation') |
     ForEach-Object { '/r:' + (Resolve-GacAssembly $_) }
+# Only release builds have a comparable version. Keep development builds offline by default.
+$versionSource = Join-Path $sourceRoot 'bin\TrayVersion.g.cs'
+if ($ReleaseVersion -and $ReleaseVersion -cnotmatch '\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z') {
+    throw 'Expected release version X.Y.Z.'
+}
+[IO.File]::WriteAllText($versionSource, ('[assembly: System.Reflection.AssemblyInformationalVersion("' + $ReleaseVersion + '")]'))
 & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /warn:4 /out:$output /main:AHU.CampusNetwork.Tray.Program `
-    /win32icon:$icon @references /r:$core (Join-Path $sourceRoot 'Tray\CampusTray.cs') (Join-Path $sourceRoot 'Tray\ActivityWindow.cs')
+    /win32icon:$icon @references /r:$core /r:System.Net.Http.dll $versionSource (Join-Path $sourceRoot 'Tray\ReleaseUpdates.cs') (Join-Path $sourceRoot 'Tray\CampusTray.cs') (Join-Path $sourceRoot 'Tray\ActivityWindow.cs')
 if ($LASTEXITCODE -ne 0) { throw "Tray compilation failed with exit code $LASTEXITCODE." }
 Copy-Item -LiteralPath $core -Destination (Join-Path $sourceRoot 'Tray\CampusNetwork.Core.dll') -Force
 Write-Output $output

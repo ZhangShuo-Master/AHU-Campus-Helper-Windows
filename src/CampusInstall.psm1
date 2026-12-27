@@ -279,6 +279,7 @@ function Install-CampusAutoLogin {
     "startWorkerOnLaunch": true,
     "closeToTray": true,
     "showNotifications": true,
+    "checkForUpdates": true,
     "uiRefreshIntervalSeconds": 5
   },
   "logging": { "retentionDays": 14, "maxFileSizeMb": 5 }
@@ -370,6 +371,17 @@ function Uninstall-CampusAutoLogin {
         'bin\CampusPortal.exe', 'bin\Microsoft.Web.WebView2.Core.dll', 'bin\WebView2-LICENSE.txt',
         'bin\x86\WebView2Loader.dll', 'bin\x64\WebView2Loader.dll', 'bin\arm64\WebView2Loader.dll',
         'Tray\CampusTray.exe', 'Tray\CampusNetwork.Core.dll', 'bin\CampusNetwork.Core.dll')
+    # Only remove the tray's own update cache. Leave unrelated files at the same path intact.
+    $updateCache = Join-Path $RootPath 'release-check.json'
+    if ([IO.File]::Exists($updateCache)) {
+        try {
+            $item = Get-Item -LiteralPath $updateCache -Force
+            if ($item.Length -le 4096 -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $cache = [IO.File]::ReadAllText($updateCache) | ConvertFrom-Json -ErrorAction Stop
+                if ($cache.Format -ceq 'AHU.CampusHelper.ReleaseCheck.1') { $known += 'release-check.json' }
+            }
+        } catch { }
+    }
     foreach ($relative in $known) {
         if ($SkipUninstallCmd -and $relative -eq '卸载.cmd') { continue }
         $path = Join-Path $RootPath $relative

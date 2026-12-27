@@ -133,6 +133,7 @@ function New-DefaultCampusConfig {
             startWorkerOnLaunch = $true
             closeToTray = $true
             showNotifications = $true
+            checkForUpdates = $true
             uiRefreshIntervalSeconds = 5
         }
         Logging = [pscustomobject]@{ retentionDays = 14; maxFileSizeMb = 5 }
@@ -235,7 +236,7 @@ function Get-CampusConfig {
         $app = New-DefaultCampusConfig | ForEach-Object { $_.App }
         if ($null -ne $raw.PSObject.Properties['app']) {
             if ($raw.app -isnot [System.Management.Automation.PSCustomObject]) { throw 'Invalid app configuration.' }
-            foreach ($name in @('startWithWindows', 'loginScriptEnabled', 'startWorkerOnLaunch', 'closeToTray', 'showNotifications')) {
+            foreach ($name in @('startWithWindows', 'loginScriptEnabled', 'startWorkerOnLaunch', 'closeToTray', 'showNotifications', 'checkForUpdates')) {
                 if ($null -ne $raw.app.PSObject.Properties[$name]) {
                     if ($raw.app.$name -isnot [bool]) { throw ('Invalid app field: ' + $name) }
                     $app.$name = $raw.app.$name
