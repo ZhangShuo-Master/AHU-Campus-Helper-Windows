@@ -66,10 +66,24 @@ internal static class ReleaseUpdatesTests
             Expect(rejected, flags);
         }
         var prefs = new Dictionary<string, object>();
-        var cfg = new Dictionary<string, object> { { "worker", new Dictionary<string,object>() }, { "app", prefs } };
-        Expect(ReleaseUpdates.Enabled(cfg), "legacy enabled");
+        var cfg = new Dictionary<string, object> { { "schemaVersion", 1 }, { "worker", new Dictionary<string,object>() } };
+        Expect(ReleaseUpdates.Enabled(cfg, true), "legacy without app uses notification defaults");
+        cfg["app"] = prefs;
+        Expect(ReleaseUpdates.Enabled(cfg) && ReleaseUpdates.Enabled(cfg, true), "legacy settings defaults");
+        prefs["showNotifications"] = false;
+        Expect(ReleaseUpdates.Enabled(cfg) && !ReleaseUpdates.Enabled(cfg, true), "mute only the notification");
+        prefs["showNotifications"] = "false";
+        Expect(!ReleaseUpdates.Enabled(cfg, true), "malformed notification preference");
+        prefs["showNotifications"] = true;
+        Expect(ReleaseUpdates.Enabled(cfg, true), "unmute notifications");
+        cfg["schemaVersion"] = 2;
+        Expect(!ReleaseUpdates.Enabled(cfg), "unknown schema");
+        cfg["schemaVersion"] = 1;
+        cfg["worker"] = null;
+        Expect(!ReleaseUpdates.Enabled(cfg), "invalid worker section");
+        cfg["worker"] = new Dictionary<string, object>();
         prefs["checkForUpdates"] = false;
-        Expect(!ReleaseUpdates.Enabled(cfg), "opt out");
+        Expect(!ReleaseUpdates.Enabled(cfg) && !ReleaseUpdates.Enabled(cfg, true), "opt out");
         prefs["checkForUpdates"] = "true";
         Expect(!ReleaseUpdates.Enabled(cfg) && !ReleaseUpdates.Enabled(null), "invalid config");
         int calls = 0;
@@ -105,7 +119,22 @@ internal static class ReleaseUpdatesTests
         panel.Arrange(new Rect(0, 0, 440, 300));
         var buttons = (WrapPanel)((DockPanel)window.Content).Children[0];
         Expect(buttons.Children[0].RenderSize.Width > 0 && buttons.Children[0].Visibility == Visibility.Visible, "actions visible");
-        window.Close();
+        // Click the actual WPF buttons, then reload the on-disk cache and advance the clock.
+        ((Button)buttons.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        service = new ReleaseUpdates(dir, fetch);
+        Expect(!service.ShouldNotify(next), "skip button persists across restarts");
+        Expect(service.ShouldNotify(Release("v1.2.11")), "skip does not hide a later version");
+        var reminder = new UpdateWindow(service, next);
+        var actions = (WrapPanel)((DockPanel)reminder.Content).Children[0];
+        ((Button)actions.Children[1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var restarted = new ReleaseUpdates(dir, fetch);
+        now = new DateTime(ReleaseCache.Load(path).LastSuccess, DateTimeKind.Utc);
+        Expect(!restarted.Ready(true, now), "later waits after restart");
+        Expect(!restarted.Ready(true, now.AddDays(1).AddTicks(-1)), "no early reminder");
+        Expect(restarted.Ready(true, now.AddDays(1)), "reminder due after a day");
+        Expect(restarted.ShouldNotify(await restarted.Check(false)), "later cancels prior skip");
+        Expect(restarted.Remember(next, false, false) && !new ReleaseUpdates(dir, fetch).ShouldNotify(next),
+            "reminder only once after restart");
         service = new ReleaseUpdates(dir, () => { throw new IOException(); });
         Expect(await service.Check(false) == null, "offline");
         cache = ReleaseCache.Load(path);

@@ -131,13 +131,17 @@ namespace AHU.CampusNetwork.Tray
             }
         }
 
-        internal static bool Enabled(Dictionary<string, object> config)
+        // Match settings defaults for older installations. Read both flags from the
+        // same snapshot after the request, so a change while waiting takes effect.
+        internal static bool Enabled(Dictionary<string, object> config, bool requireNotifications = false)
         {
             object raw, flag;
-            if (config == null || !config.ContainsKey("worker")) return false;
+            if (config == null || !config.TryGetValue("schemaVersion", out raw) || !1.Equals(raw) ||
+                !config.TryGetValue("worker", out raw) || !(raw is Dictionary<string, object>)) return false;
             if (!config.TryGetValue("app", out raw)) return true;
             var app = raw as Dictionary<string, object>;
-            return app != null && (!app.TryGetValue("checkForUpdates", out flag) || true.Equals(flag));
+            if (app == null || (app.TryGetValue("checkForUpdates", out flag) && !true.Equals(flag))) return false;
+            return !requireNotifications || !app.TryGetValue("showNotifications", out flag) || true.Equals(flag);
         }
 
         internal bool Ready(bool online, DateTime now)
@@ -229,7 +233,7 @@ namespace AHU.CampusNetwork.Tray
                 }
                 var result = await updates.Check(false);
                 if (exitRequested || tray == null || !updates.ShouldNotify(result) ||
-                    !ReleaseUpdates.Enabled(TryReadConfigDictionary()) || !NotificationsEnabled()) return;
+                    !ReleaseUpdates.Enabled(TryReadConfigDictionary(), requireNotifications: true)) return;
                 balloonRelease = result;
                 tray.ShowBalloonTip(6000, "校园网助手 · 发现新版本 v" + result.Number,
                     "点击查看更新内容，或右键托盘图标选择“检查更新”。", WinForms.ToolTipIcon.Info);
