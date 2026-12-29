@@ -50,7 +50,7 @@ namespace AHU.CampusNetwork.Tray
             {
                 bool exists = File.Exists(path);
                 if (exists) Load(path);
-                string candidate = Path.Combine(Path.GetDirectoryName(path), Path.GetRandomFileName());
+                string candidate = Path.Combine(Path.GetDirectoryName(path), ".campus-" + Guid.NewGuid().ToString("N") + ".tmp");
                 using (var stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
                 {
@@ -246,18 +246,28 @@ namespace AHU.CampusNetwork.Tray
             catch { /* A failed update check must never interrupt tray monitoring. */ }
         }
 
+        internal static void FinishPendingExit()
+        {
+            if (exitRequested && Application.Current != null) Application.Current.Shutdown(0);
+        }
+
         internal static void OpenUpdates(Window owner, ReleaseInfo cached = null)
         {
             if (updates == null || exitRequested) return;
             if (updateWindow != null) { updateWindow.Activate(); return; }
             balloonRelease = null;
+            EnterUserInteraction();
             try
             {
                 updateWindow = new UpdateWindow(updates, cached);
                 if (owner != null && owner.IsVisible) updateWindow.Owner = owner;
                 updateWindow.ShowDialog();
             }
-            finally { updateWindow = null; }
+            finally
+            {
+                updateWindow = null;
+                LeaveUserInteraction();
+            }
         }
     }
 
@@ -359,7 +369,7 @@ namespace AHU.CampusNetwork.Tray
                 saved = await Task.Run(() => package.Download(folder, report, attempt.Token, handler));
                 status.Text = "安装包已保存 · v" + release.Number;
                 transfer.Text = (package.Signed ? "发布账号、签名和 SHA-256 已核验。" : "已核对 GitHub 账号和 SHA-256，未验证独立签名。") +
-                    "请完整解压后运行“安装.cmd”。\n" + saved;
+                    "请完整解压后运行“安装.cmd”按向导升级。\n" + saved;
                 skip.Visibility = later.Visibility = Visibility.Collapsed;
             }
             catch (OperationCanceledException) { transfer.Text = "已取消下载。"; }
@@ -382,7 +392,11 @@ namespace AHU.CampusNetwork.Tray
                 progress.Visibility = Visibility.Collapsed;
                 download.Content = saved == null ? "重试下载" : "打开文件位置";
                 download.IsEnabled = skip.IsEnabled = later.IsEnabled = page.IsEnabled = true;
-                if (closing && !closed) Close();
+                if (closing && !closed)
+                {
+                    Close();
+                    Program.FinishPendingExit();
+                }
             }
         }
 

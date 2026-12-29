@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [ValidatePattern('\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z')]
-    [string]$Version = '1.0.17',
+    [string]$Version = '1.0.18',
     [string]$OutputDirectory = '',
     [Security.Cryptography.X509Certificates.X509Certificate2]$SigningCertificate
 )
@@ -52,11 +52,14 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $stageRoot 'payload\bin') -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $stageRoot 'payload\Tray') -Force | Out-Null
 
-    # Copy top-level user entrypoints
+    # Copy top-level user entrypoints and WPF graphical setup wizard
     Copy-Item -LiteralPath (Join-Path $repoRoot 'release\安装.cmd') -Destination (Join-Path $stageRoot '安装.cmd') -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot 'release\卸载.cmd') -Destination (Join-Path $stageRoot '卸载.cmd') -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot 'release\使用说明.txt') -Destination (Join-Path $stageRoot '使用说明.txt') -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot 'release\启动托盘.cmd') -Destination (Join-Path $stageRoot 'scripts\启动托盘.cmd') -Force
+    $setupExeSrc = Join-Path $repoRoot 'src\bin\CampusSetup.exe'
+    if (-not [IO.File]::Exists($setupExeSrc)) { throw ('Missing required setup wizard binary: ' + $setupExeSrc) }
+    Copy-Item -LiteralPath $setupExeSrc -Destination (Join-Path $stageRoot 'scripts\CampusSetup.exe') -Force
     # Write PS1 installer/uninstaller with UTF-8 BOM so Windows PowerShell 5.1 renders Chinese text cleanly.
     Copy-ScriptWithBom -Source (Join-Path $repoRoot 'release\scripts\Install-Release.ps1') -Destination (Join-Path $stageRoot 'scripts\Install-Release.ps1')
     Copy-ScriptWithBom -Source (Join-Path $repoRoot 'release\scripts\Uninstall-Release.ps1') -Destination (Join-Path $stageRoot 'scripts\Uninstall-Release.ps1')
@@ -78,11 +81,15 @@ try {
         $dst = Join-Path (Join-Path $stageRoot 'payload') $rel
         $dstDir = Split-Path -Parent $dst
         if (-not [IO.Directory]::Exists($dstDir)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
-        Copy-Item -LiteralPath $src -Destination $dst -Force
+        if ($rel -match '\.(ps1|psm1)$') {
+            Copy-ScriptWithBom -Source $src -Destination $dst
+        } else {
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+        }
     }
 
-    # Privacy & cleanliness gate: forbid credentials, ledgers, states, commands, logs, or backups in release package
-    $forbiddenPattern = '(^|\\)(credential\.xml|wifi-target\.bin.*|auth-record\.json|worker-state\.json(\.heartbeat\.json)?|command\.json|.*\.log(\..*)?|campus-backup-.*)$'
+    # Privacy & cleanliness gate: forbid credentials, ledgers, states, commands, manifests, logs, shortcuts, or backups in release package
+    $forbiddenPattern = '(^|\\)(credential\.xml|wifi-target\.bin.*|auth-record\.json|release-check\.json|worker-state\.json(\.heartbeat\.json)?|command\.json|install-manifest\.json|.*\.log(\..*)?|.*\.lnk|tray-runtime.*\.json|campus-backup-.*)$'
     $stagedFiles = @(Get-ChildItem -LiteralPath $stageRoot -Recurse -File)
     foreach ($file in $stagedFiles) {
         $relPath = $file.FullName.Substring($stageRoot.Length).TrimStart('\')

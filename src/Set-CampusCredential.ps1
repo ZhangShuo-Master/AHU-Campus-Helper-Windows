@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$UserName,
     [Security.SecureString]$Password,
@@ -119,11 +119,14 @@ try {
         $data = ConvertTo-Json -InputObject ([ordered]@{schema=1;entries=$others.ToArray()}) -Depth 4 -Compress
         $next | Add-Member -NotePropertyName CampusAccounts -NotePropertyValue $data
     }
+    $next | Add-Member -NotePropertyName CampusCredentialApp -NotePropertyValue 'AHU-Campus-Helper-Windows' -Force
+    $next | Add-Member -NotePropertyName CampusCredentialSchema -NotePropertyValue 1 -Force
     [void][IO.Directory]::CreateDirectory($directory)
-    $temporary = [IO.Path]::Combine($directory, '.account-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $temporary = [IO.Path]::Combine($directory, '.account-' + [guid]::NewGuid().ToString('N').Substring(0, 12) + '.tmp')
     $next | Export-Clixml -LiteralPath $temporary -Encoding UTF8 -NoClobber
     $check = Import-Clixml -LiteralPath $temporary
     if ($check -isnot [pscredential] -or $check.UserName -cne $next.UserName -or !$check.Password.Length -or
+        $check.PSObject.Properties['CampusCredentialApp'].Value -cne 'AHU-Campus-Helper-Windows' -or
         ($others.Count -and $check.CampusAccounts -cne $data)) { throw 'AccountWriteFailed' }
     if ($exists) {
         if ((Get-CampusFileHash $CredentialPath) -ne $revision) { throw 'AccountChanged' }

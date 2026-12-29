@@ -94,7 +94,7 @@ namespace AHU.CampusNetwork
         private void StoreTarget(string xml)
         {
             byte[] data = Encoding.UTF8.GetBytes(xml);
-            string temp = targetFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string temp = targetFile + "." + Guid.NewGuid().ToString("N").Substring(0, 12) + ".tmp";
             try
             {
                 File.WriteAllBytes(temp, ProtectedData.Protect(data, Purpose, DataProtectionScope.CurrentUser));

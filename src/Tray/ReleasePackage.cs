@@ -204,7 +204,7 @@ namespace AHU.CampusNetwork.Tray
                         throw new InvalidDataException();
                 }
             }
-            foreach (var required in new[] { "安装.cmd", "scripts/Install-Release.ps1", "payload/Tray/CampusTray.exe" })
+            foreach (var required in new[] { "安装.cmd", "scripts/Install-Release.ps1", "scripts/CampusSetup.exe", "payload/Tray/CampusTray.exe" })
                 if (!names.Contains(prefix + required)) throw new InvalidDataException();
         }
 

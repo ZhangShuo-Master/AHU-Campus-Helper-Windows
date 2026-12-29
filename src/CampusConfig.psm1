@@ -171,7 +171,7 @@ function Get-CampusConfig {
             wifiRadioCheckSeconds = @(2, 300)
             wifiConnectCheckSeconds = @(2, 300)
             wiredBroadbandCheckSeconds = @(5, 600)
-            checkIntervalSeconds = @(15, 600)
+            checkIntervalSeconds = @(15, 3600)
             internetCheckSeconds = @(30, 3600)
             autoEnableWifiDelaySeconds = @(0, 3600)
             wifiRetryBaseSeconds = @(10, 1800)

@@ -24,13 +24,16 @@ internal static partial class ReleaseUpdatesTests
         using (var h = SHA256.Create()) return BitConverter.ToString(h.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
     }
 
-    private static byte[] CreateZip(bool unsafePath)
+    private static byte[] CreateZip(bool unsafePath, bool omitSetup = false)
     {
         using (var bytes = new MemoryStream())
         {
             using (var archive = new ZipArchive(bytes, ZipArchiveMode.Create, true))
             {
-                foreach (string file in new[] { "安装.cmd", "scripts/Install-Release.ps1", "payload/Tray/CampusTray.exe" })
+                var files = omitSetup
+                    ? new[] { "安装.cmd", "scripts/Install-Release.ps1", "payload/Tray/CampusTray.exe" }
+                    : new[] { "安装.cmd", "scripts/Install-Release.ps1", "scripts/CampusSetup.exe", "payload/Tray/CampusTray.exe" };
+                foreach (string file in files)
                 {
                     string folder = Path.GetFileNameWithoutExtension(ZipName);
                     var entry = archive.CreateEntry(folder + "/" + file, CompressionLevel.NoCompression);
@@ -57,13 +60,13 @@ internal static partial class ReleaseUpdatesTests
         internal string Redirect;
         internal bool Fail, Stall;
         internal readonly TaskCompletionSource<bool> Started = new TaskCompletionSource<bool>();
-        internal Server(bool unsafePath = false)
+        internal Server(bool unsafePath = false, bool omitSetup = false)
         {
             Item["tag_name"] = "v1.2.10";
             Item["draft"] = Item["prerelease"] = false;
             Item["author"] = new Map { { "id", 279239150 } };
             Item["assets"] = Assets;
-            Set("", CreateZip(unsafePath));
+            Set("", CreateZip(unsafePath, omitSetup));
             Set(".sha256", Encoding.ASCII.GetBytes(Digest(Files[ZipName]) + "  " + ZipName + "\r\n"));
         }
         internal void Set(string suffix, byte[] bytes)
@@ -171,6 +174,7 @@ internal static partial class ReleaseUpdatesTests
         server.Files[ZipName] = new byte[10];
         await Reject<InvalidDataException>(folder, server, "truncated ZIP");
         await Reject<InvalidDataException>(folder, new Server(true), "traversal");
+        await Reject<InvalidDataException>(folder, new Server(false, true), "missing setup wizard");
         await Reject<HttpRequestException>(folder, new Server { Fail = true }, "server failure");
 
         using (var key = new RSACng(2048))
