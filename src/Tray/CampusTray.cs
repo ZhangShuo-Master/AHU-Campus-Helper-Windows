@@ -272,6 +272,7 @@ namespace AHU.CampusNetwork.Tray
 
     internal static class Program
     {
+        internal const string PublicInternetProbeNote = "用于判断当前是否已经可以访问普通互联网，不代表校园网认证状态";
         private static string root;
         private static string statePath;
         private static string heartbeatPath;
@@ -387,8 +388,24 @@ namespace AHU.CampusNetwork.Tray
                 bool selfCampusHighOk = selfCampusHighErr != null && selfCampusHighErr.Contains("15 到 3600") && selfBadKey == "checkIntervalSeconds";
                 intervals.Controls["checkIntervalSeconds"].Text = "3600";
                 bool selfCampusCustomOk = intervals.SelectedPreset == "custom" && intervals.PresetButtons["custom"].IsChecked == true;
+                intervals.Controls["internetCheckSeconds"].Text = "29";
+                string selfNetBadKey;
+                string selfNetLowErr = IntervalsWindow.Save(root, intervals.SelectedPreset, intervals.Controls, null, out selfNetBadKey);
+                bool selfPublicInternetCopyOk =
+                    intervals.FieldLabels.ContainsKey("internetCheckSeconds") &&
+                    intervals.FieldLabels["internetCheckSeconds"].Text == "公共互联网连通性检测间隔" &&
+                    intervals.FieldHints.ContainsKey("internetCheckSeconds") &&
+                    intervals.FieldHints["internetCheckSeconds"].Text.Contains(PublicInternetProbeNote) &&
+                    !intervals.FieldHints["internetCheckSeconds"].Text.Contains("外网") &&
+                    !intervals.FieldHints["internetCheckSeconds"].Text.Contains("外部网络") &&
+                    settings.IntervalsSummaryText.Text.Contains("公共互联网") &&
+                    settings.IntervalsSummaryText.Text.Contains(PublicInternetProbeNote) &&
+                    !settings.IntervalsSummaryText.Text.Contains("外网") &&
+                    !settings.IntervalsSummaryText.Text.Contains("外部网络") &&
+                    selfNetLowErr != null && selfNetLowErr.Contains("公共互联网连通性检测间隔") &&
+                    selfNetLowErr.Contains("30 到 3600") && selfNetBadKey == "internetCheckSeconds";
                 bool valid = File.Exists(Path.Combine(root, "Worker.ps1")) && File.Exists(Path.Combine(root, "CampusConfig.psm1")) &&
-                    intervals.Controls.Count == 17 && selfCampusLowOk && selfCampusHighOk && selfCampusCustomOk;
+                    intervals.Controls.Count == 17 && selfCampusLowOk && selfCampusHighOk && selfCampusCustomOk && selfPublicInternetCopyOk;
                 int reportIndex = FindArgIndex(args, "-ReportPath");
                 if (reportIndex >= 0 && reportIndex + 1 < args.Length)
                     File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(new Dictionary<string, object>
@@ -396,6 +413,7 @@ namespace AHU.CampusNetwork.Tray
                         { "root", root }, { "config", configPath },
                         { "credential", credentialPath }, { "state", statePath },
                         { "worker", Path.Combine(root, "Worker.ps1") }, { "wpf", true }, { "valid", valid },
+                        { "publicInternetCopyOk", selfPublicInternetCopyOk },
                         { "psModulePathClean", !cleanPsModulePath.ToLowerInvariant().Contains("windowsapps") && !cleanPsModulePath.ToLowerInvariant().Contains("\\powershell\\7") },
                         { "trayMutex", BuildUserRootScopedName("Tray", root) },
                         { "trayShowEvent", BuildUserRootScopedName("TrayShow", root) },
@@ -1157,19 +1175,68 @@ namespace AHU.CampusNetwork.Tray
                 status.FontSize = origFontSize;
                 status.Width = 740; status.Height = 540;
 
-                // Also verify IntervalsWindow real WPF layout at default (640x680) and narrow (480x460)
+                // Also verify IntervalsWindow and SettingsWindow real WPF layout at default, narrow, and high-DPI simulated font
+                Func<TextBlock, bool> verifyTextNoClip = (tb) =>
+                {
+                    if (tb == null || tb.Visibility != Visibility.Visible) return false;
+                    if (tb.ActualWidth <= 40 || tb.ActualHeight <= 10) return false;
+                    double neededHeight = tb.DesiredSize.Height - tb.Margin.Top - tb.Margin.Bottom;
+                    return tb.ActualHeight + 1.5 >= neededHeight;
+                };
+                Func<FrameworkElement, FrameworkElement, bool> verifyLeftOf = (leftEl, rightEl) =>
+                {
+                    if (leftEl == null || rightEl == null) return false;
+                    var parent = VisualTreeHelper.GetParent(leftEl) as FrameworkElement;
+                    if (parent == null) return false;
+                    Point leftRightEdge = leftEl.TranslatePoint(new Point(leftEl.ActualWidth, 0), parent);
+                    Point rightLeftEdge = rightEl.TranslatePoint(new Point(0, 0), parent);
+                    return leftRightEdge.X <= rightLeftEdge.X + 1.5;
+                };
+
                 var layoutIv = new IntervalsWindow(root);
                 layoutIv.Show();
                 layoutIv.Width = 640; layoutIv.Height = 680;
                 layoutIv.UpdateLayout();
+                TextBlock ivNetHint = layoutIv.FieldHints["internetCheckSeconds"];
+                FrameworkElement ivNetLabelStack = VisualTreeHelper.GetParent(ivNetHint) as FrameworkElement;
                 bool ivDefaultOk = layoutIv.SaveButton.ActualWidth > 40 && layoutIv.CancelButton.ActualWidth > 40 &&
-                    layoutIv.RestoreDefaultsButton.ActualWidth > 40 && layoutIv.MainScrollViewer.ViewportWidth > 0;
+                    layoutIv.RestoreDefaultsButton.ActualWidth > 40 && layoutIv.MainScrollViewer.ViewportWidth > 0 &&
+                    verifyTextNoClip(ivNetHint) && verifyLeftOf(ivNetLabelStack, layoutIv.Controls["internetCheckSeconds"]);
                 layoutIv.Width = 480; layoutIv.Height = 460;
                 layoutIv.AdvancedExpander.IsExpanded = true;
                 layoutIv.UpdateLayout();
                 bool ivNarrowOk = layoutIv.SaveButton.ActualWidth > 40 && layoutIv.CancelButton.ActualWidth > 40 &&
-                    layoutIv.RestoreDefaultsButton.ActualWidth > 40 && layoutIv.Controls["uiRefreshIntervalSeconds"].ActualWidth >= 80;
+                    layoutIv.RestoreDefaultsButton.ActualWidth > 40 && layoutIv.Controls["uiRefreshIntervalSeconds"].ActualWidth >= 80 &&
+                    verifyTextNoClip(ivNetHint) && verifyLeftOf(ivNetLabelStack, layoutIv.Controls["internetCheckSeconds"]);
+                double ivOrigFont = layoutIv.FontSize;
+                layoutIv.FontSize = 16;
+                layoutIv.UpdateLayout();
+                bool ivHighDpiOk = layoutIv.SaveButton.ActualWidth > 40 && layoutIv.Controls["internetCheckSeconds"].ActualWidth >= 80 &&
+                    verifyTextNoClip(ivNetHint) && verifyLeftOf(ivNetLabelStack, layoutIv.Controls["internetCheckSeconds"]);
+                layoutIv.FontSize = ivOrigFont;
                 layoutIv.Close();
+
+                var layoutSettings = new SettingsWindow(root, false);
+                layoutSettings.Show();
+                layoutSettings.Width = 600; layoutSettings.Height = 640;
+                layoutSettings.UpdateLayout();
+                bool setDefaultOk = layoutSettings.SaveButton.ActualWidth > 40 && layoutSettings.CancelButton.ActualWidth > 40 &&
+                    verifyTextNoClip(layoutSettings.IntervalsSummaryText) &&
+                    verifyLeftOf(layoutSettings.IntervalsSummaryText, layoutSettings.OpenIntervalsButton);
+                layoutSettings.Width = 480; layoutSettings.Height = 460;
+                layoutSettings.UpdateLayout();
+                bool setNarrowOk = layoutSettings.SaveButton.ActualWidth > 40 && layoutSettings.CancelButton.ActualWidth > 40 &&
+                    verifyTextNoClip(layoutSettings.IntervalsSummaryText) &&
+                    verifyLeftOf(layoutSettings.IntervalsSummaryText, layoutSettings.OpenIntervalsButton);
+                double setOrigFont = layoutSettings.FontSize;
+                layoutSettings.FontSize = 16;
+                layoutSettings.UpdateLayout();
+                bool setHighDpiOk = layoutSettings.SaveButton.ActualWidth > 40 &&
+                    verifyTextNoClip(layoutSettings.IntervalsSummaryText) &&
+                    verifyLeftOf(layoutSettings.IntervalsSummaryText, layoutSettings.OpenIntervalsButton);
+                layoutSettings.FontSize = setOrigFont;
+                layoutSettings.Close();
+
                 results["statusIntervalsButtonAndLayout"] = btnOrderOk && layoutDefaultOk && layoutNarrowOk && layoutHighDpiOk && ivDefaultOk && ivNarrowOk;
 
                 // 5a. ExternalAvailable -> must say 当前网络可上网 / 暂无需校园网登录, MUST NOT claim 校园网已登录
@@ -1192,12 +1259,16 @@ namespace AHU.CampusNetwork.Tray
                 results["statusExternalAvailableHonest"] =
                     status.HeadlineText.Text.Contains("当前网络可上网") &&
                     status.BadgeText.Text.Contains("暂无需校园网登录") &&
+                    status.GuidanceText.Text.Contains("公共互联网") &&
+                    status.GuidanceText.Text.Contains(PublicInternetProbeNote) &&
+                    !extPrimary.Contains("外网") &&
+                    !extPrimary.Contains("外部网络") &&
                     !extPrimary.Contains("校园网已登录") &&
                     !extPrimary.Contains("ExternalAvailable") &&
                     !extPrimary.Contains("DetectionOnly") &&
                     !status.LastCheckValue.Text.Contains("T") && !status.LastCheckValue.Text.Contains("Z");
 
-                // 5b. OnlineExternalFailure -> explicitly states logged in but external network unreachable
+                // 5b. OnlineExternalFailure -> explicitly states logged in but public internet unreachable
                 File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object>
                 {
                     { "running", true }, { "lastCommandOutcome", "Detected" }, { "networkStage", "OnlineExternalFailure" },
@@ -1211,9 +1282,81 @@ namespace AHU.CampusNetwork.Tray
                     { "startedUtc", Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("o") }, { "lastWakeUtc", "" }
                 }));
                 status.RefreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                string oefPrimary = status.HeadlineText.Text + " " + status.BadgeText.Text + " " + status.GuidanceText.Text;
                 results["statusOnlineExternalFailureClear"] =
                     status.HeadlineText.Text.Contains("校园网已登录") &&
-                    status.HeadlineText.Text.Contains("无法访问外网");
+                    status.HeadlineText.Text.Contains("无法访问公共互联网") &&
+                    status.BadgeText.Text.Contains("公共互联网不通") &&
+                    status.GuidanceText.Text.Contains("公共互联网") &&
+                    status.GuidanceText.Text.Contains(PublicInternetProbeNote) &&
+                    !oefPrimary.Contains("外网") &&
+                    !oefPrimary.Contains("外部网络");
+
+                // Verify StatusWindow real WPF layout with the longer OnlineExternalFailure copy & note at default, narrow, and high-DPI
+                status.Width = 740; status.Height = 540;
+                status.UpdateLayout();
+                bool statusOefDefaultOk = verifyTextNoClip(status.HeadlineText) && verifyTextNoClip(status.GuidanceText) &&
+                    verifyWrapNoClip(status, status.ActionWrapPanel);
+                status.Width = 480; status.Height = 420;
+                status.UpdateLayout();
+                bool statusOefNarrowOk = verifyTextNoClip(status.HeadlineText) && verifyTextNoClip(status.GuidanceText) &&
+                    verifyWrapNoClip(status, status.ActionWrapPanel);
+                status.FontSize = 16;
+                status.UpdateLayout();
+                bool statusOefHighDpiOk = verifyTextNoClip(status.HeadlineText) && verifyTextNoClip(status.GuidanceText) &&
+                    verifyWrapNoClip(status, status.ActionWrapPanel);
+                status.FontSize = origFontSize;
+                status.Width = 740; status.Height = 540;
+                results["publicInternetLayoutNoClip"] = ivDefaultOk && ivNarrowOk && ivHighDpiOk &&
+                    setDefaultOk && setNarrowOk && setHighDpiOk &&
+                    statusOefDefaultOk && statusOefNarrowOk && statusOefHighDpiOk;
+
+                // 5b2. Comprehensive public-internet copy consistency & explanation note checks across Status, Settings, Intervals, and Detect feedback
+                var copyCheckIv = new IntervalsWindow(root);
+                copyCheckIv.SelectPreset("powerSaving");
+                string psHint = copyCheckIv.ModeHintText.Text;
+                copyCheckIv.SelectPreset("balanced");
+                string balHint = copyCheckIv.ModeHintText.Text;
+                copyCheckIv.SelectPreset("fast");
+                string fastHint = copyCheckIv.ModeHintText.Text;
+                string wifiHint = copyCheckIv.FieldHints["wifiRadioCheckSeconds"].Text;
+                string netLabel = copyCheckIv.FieldLabels["internetCheckSeconds"].Text;
+                string netHint = copyCheckIv.FieldHints["internetCheckSeconds"].Text;
+                copyCheckIv.Controls["internetCheckSeconds"].Text = "29";
+                string netErrBadKey;
+                string netErrText = IntervalsWindow.Save(root, copyCheckIv.SelectedPreset, copyCheckIv.Controls, null, out netErrBadKey);
+                var copyCheckSet = new SettingsWindow(root, false);
+                string setSummary = copyCheckSet.IntervalsSummaryText.Text;
+                CommandFeedback fbDetOef = FormatCommandFeedback("Detect", new CommandWaitResult
+                {
+                    Outcome = "Detected", SnapshotMatched = true, DetectionKind = "OnlineExternalFailure"
+                });
+                var oefVm = BuildStatusViewModel(
+                    new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath)),
+                    true, true, new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = "test" }, null, "", root);
+                var extVmDict = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                extVmDict["networkStage"] = "ExternalAvailable";
+                extVmDict["lastDetectionKind"] = "InternetAvailable";
+                var extVm = BuildStatusViewModel(extVmDict, true, true, new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = "test" }, null, "", root);
+                string allPublicCopy = String.Join("\n", new[]
+                {
+                    psHint, balHint, fastHint, wifiHint, netLabel, netHint, netErrText ?? "", setSummary,
+                    fbDetOef.Message, oefVm.Headline, oefVm.BadgeText, oefVm.SummaryGuidance, oefVm.TrayTooltipText, oefVm.TechnicalDetailsText,
+                    extVm.Headline, extVm.BadgeText, extVm.SummaryGuidance, extVm.TrayTooltipText, extVm.TechnicalDetailsText
+                });
+                results["publicInternetTerminologyAndNote"] =
+                    !allPublicCopy.Contains("外网") &&
+                    !allPublicCopy.Contains("外部网络") &&
+                    netLabel == "公共互联网连通性检测间隔" &&
+                    netHint.Contains(PublicInternetProbeNote) &&
+                    setSummary.Contains("公共互联网") && setSummary.Contains(PublicInternetProbeNote) &&
+                    wifiHint.Contains("公共互联网") &&
+                    psHint.Contains("公共互联网") && balHint.Contains("公共互联网") && fastHint.Contains("公共互联网") &&
+                    netErrText != null && netErrText.Contains("公共互联网连通性检测间隔") && netErrBadKey == "internetCheckSeconds" &&
+                    fbDetOef.Message.Contains("无法访问公共互联网") &&
+                    oefVm.TrayTooltipText.Contains("公共互联网不通") &&
+                    oefVm.TechnicalDetailsText.Contains("公共互联网异常") &&
+                    extVm.TechnicalDetailsText.Contains("公共互联网可上网");
 
                 // A rejection does not prove the password is wrong.
                 File.WriteAllText(statePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object>
@@ -2450,10 +2593,10 @@ namespace AHU.CampusNetwork.Tray
             switch (stage)
             {
                 case "Online": return "Online（校园网已在线）";
-                case "OnlineExternalFailure": return "OnlineExternalFailure（校园网已在线，外网异常）";
+                case "OnlineExternalFailure": return "OnlineExternalFailure（校园网已在线，公共互联网异常）";
                 case "NetworkMismatch": return "NetworkMismatch（网络不匹配或下级路由）";
                 case "WaitingForNetwork": return "WaitingForNetwork（等待网络就绪）";
-                case "ExternalAvailable": return "ExternalAvailable（外部网络可上网，跳过校园网登录）";
+                case "ExternalAvailable": return "ExternalAvailable（公共互联网可上网，跳过校园网登录）";
                 case "AuthenticationNeeded": return "AuthenticationNeeded（校园网离线，需要登录）";
                 case "Starting": return "Starting（正在初始化检测）";
                 case "Unknown": return "Unknown（无法判断）";
@@ -2725,17 +2868,17 @@ namespace AHU.CampusNetwork.Tray
 
                 case "OnlineExternalFailure":
                     vm.Tone = StatusTone.Warning;
-                    vm.Headline = "校园网已登录，但无法访问外网";
-                    vm.BadgeText = "外网不通";
-                    vm.SummaryGuidance = "校园网账号已在线，但外部网络暂不可用，可能是校园网出口或线路异常。系统不会重复提交登录，请稍后点击“检测校园网”复查。";
-                    vm.TrayTooltipText = "校园网助手 - 校园网已登录但外网不通";
+                    vm.Headline = "校园网已登录，但无法访问公共互联网";
+                    vm.BadgeText = "公共互联网不通";
+                    vm.SummaryGuidance = "校园网账号已在线，但公共互联网暂不可用，可能是校园网出口或线路异常。公共互联网检测" + PublicInternetProbeNote + "。系统不会重复提交登录，请稍后点击“检测校园网”复查。";
+                    vm.TrayTooltipText = "校园网助手 - 校园网已登录但公共互联网不通";
                     break;
 
                 case "ExternalAvailable":
                     vm.Tone = StatusTone.Success;
                     vm.Headline = "当前网络可上网";
                     vm.BadgeText = "暂无需校园网登录";
-                    vm.SummaryGuidance = "当前网络可直接访问互联网，暂无需校园网登录。网络可用时，助手会停止重试。";
+                    vm.SummaryGuidance = "当前网络可直接访问公共互联网，暂无需校园网登录。公共互联网检测" + PublicInternetProbeNote + "。网络可用时，助手会停止重试。";
                     vm.TrayTooltipText = "校园网助手 - 当前网络可上网";
                     break;
 
@@ -3319,7 +3462,7 @@ namespace AHU.CampusNetwork.Tray
                         case "AlreadyOnline":
                             return new CommandFeedback { Title = title, Message = "校园网已登录，当前网络可正常上网。", Icon = MessageBoxImage.Information, WaitResult = result };
                         case "OnlineExternalFailure":
-                            return new CommandFeedback { Title = title, Message = "校园网已登录，但当前无法访问外部网络。\n可能是校园网出口或线路异常，系统未重复提交登录。", Icon = MessageBoxImage.Warning, WaitResult = result };
+                            return new CommandFeedback { Title = title, Message = "校园网已登录，但当前无法访问公共互联网。\n可能是校园网出口或线路异常，系统未重复提交登录。", Icon = MessageBoxImage.Warning, WaitResult = result };
                         case "CandidateForRecheck":
                             return new CommandFeedback { Title = title, Message = "校园网未登录，当前无法上网。\n本次仅检测状态，未提交登录；如需上网请点击“登录校园网”。", Icon = MessageBoxImage.Warning, WaitResult = result };
                         case "NoUsableRoute":
@@ -4624,7 +4767,7 @@ namespace AHU.CampusNetwork.Tray
             int internetSec = IntervalsWindow.ReadIntOrDefault(w, "internetCheckSeconds", 180);
             int delaySec = IntervalsWindow.ReadIntOrDefault(w, "autoEnableWifiDelaySeconds", 0);
             IntervalsSummaryText.Text = "检测频率与超时已统一到「检测间隔」：当前为" + modeLabel +
-                "（校园网 " + campusSec + " 秒 / 外网 " + internetSec + " 秒 / 自动开 Wi-Fi 延时 " + delaySec + " 秒）。";
+                "（校园网 " + campusSec + " 秒 / 公共互联网 " + internetSec + " 秒 / 自动开 Wi-Fi 延时 " + delaySec + " 秒）。公共互联网检测" + Program.PublicInternetProbeNote + "。";
         }
 
         internal static bool TryLoadExistingConfig(string rootPath, out bool existed, out Dictionary<string, object> parsed, out string error)
@@ -4954,6 +5097,8 @@ namespace AHU.CampusNetwork.Tray
         private bool suppressPresetSwitch;
 
         internal readonly Dictionary<string, TextBox> Controls = new Dictionary<string, TextBox>();
+        internal readonly Dictionary<string, TextBlock> FieldLabels = new Dictionary<string, TextBlock>();
+        internal readonly Dictionary<string, TextBlock> FieldHints = new Dictionary<string, TextBlock>();
         internal readonly Dictionary<string, RadioButton> PresetButtons = new Dictionary<string, RadioButton>();
         internal readonly List<string> GroupTitles = new List<string>();
         internal readonly List<string> BasicFieldOrder = new List<string>();
@@ -5034,9 +5179,15 @@ namespace AHU.CampusNetwork.Tray
                 rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
 
                 var labelStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
-                labelStack.Children.Add(new TextBlock { Text = label, Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap });
+                var labelText = new TextBlock { Text = label, Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap };
+                FieldLabels[key] = labelText;
+                labelStack.Children.Add(labelText);
                 if (!String.IsNullOrEmpty(hint))
-                    labelStack.Children.Add(UiTheme.CreateHintText(hint));
+                {
+                    var hintText = UiTheme.CreateHintText(hint);
+                    FieldHints[key] = hintText;
+                    labelStack.Children.Add(hintText);
+                }
                 Grid.SetColumn(labelStack, 0);
                 rowGrid.Children.Add(labelStack);
 
@@ -5084,7 +5235,7 @@ namespace AHU.CampusNetwork.Tray
             var netStack = new StackPanel();
             netStack.Children.Add(UiTheme.CreateSectionTitle("网络检测"));
             addIntervalRow(netStack, "wifiRadioCheckSeconds", "Wi-Fi 开关检测间隔",
-                "仅本地检查无线开关状态，不顺带请求学校或外网（2–300 秒）",
+                "仅本地检查无线开关状态，不顺带请求学校或公共互联网（2–300 秒）",
                 ReadIntOrDefault(worker, "wifiRadioCheckSeconds", BalancedPreset.WifiRadio).ToString(CultureInfo.InvariantCulture), true);
             addIntervalRow(netStack, "wifiConnectCheckSeconds", "Wi-Fi 连接检测间隔",
                 "断网时检查无线连接与重连状态的周期（2–300 秒）",
@@ -5101,8 +5252,8 @@ namespace AHU.CampusNetwork.Tray
             addIntervalRow(campusStack, "checkIntervalSeconds", "校园网认证状态检测间隔",
                 "检查学校认证页是否在线的常规周期（15–3600 秒）",
                 ReadIntOrDefault(worker, "checkIntervalSeconds", BalancedPreset.CampusAuth).ToString(CultureInfo.InvariantCulture), true);
-            addIntervalRow(campusStack, "internetCheckSeconds", "互联网连通性检测间隔",
-                "网络稳定时复核外网连通性的周期，减少多余请求（30–3600 秒）",
+            addIntervalRow(campusStack, "internetCheckSeconds", "公共互联网连通性检测间隔",
+                Program.PublicInternetProbeNote + "。网络稳定时复核公共互联网连通性的周期，减少多余请求（30–3600 秒）",
                 ReadIntOrDefault(worker, "internetCheckSeconds", BalancedPreset.Internet).ToString(CultureInfo.InvariantCulture), true);
             contentStack.Children.Add(UiTheme.CreateCard(campusStack, new Thickness(16, 14, 16, 14), new Thickness(0, 0, 0, 12)));
 
@@ -5350,16 +5501,16 @@ namespace AHU.CampusNetwork.Tray
             switch (presetKey)
             {
                 case "powerSaving":
-                    ModeHintText.Text = "节能模式：更低频轮询（Wi-Fi 开关 30 秒 / 校园网 120 秒 / 外网 600 秒），适合注重续航与极低后台开销的场景。";
+                    ModeHintText.Text = "节能模式：更低频轮询（Wi-Fi 开关 30 秒 / 校园网 120 秒 / 公共互联网 600 秒），适合注重续航与极低后台开销的场景。";
                     break;
                 case "fast":
-                    ModeHintText.Text = "快速模式：更高频检测与更短重试等待（Wi-Fi 开关 5 秒 / 校园网 15 秒 / 外网 60 秒），适合网络波动较多的环境。";
+                    ModeHintText.Text = "快速模式：更高频检测与更短重试等待（Wi-Fi 开关 5 秒 / 校园网 15 秒 / 公共互联网 60 秒），适合网络波动较多的环境。";
                     break;
                 case "custom":
                     ModeHintText.Text = "自定义模式：按下方填写的数值即时调度；也可随时切回预设或点击左下角“恢复默认”。";
                     break;
                 default:
-                    ModeHintText.Text = "均衡模式（新用户默认）：本地 Wi-Fi 10/15 秒独立检测，校园网 30 秒、外网 180 秒，兼顾响应速度与低功耗。";
+                    ModeHintText.Text = "均衡模式（新用户默认）：本地 Wi-Fi 10/15 秒独立检测，校园网 30 秒、公共互联网 180 秒，兼顾响应速度与低功耗。";
                     break;
             }
         }
@@ -5479,7 +5630,7 @@ namespace AHU.CampusNetwork.Tray
                 err = ValidateInt(controls, legacyUntouched, "checkIntervalSeconds", "校园网认证状态检测间隔", 15, 3600, 15, 3600, out campusAuth);
                 if (err != null) { invalidKey = "checkIntervalSeconds"; return err; }
 
-                err = ValidateInt(controls, legacyUntouched, "internetCheckSeconds", "互联网连通性检测间隔", 30, 3600, 30, 3600, out internetCheck);
+                err = ValidateInt(controls, legacyUntouched, "internetCheckSeconds", "公共互联网连通性检测间隔", 30, 3600, 30, 3600, out internetCheck);
                 if (err != null) { invalidKey = "internetCheckSeconds"; return err; }
 
                 err = ValidateDouble(controls, "networkChangeDebounceSeconds", "网络变化等待时间", 0.5, 30.0, out debounceSec);

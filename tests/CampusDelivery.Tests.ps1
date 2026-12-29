@@ -75,6 +75,7 @@ try {
     Assert-Equal 'installed tray state root' (Join-Path $root 'worker-state.json') $tray.state
     Assert-Equal 'installed tray worker root' (Join-Path $root 'Worker.ps1') $tray.worker
     Assert-Equal 'installed tray uses WPF' $true $tray.wpf
+    Assert-Equal 'installed tray self-test verifies public internet copy and note' $true $tray.publicInternetCopyOk
 
     $uiConfig = Get-Content -LiteralPath (Join-Path $root 'config.json') -Raw | ConvertFrom-Json
     $uiConfig | Add-Member -NotePropertyName unknownTop -NotePropertyValue 'keep-ui' -Force
@@ -149,7 +150,9 @@ try {
     Assert-Equal 'status scrollable and resizable' $true $ui.statusScrollableAndResizable
     Assert-Equal 'status top bar Intervals button order and real WPF layout no truncation' $true $ui.statusIntervalsButtonAndLayout
     Assert-Equal 'status ExternalAvailable honest and never claims campus logged in' $true $ui.statusExternalAvailableHonest
-    Assert-Equal 'status OnlineExternalFailure clearly states external failure' $true $ui.statusOnlineExternalFailureClear
+    Assert-Equal 'status OnlineExternalFailure clearly states public internet failure' $true $ui.statusOnlineExternalFailureClear
+    Assert-Equal 'public internet terminology and fixed explanation note verified across UI' $true $ui.publicInternetTerminologyAndNote
+    Assert-Equal 'public internet copy and explanation note layout no clipping across default narrow and high-DPI' $true $ui.publicInternetLayoutNoClip
     Assert-Equal 'status Rejected guides account change' $true $ui.statusRejectedGuidesAccountChange
     Assert-Equal 'status Online and other stages honest and jargon-free' $true $ui.statusOtherStagesHonestAndFriendly
     Assert-Equal 'status stopped worker does not claim logged in' $true $ui.statusStoppedDoesNotClaimOnline
@@ -521,7 +524,7 @@ Start-CampusWorker -ConfigPath (Join-Path $RootDir 'config.json') `
         $stateMatrix = @(
             @{ Mode = 'InternetAvailable'; ExpectedKind = 'InternetAvailable'; Phrase = '\u5f53\u524d\u7f51\u7edc\u53ef\u4e0a\u7f51\uff0c\u6682\u65e0\u9700\u6821\u56ed\u7f51\u767b\u5f55' },
             @{ Mode = 'AlreadyOnline'; ExpectedKind = 'AlreadyOnline'; Phrase = '\u6821\u56ed\u7f51\u5df2\u767b\u5f55' },
-            @{ Mode = 'OnlineExternalFailure'; ExpectedKind = 'OnlineExternalFailure'; Phrase = '\u6821\u56ed\u7f51\u5df2\u767b\u5f55\uff0c\u4f46\u5f53\u524d\u65e0\u6cd5\u8bbf\u95ee\u5916\u90e8\u7f51\u7edc' },
+            @{ Mode = 'OnlineExternalFailure'; ExpectedKind = 'OnlineExternalFailure'; Phrase = '\u6821\u56ed\u7f51\u5df2\u767b\u5f55\uff0c\u4f46\u5f53\u524d\u65e0\u6cd5\u8bbf\u95ee\u516c\u5171\u4e92\u8054\u7f51' },
             @{ Mode = 'CandidateForRecheck'; ExpectedKind = 'CandidateForRecheck'; Phrase = '\u6821\u56ed\u7f51\u672a\u767b\u5f55' },
             @{ Mode = 'NoUsableRoute'; ExpectedKind = 'NoUsableRoute'; Phrase = '\u5c1a\u672a\u8fde\u63a5\u5230\u6821\u56ed\u7f51\u7edc' },
             @{ Mode = 'NetworkMismatch'; ExpectedKind = 'NetworkMismatch'; Phrase = '\u4e0d\u662f\u6821\u56ed\u7f51\u76f4\u8fde' },
