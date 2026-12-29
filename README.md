@@ -4,7 +4,42 @@
 
 ## 下载安装
 
-从 [最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest) 下载 `AHU-Campus-Helper-Windows-v*.zip`，完整解压后双击 `安装.cmd`。左键单击系统托盘中的校园网助手图标打开主窗口，右键单击打开快捷菜单。首次使用时，在“账号管理”中保存校园网账号和密码。
+1. **下载正式离线安装包**：打开官方最新发布页 **<https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest>**，在页面下方的 **Assets** 中点击下载 **`AHU-Campus-Helper-Windows-v<版本号>.zip`**（可同时下载同名 `.sha256` 校验文件）。
+   > **请勿下错源码包**：**不要**点击仓库首页右上角绿色的 `<> Code -> Download ZIP`，也**不要**下载 Release 页面底部的 `Source code (zip)` / `Source code (tar.gz)`。源码压缩包内没有已编译好的 Windows 程序文件，无法直接安装。
+2. **完整解压后通过图形向导安装或升级**：先将下载的 `AHU-Campus-Helper-Windows-v*.zip` **完整解压**到本地普通文件夹（请勿直接在压缩包预览窗口中双击运行），再双击解压目录中的 `安装.cmd`，即可打开中文 **WPF 安装与升级向导**（显示当前版本、父目录浏览与实际安装路径预览、快捷方式与启动选项、实时进度、错误恢复与完成页）：
+   - **自选安装路径（支持 D 盘、中文、空格与感叹号等合法字符）**：新装时可选择任意本地可写父目录（如 `D:\Apps`），向导会自动创建专属子目录 `AHU-Campus-Helper-Windows`（若所选目录已为 `AHU-Campus-Helper-Windows` 不会重复嵌套），将程序依赖、配置、DPAPI 加密凭据、临时认证缓存（`cache\`）、归属清单与升级备份同根存放，不修改父目录权限，不接管非空无关目录，也不在 C 盘暗留另一套程序。向导与命令行统一按组件、升级备份及临时文件实际开销前置校验 Windows 260 字符路径上限（新装及迁移目标根路径 `<= 189` 字符，兼容已有更长旧根目录原地升级或迁出，不修改系统长路径策略；超限时在停机或写入前给出中文说明）。升级备份仅复制经确认的受管文件与必要用户数据，不扫描个人子目录，逐层拦截符号链接与目录联接。
+   - **自动识别现有安装、原地升级与安全迁移**：向导会自动识别已注册的自选安装位置或旧默认 `%LOCALAPPDATA%\AHUCampusHelper`（保留更早 `%LOCALAPPDATA%\CampusAutoLogin` 需显式勾选确认后才迁移的边界）。同目录原地升级默认保留原路径与原选项；选择迁移到新位置时，会先展示“原位置 -> 目标位置”，严格核验归属、按“托盘 -> 后台服务 -> 认证辅助程序”顺序停机、暂存并校验 DPAPI 多账号/默认账号、加密 Wi-Fi 配置、设置、认证账本与必要日志（排除陈旧 `command.json` 运行指令），全部校验通过后再切换计划任务、自启项与快捷方式并仅按确认归属清理旧目录程序文件（保留个人文件，中途取消或失败自动无损回滚）。
+3. **快捷方式、主窗口与 Windows 应用管理卸载入口**：正式安装默认勾选创建桌面快捷方式，自动添加当前用户开始菜单入口“AHU 校园网助手”与“卸载 AHU 校园网助手”，并在当前用户 Windows **“设置 -> 应用 -> 已安装的应用”** 中注册版本、图标、安装位置与标准卸载入口（自选安装目录同样可正确卸载自身，无法确认归属的系统入口会安全保留并明确告知）。双击桌面或开始菜单中的“AHU 校园网助手”：首次启动即显示主窗口并驻留系统托盘；再次打开会直接唤起同一用户与同一安装目录下的现有托盘主窗口（支持隐藏唤起、关闭后重建、最小化恢复与前台激活，无重复托盘或后台进程，不触发额外登录）。开机自启动（`Run` 项）与普通静默启动路径仍保持静默驻留托盘。首次使用时，在“账号管理”中保存校园网账号和密码。
+
+### 安全卸载与数据清理
+
+1. **统一的安全卸载入口**（五种入口共用同一套归属核验与前置安全卸载引擎）：
+   - Windows **“设置 -> 应用 -> 已安装的应用”** 中找到“AHU 校园网助手”点击“卸载”；
+   - 开始菜单点击 **“卸载 AHU 校园网助手”**；
+   - 双击已安装目录中的 **`卸载.cmd`** 或 **`CampusSetup.exe`**；
+   - 在完整解压后的正式发布包中运行 **`卸载.cmd`** 或 **`scripts\CampusSetup.exe -Uninstall`**；
+   - 静默或终端脚本执行 **`Uninstall-Release.ps1`**（或开发模块 `Uninstall-CampusAutoLogin`）。
+2. **中文图形卸载向导（默认完整移除，可选保留账号/设置与日志）**：
+   - 交互卸载会打开中文 **WPF 安全卸载向导**，清晰显示实际目标路径、归属确认状态、删除范围明细、可选保留项、升级备份敏感信息处理、取消按钮、显式确认勾选框、实时进度、失败原地重试与完成页残留原因说明。
+   - **默认“完整彻底卸载”**：清理经确认归属的 DPAPI 加密账号（`credential.xml`）、加密 Wi-Fi 配置副本（`wifi-target.bin`）、配置文件（`config.json`）、诊断与连接日志（`campus-*.log*`）、运行状态/心跳/命令/认证账本、标准与紧凑升级回滚备份（`campus-backup-*`）、程序专属缓存与同根 WebView2 用户数据（`cache\w-*`）、原子写入临时文件、全部程序与私有依赖、卸载器自身，以及本实例当前用户计划任务、`Run` 自启项、应用卸载注册项与桌面/开始菜单快捷方式；确认归属且目录为空时自动移除专属安装根目录（绝不清空或修改父目录）。
+   - **可选“保留账号/设置”及“保留日志”**：切换到保留模式时，当前目录下的 `credential.xml`、`wifi-target.bin`、`config.json`（及按需勾选的日志）会原样保留且绝不会被间接连带删除，便于日后重装直接沿用；同时**所有升级备份目录（`campus-backup-*`）内的历史密码与旧凭据副本仍会被强制清除**，杜绝旧备份残留密码（若备份目录内混有用户手工放入的个人文件，仅清除受管备份文件并保留个人文件）。
+3. **前置停机占检与零误删安全边界**：
+   - 删除任何文件或系统入口前先完成只读预检，按“托盘 -> Worker -> CampusPortal -> 同根 `cache\` WebView2 子进程”顺序停止本实例进程，并逐一预检全部待删文件句柄锁与删除权限；若遇高权限进程、外部占用或权限不足，会在**尚未删除任何文件、未破坏卸载重试入口**前以中文明确告知处理方式，支持就地点击“返回并重试”，绝不删一半或误报成功。
+   - 绝不通过清空父目录、整树递归删除安装根、泛匹配文件名或盲信 `install-manifest.json` 卸载：清单受完整性 SHA-256 与内置受控相对路径白名单双重约束（清单被篡改时自动拒绝盲信并按内置白名单与独立特征核验），逐层拦截路径越界、根/中间/叶节点符号链接与目录联接；其他 Windows 用户、其他安装实例、同名不同目标系统入口、Windows 系统已保存的 Wi-Fi 配置，以及用户放入的个人文件、伪装成备份/缓存/日志的无关文件一律保留并在结果中说明原因。兼容重复幂等执行、并发互斥、中文/空格/感叹号路径及既有长路径（`<= 223` 字符）安全卸载。
+
+### AI Agent 协助安装与卸载规范（Agent Installation & Uninstall Guide）
+
+当用户委托 AI Agent 协助获取、准备安装或安全卸载本项目时，Agent 必须严格遵守以下规范：
+
+1. **仅获取官方最新非预发布正式版**：仅查询官方仓库 `ZhangShuo-Master/AHU-Campus-Helper-Windows`（发布页 `https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest` 或接口 `https://api.github.com/repos/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest`），必须核验 `draft == false`、`prerelease == false` 且 `tag_name` 符合 `^v(\d+\.\d+\.\d+)$`；严禁使用分支源码归档（`Code -> Download ZIP`、`zipball_url`、`tarball_url`）或 `Source code` 压缩包。
+2. **精确匹配同版附件与 SHA-256 校验**：在同一次正式发布的 `assets` 中同时定位精确同版本的 `AHU-Campus-Helper-Windows-v<版本>.zip` 与 `AHU-Campus-Helper-Windows-v<版本>.zip.sha256`（确认下载地址属于官方仓库 `releases/download/v<版本>/`）；本地使用 `Get-FileHash -Algorithm SHA256` 计算 `.zip` 哈希并与 `.sha256` 文件中的 64 位十六进制摘要严格比对，完整解压后确认存在 `安装.cmd`、`卸载.cmd`、`scripts\Install-Release.ps1`、`scripts\Uninstall-Release.ps1`、`scripts\CampusSetup.exe` 及完整 `payload\`。**任何校验不匹配或文件缺失必须立即停止并报告，验证成功才允许进入安装准备**。
+3. **不盲运行下载内容、不替用户静默改机、严禁手工暴力删目录**：
+   - 严禁通过管道直接执行远程脚本（如 `iwr ... | iex`），也不得未经用户明确确认直接替用户执行安装或卸载；升级或迁移时**严禁事先手工删除原目录、`credential.xml`、`config.json` 或 `wifi-target.bin`**。
+   - 协助用户卸载时，**严禁使用 `Remove-Item -Recurse -Force`、`rmdir /s /q` 或通配符手工删除安装目录、父目录、计划任务或注册表**，必须通过正式卸载入口（`<安装目录>\Uninstall-Release.ps1`、`<发布包>\scripts\Uninstall-Release.ps1` 或图形向导 `CampusSetup.exe -Uninstall`）执行归属核验卸载，且事先向用户确认选择“完整彻底卸载”还是“保留账号/设置与日志”。
+4. **稳定的命令行参数与退出码**（`scripts\Install-Release.ps1` 与 `scripts\Uninstall-Release.ps1`）：
+   - **安装参数**：`-Wizard`（启动 WPF 安装向导）、`-NoWizard`（终端交互）、`-Quiet`（静默执行）、`-ParentDirectory <父目录>`（自动解析 `<父目录>\AHU-Campus-Helper-Windows` 专属子目录且不重复嵌套）、`-InstallRoot <目录>`、`-MigrateFrom <原目录>`、`-NoUninstallEntry`（显式跳过写入 Windows 应用注册项）。
+   - **卸载参数**：`-Wizard`（启动中文 WPF 安全卸载向导，默认选中“完整彻底卸载”含清理日志，可切换保留模式）、`-NoWizard`（终端交互：第一问支持 `Y` 卸载 / `K` 保留账号与设置 / `N` 取消；第二问 `[y/N]` 默认 `N` 保留日志，与静默兼容语义一致；保留日志卸载后支持向同一目录直接安全重装并沿用日志）、`-Quiet`（静默卸载；为兼容既有脚本默认保留日志，传 `-RemoveLogs` 同步清日志）、`-Complete`（静默或脚本模式下一键完整彻底移除，含凭据、Wi-Fi 副本、配置、日志、缓存、备份及归属系统入口）、`-KeepAccountAndSettings`（保留当前 `credential.xml`、`wifi-target.bin`、`config.json`，但仍清除升级备份内旧凭据副本）、`-KeepLogs` / `-RemoveLogs`、`-RemoveTask`、`-NoShortcuts`（显式跳过清理快捷方式）、`-NoUninstallEntry`（显式保留本实例应用卸载注册项；未传时默认按归属清理）。
+   - **退出码**：`0`=成功或用户主动取消；`10`=`SOURCE_TREE_DETECTED`（误在源码目录/源码包运行）；`11`=`INCOMPLETE_RELEASE_PACKAGE`（未完整解压或组件缺失）；`12`=`OWNERSHIP_CONFLICT` / `INVALID_PARAMETER_OR_CONFLICT`（路径超长/受保护/交叠、参数互斥冲突、目录无本程序归属或非空无关目录、同名系统入口归属冲突）；`13`=`PROCESS_OR_FILE_IN_USE` / `INSTALL_CONCURRENT_BUSY`（进程未退出、待删/待写文件被锁定占用或另一安装卸载正在运行）；`14`=`ACCESS_DENIED_OR_ELEVATED`（管理员/高权限进程拒绝访问、重解析点/目录联接拦截或缺少写删权限）；`15`=`PREREQUISITE_OR_CREDENTIAL_ERROR`（环境不满足、磁盘空间不足或既有凭据无法由当前用户解密）；`1`=`INSTALL_FAILED` / `UNINSTALL_FAILED`。
 
 ## 管理多个校园网账号
 
@@ -90,7 +125,9 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Build-
 
 输出：
 - `src\bin\CampusNetwork.Core.dll`：路由、限定源地址 HTTP、Windows 事件、WLAN 进程封装。
+- `src\bin\CampusPortal.exe`：基于固定版本 WebView2 SDK 的独立隐私认证辅助程序（已安装目录内默认将临时配置同根化至 `cache\`，长路径下自动安全回退系统临时目录）。
 - `src\Tray\CampusTray.exe`：Windows 原生风格 WPF 托盘与状态/账号/设置界面，常用托盘入口分组与日常中文反馈、折叠故障排查与日志导出、支持心跳宽限、PID/启动时间核验、限频重启和停止 ACK。
+- `src\bin\CampusSetup.exe`：由 `src\build\Build-CampusSetup.ps1`（`/warn:4 /warnaserror+`，内嵌 `src\Tray\CampusTray.ico` 10 尺寸校标图标）编译产出的中文 WPF 安装、原地升级、迁移与安全卸载向导（支持 `-Uninstall` 模式及已安装目录自克隆安全自卸载），打包时收入正式包 `scripts\CampusSetup.exe` 并在正式安装时随目录部署以便本地图形化卸载。
 - WLAN 使用原生 `wlanapi.dll` 与 `rasapi32.dll`，优先使用 Windows 已保存配置，缺失时可使用助手为所选网络保存的临时连接配置。用户可开启“无宽带时自动开启 Wi-Fi”。虚拟网卡过滤、宽带和飞行模式保护仍然生效。
 
 托盘自检（隔离安装后可加 `-ReportPath` 输出根目录核对 JSON）：
@@ -113,12 +150,13 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.17.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含已构建好的 `CampusNetwork.Core.dll`、`CampusPortal.exe`、`CampusTray.exe`、运行脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`，不包含任何真实凭据、账本或私有日志。
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.18.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含 30 个白名单文件（`CampusNetwork.Core.dll`、`CampusPortal.exe`、`CampusTray.exe`、`scripts\CampusSetup.exe` WPF 安装向导、运行与安装卸载脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`），不包含任何真实凭据、账本、归属清单或私有日志。
 
-普通用户解压后直接双击 `安装.cmd` 即可完成安装，无需拉取源码、手动修改执行策略或手工编译：
-- 默认全新隔离安装到 `%LOCALAPPDATA%\AHUCampusHelper`（任务名 `AHUCampusHelper`，自启项 `AHUCampusHelperTray`），不改动旧版 `%LOCALAPPDATA%\CampusAutoLogin` 及旧任务。
-- 如需原地迁移旧版，需在安装提示中显式选择并输入 `YES` 确认，程序会先核验旧任务与快捷方式归属、在受限目录备份并验证凭据兼容，失败自动回滚。
-- 卸载请双击安装目录或解压包中的 `卸载.cmd`，仅移除经归属核验的任务、自启项、程序文件、凭据与本工具备份目录，默认保留日志且不触碰无关文件与 WLAN 配置。
+普通用户解压后直接双击 `安装.cmd` 即可打开中文 WPF 安装与升级向导，无需拉取源码、手动修改执行策略或手工编译：
+- 新装可选 D 盘等任意本地可写父目录，自动创建 `AHU-Campus-Helper-Windows` 专属子目录（默认父目录 `%LOCALAPPDATA%`），校验保护位置、重解析点、非空无关目录冲突与磁盘空间，保护父目录原有权限；所有程序组件、DPAPI 凭据、配置、WebView2 临时缓存（`cache\`）、归属清单（`install-manifest.json`）与升级备份同根存放。
+- 自动发现已有自选目录安装或 `%LOCALAPPDATA%\AHUCampusHelper`，支持保留原路径与选项的原地升级，或安全验证迁移到新位置（保留多账号、默认账号、Wi-Fi 目标、设置、认证保护与日志，排除陈旧 `command.json`）；早期 `%LOCALAPPDATA%\CampusAutoLogin` 仍需显式选择并确认后才迁移。
+- 正式安装默认创建桌面快捷方式、当前用户开始菜单入口（`AHU 校园网助手.lnk` 与 `卸载 AHU 校园网助手.lnk`）及 Windows 当前用户“已安装的应用”注册项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AHUCampusHelper`）；同名无关、外部修改或无法确认归属的快捷方式与系统入口严格保留并提示，失败或取消自动无损回滚。
+- 卸载可通过 Windows“设置 -> 应用 -> 已安装的应用”、开始菜单“卸载 AHU 校园网助手”、已安装目录 `卸载.cmd` / `CampusSetup.exe` 或发布包 `卸载.cmd` 执行：中文 WPF 卸载向导默认“完整彻底卸载”（清理 DPAPI 账号、加密 Wi-Fi 副本、配置、日志、状态/账本、升级备份、同根 WebView2 缓存、程序组件、卸载器自身及经归属核验的当前用户系统入口，并在目录确认归属且为空时移除根目录），也可选择保留当前账号/设置及日志（历史备份中的旧凭据副本仍会被清除）。删除前预检进程、WebView2 子进程与全部文件占用权限，拒绝盲信被篡改清单、拦截重解析点与目录联接，严格保留个人无关文件、其他实例及系统已保存的 WLAN 配置。
 
 ## 隔离安装（开发者命令）
 
@@ -127,7 +165,7 @@ Import-Module .\src\CampusInstall.psm1
 Install-CampusAutoLogin -SourceRoot .\src -RootPath "$env:TEMP\CampusAutoLogin-Isolated"
 ```
 
-默认不注册任务、不写自启动。只有显式 `-RegisterTask` 才操作名为 `CampusAutoLogin` 的任务；归属不明则拒绝。升级保留无关文件并在失败时恢复备份。卸载默认保留日志，`-RemoveLogs` 才删除日志；备份中的凭据会被清理。
+默认不注册任务、不写自启动、不写桌面与开始菜单（非交互测试绝不触碰真实桌面与开始菜单；如需在隔离目录测试快捷方式，可显式传入 `-CreateDesktopShortcut -CreateStartMenuShortcut -DesktopDirectory <tempDir> -StartMenuDirectory <tempDir>`）。只有显式 `-RegisterTask` 才操作计划任务；归属不明则拒绝。升级保留无关文件并在失败时恢复备份及原快捷方式。命令行 `Uninstall-CampusAutoLogin` 默认保留日志（传 `-RemoveLogs` 或 `-Complete` 删除日志，传 `-KeepAccountAndSettings` 保留当前账号与设置）；升级备份中的旧凭据副本始终会被安全清除。
 
 ## 正式运行
 

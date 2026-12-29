@@ -6,8 +6,11 @@ using System.IO;
 using System.Linq;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
+using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -15,6 +18,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -279,13 +283,43 @@ namespace AHU.CampusNetwork.Tray
         private static StatusWindow statusWindow;
         private static ActivityWindow activityWindow;
         private static DispatcherTimer refreshTimer;
+        private static DispatcherTimer testCmdTimer;
         internal static bool exitRequested;
         private static int userInteractionDepth;
+        private static int externalShowPending;
+        private static int diagShowCount;
+        private static int diagExternalWakeCount;
+        private static bool currentShowOnStartup;
+        private static string diagOutputPath;
+        private static string diagTestCmdPath;
+        private static readonly object diagWriteLock = new object();
         private static readonly List<DateTime> restartHistory = new List<DateTime>();
         private static string lastAuthOutcome;
         private static string lastMonitorAlert;
         private static string lastWlanAlert;
         private static DateTime localLastWakeUtc = DateTime.MinValue;
+
+        private const int AsfwAny = -1;
+        private const int SwShowNormal = 1;
+        private const int SwRestore = 9;
+
+        [DllImport("user32.dll")]
+        private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
 
         private static readonly object credCacheLock = new object();
         private static string cachedCredPath = "";
@@ -322,22 +356,22 @@ namespace AHU.CampusNetwork.Tray
             configPath = Path.Combine(root, "config.json");
             credentialPath = Path.Combine(root, "credential.xml");
 
-            if (args.Contains("-DetectCommandTest"))
+            if (HasSwitch(args, "-DetectCommandTest"))
             {
                 RunDetectCommandTest(args);
                 return;
             }
-            if (args.Contains("-WlanRetryCommandTest"))
+            if (HasSwitch(args, "-WlanRetryCommandTest"))
             {
                 RunWlanRetryCommandTest(args);
                 return;
             }
-            if (args.Contains("-UISelfTest"))
+            if (HasSwitch(args, "-UISelfTest"))
             {
                 RunUISelfTest(args);
                 return;
             }
-            if (args.Contains("-SelfTest"))
+            if (HasSwitch(args, "-SelfTest"))
             {
                 var application = new Application();
                 var status = new StatusWindow(root);
@@ -345,7 +379,7 @@ namespace AHU.CampusNetwork.Tray
                 var settings = new SettingsWindow(root, false);
                 var credentials = new CredentialWindow(root);
                 bool valid = File.Exists(Path.Combine(root, "Worker.ps1")) && File.Exists(Path.Combine(root, "CampusConfig.psm1")) && intervals.Controls.Count == 17;
-                int reportIndex = Array.IndexOf(args, "-ReportPath");
+                int reportIndex = FindArgIndex(args, "-ReportPath");
                 if (reportIndex >= 0 && reportIndex + 1 < args.Length)
                     File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(new Dictionary<string, object>
                     {
@@ -353,24 +387,50 @@ namespace AHU.CampusNetwork.Tray
                         { "credential", credentialPath }, { "state", statePath },
                         { "worker", Path.Combine(root, "Worker.ps1") }, { "wpf", true }, { "valid", valid },
                         { "psModulePathClean", !cleanPsModulePath.ToLowerInvariant().Contains("windowsapps") && !cleanPsModulePath.ToLowerInvariant().Contains("\\powershell\\7") },
-                        { "trayMutex", BuildRootScopedMutexName("Tray", root) }
+                        { "trayMutex", BuildUserRootScopedName("Tray", root) },
+                        { "trayShowEvent", BuildUserRootScopedName("TrayShow", root) },
+                        { "trayExitEvent", BuildUserRootScopedName("TrayExit", root) }
                     }));
                 Console.WriteLine("CampusTray WPF self-test: " + (valid ? "OK" : "FAILED") + "; Root=" + root);
                 application.Shutdown(valid ? 0 : 1);
                 return;
             }
 
-            var wpf = new Application();
-            wpf.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            string mutexName = BuildRootScopedMutexName("Tray", root);
-            using (Mutex single = new Mutex(false, mutexName))
+            bool showRequested = ShouldShowMainWindowOnLaunch(args);
+            string mutexName = BuildUserRootScopedName("Tray", root);
+            string showEventName = BuildUserRootScopedName("TrayShow", root);
+            string ackEventName = BuildUserRootScopedName("TrayShowAck", root);
+            string exitEventName = BuildUserRootScopedName("TrayExit", root);
+            using (EventWaitHandle showEvent = CreateCurrentUserAutoResetEvent(showEventName))
+            using (EventWaitHandle ackEvent = CreateCurrentUserAutoResetEvent(ackEventName))
+            using (EventWaitHandle exitEvent = CreateCurrentUserAutoResetEvent(exitEventName))
+            using (Mutex single = CreateCurrentUserMutex(mutexName))
             {
-                bool acquired = false;
-                try { acquired = single.WaitOne(0); }
-                catch (AbandonedMutexException) { acquired = true; }
-                if (!acquired) return;
-                try { Run(); }
-                finally { single.ReleaseMutex(); }
+                bool acquired = TryAcquireMutexZero(single);
+                if (!acquired)
+                {
+                    if (!showRequested) return;
+                    TryAllowAnySetForegroundWindow();
+                    try { showEvent.Set(); } catch { }
+                    int signaled = WaitForAckOrMutex(ackEvent, single, 2000);
+                    if (signaled != 1) return;
+                    acquired = true;
+                    showRequested = true;
+                }
+                try { exitEvent.WaitOne(0); } catch { }
+                try
+                {
+                    var wpf = new Application();
+                    wpf.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                    Run(showRequested, showEvent, ackEvent, exitEvent);
+                }
+                finally
+                {
+                    if (acquired)
+                    {
+                        try { single.ReleaseMutex(); } catch { }
+                    }
+                }
             }
         }
 
@@ -448,7 +508,7 @@ namespace AHU.CampusNetwork.Tray
         {
             string credBackup = null;
             bool hadCred = File.Exists(credentialPath);
-            if (hadCred) credBackup = Path.Combine(root, ".ui-test-cred-backup-" + Guid.NewGuid().ToString("N"));
+            if (hadCred) credBackup = Path.Combine(root, ".uic-" + Guid.NewGuid().ToString("N").Substring(0, 12));
             try
             {
                 if (hadCred) File.Copy(credentialPath, credBackup, true);
@@ -1227,6 +1287,53 @@ namespace AHU.CampusNetwork.Tray
                 OnTrayMouseClick(null, leftClick);
                 results["trayLeftClickRestores"] = ReferenceEquals(statusWindow, reopened) &&
                     reopened.IsVisible && reopened.WindowState == WindowState.Normal;
+
+                // Verify user+root isolation naming, launch switch parsing, hide-to-tray wake, and close-to-null rebuild
+                string sidA = "S-1-5-21-100000000-200000000-300000000-1001";
+                string sidB = "S-1-5-21-100000000-200000000-300000000-1002";
+                string otherRoot = Path.Combine(root, "isolated-subroot");
+                results["userRootIsolationNames"] =
+                    BuildUserRootScopedName("Tray", root, sidA) != BuildUserRootScopedName("Tray", root, sidB) &&
+                    BuildUserRootScopedName("Tray", root, sidA) != BuildUserRootScopedName("Tray", otherRoot, sidA) &&
+                    BuildUserRootScopedName("Tray", root + "\\", sidA) == BuildUserRootScopedName("Tray", root.ToUpperInvariant(), sidA) &&
+                    BuildUserRootScopedName("Tray", root, sidA) != BuildUserRootScopedName("TrayShow", root, sidA);
+                results["launchSwitchParsing"] =
+                    !ShouldShowMainWindowOnLaunch(new string[0]) &&
+                    ShouldShowMainWindowOnLaunch(new[] { "-ShowWindow" }) &&
+                    ShouldShowMainWindowOnLaunch(new[] { "/showwindow" }) &&
+                    !ShouldShowMainWindowOnLaunch(new[] { "-Silent" }) &&
+                    !ShouldShowMainWindowOnLaunch(new[] { "-Quiet" }) &&
+                    !ShouldShowMainWindowOnLaunch(new[] { "-ShowWindow", "-Silent" });
+
+                string cfgSnapForClosePref = ReadTextShared(configPath);
+                try
+                {
+                    var cfgDict = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(cfgSnapForClosePref);
+                    var appDict = SettingsWindow.EnsureSection(cfgDict, "app");
+                    appDict["closeToTray"] = true;
+                    cfgDict["app"] = appDict;
+                    WriteTextSharedRetry(configPath, new JavaScriptSerializer().Serialize(cfgDict));
+                    var beforeHide = statusWindow;
+                    beforeHide.Close();
+                    bool hiddenKeptInstance = ReferenceEquals(statusWindow, beforeHide) && !beforeHide.IsVisible && !beforeHide.IsPermanentlyClosed;
+                    ShowStatus();
+                    bool hiddenWokeSame = ReferenceEquals(statusWindow, beforeHide) && beforeHide.IsVisible && beforeHide.WindowState == WindowState.Normal;
+
+                    appDict["closeToTray"] = false;
+                    cfgDict["app"] = appDict;
+                    WriteTextSharedRetry(configPath, new JavaScriptSerializer().Serialize(cfgDict));
+                    beforeHide.Close();
+                    bool closedClearedRef = statusWindow == null && beforeHide.IsPermanentlyClosed;
+                    ShowStatus();
+                    bool rebuiltNewInstance = statusWindow != null && !ReferenceEquals(statusWindow, beforeHide) && statusWindow.IsVisible;
+                    statusWindow.Close();
+                    results["hideAndCloseRebuildWake"] = hiddenKeptInstance && hiddenWokeSame && closedClearedRef && rebuiltNewInstance;
+                }
+                finally
+                {
+                    WriteTextSharedRetry(configPath, cfgSnapForClosePref);
+                }
+
                 var uiState = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
                 results["stoppedNoRestart"] = !Program.ShouldRestartWorker(uiState, DateTime.MinValue, DateTime.UtcNow);
                 var wakeState = new Dictionary<string, object>(uiState);
@@ -1279,6 +1386,121 @@ namespace AHU.CampusNetwork.Tray
             });
         }
 
+        internal static bool HasSwitch(string[] args, params string[] switches)
+        {
+            if (args == null || switches == null) return false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (String.IsNullOrEmpty(a)) continue;
+                for (int j = 0; j < switches.Length; j++)
+                {
+                    if (String.Equals(a, switches[j], StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        internal static int FindArgIndex(string[] args, string name)
+        {
+            if (args == null || String.IsNullOrEmpty(name)) return -1;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (String.Equals(args[i], name, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+            return -1;
+        }
+
+        internal static bool ShouldShowMainWindowOnLaunch(string[] args)
+        {
+            if (HasSwitch(args, "-Silent", "/Silent", "-Quiet", "/Quiet")) return false;
+            return HasSwitch(args, "-ShowWindow", "/ShowWindow");
+        }
+
+        internal static string GetCurrentUserSid()
+        {
+            try
+            {
+                WindowsIdentity id = WindowsIdentity.GetCurrent();
+                if (id != null && id.User != null) return id.User.Value;
+            }
+            catch { }
+            return Environment.UserDomainName + "\\" + Environment.UserName;
+        }
+
+        internal static string BuildUserRootScopedName(string component, string rootPath, string userSid = null)
+        {
+            string sid = String.IsNullOrWhiteSpace(userSid) ? GetCurrentUserSid() : userSid.Trim();
+            string norm = Path.GetFullPath(rootPath).TrimEnd('\\').ToLowerInvariant();
+            string raw = sid.ToLowerInvariant() + "|" + norm;
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(raw));
+                string hex = BitConverter.ToString(hash).Replace("-", "").Substring(0, 24);
+                return "Local\\AHUCampusHelper-" + component + "-" + hex;
+            }
+        }
+
+        private static Mutex CreateCurrentUserMutex(string name)
+        {
+            try
+            {
+                WindowsIdentity id = WindowsIdentity.GetCurrent();
+                if (id != null && id.User != null)
+                {
+                    bool createdNew;
+                    var sec = new MutexSecurity();
+                    sec.AddAccessRule(new MutexAccessRule(id.User, MutexRights.FullControl, AccessControlType.Allow));
+                    return new Mutex(false, name, out createdNew, sec);
+                }
+            }
+            catch { }
+            return new Mutex(false, name);
+        }
+
+        private static EventWaitHandle CreateCurrentUserAutoResetEvent(string name)
+        {
+            try
+            {
+                WindowsIdentity id = WindowsIdentity.GetCurrent();
+                if (id != null && id.User != null)
+                {
+                    bool createdNew;
+                    var sec = new EventWaitHandleSecurity();
+                    sec.AddAccessRule(new EventWaitHandleAccessRule(id.User, EventWaitHandleRights.FullControl, AccessControlType.Allow));
+                    return new EventWaitHandle(false, EventResetMode.AutoReset, name, out createdNew, sec);
+                }
+            }
+            catch { }
+            return new EventWaitHandle(false, EventResetMode.AutoReset, name);
+        }
+
+        private static bool TryAcquireMutexZero(Mutex mutex)
+        {
+            try { return mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { return true; }
+        }
+
+        private static int WaitForAckOrMutex(EventWaitHandle ackEvent, Mutex single, int timeoutMs)
+        {
+            try
+            {
+                return WaitHandle.WaitAny(new WaitHandle[] { ackEvent, single }, timeoutMs);
+            }
+            catch (AbandonedMutexException ex)
+            {
+                return ex.MutexIndex == 1 ? 1 : WaitHandle.WaitTimeout;
+            }
+        }
+
+        private static void TryAllowAnySetForegroundWindow()
+        {
+            try { AllowSetForegroundWindow(AsfwAny); }
+            catch { }
+        }
+
         internal static string BuildRootScopedMutexName(string component, string rootPath)
         {
             string norm = Path.GetFullPath(rootPath).TrimEnd('\\').ToLowerInvariant();
@@ -1296,6 +1518,23 @@ namespace AHU.CampusNetwork.Tray
             if (String.Equals(leaf, "CampusAutoLogin", StringComparison.OrdinalIgnoreCase))
                 return "CampusAutoLoginTray";
             return "AHUCampusHelperTray";
+        }
+
+        internal static void WriteTextSharedRetry(string path, string content)
+        {
+            for (int attempt = 0; attempt < 12; attempt++)
+            {
+                try
+                {
+                    File.WriteAllText(path, content, new UTF8Encoding(false));
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt == 11) throw;
+                    Thread.Sleep(10 * (attempt + 1));
+                }
+            }
         }
 
         internal static string ReadTextShared(string path)
@@ -1467,8 +1706,19 @@ namespace AHU.CampusNetwork.Tray
             return menu;
         }
 
-        private static void Run()
+        private static void Run(bool showOnStartup, EventWaitHandle showEvent, EventWaitHandle ackEvent, EventWaitHandle exitEvent)
         {
+            exitRequested = false;
+            Interlocked.Exchange(ref externalShowPending, 0);
+            Interlocked.Exchange(ref diagShowCount, 0);
+            Interlocked.Exchange(ref diagExternalWakeCount, 0);
+            currentShowOnStartup = showOnStartup;
+            diagOutputPath = Environment.GetEnvironmentVariable("CAMPUS_TRAY_DIAG_PATH");
+            diagTestCmdPath = Environment.GetEnvironmentVariable("CAMPUS_TRAY_TEST_CMD_PATH");
+
+            ManualResetEvent stopListenEvent = new ManualResetEvent(false);
+            Thread listenerThread = null;
+
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             statusWindow = new StatusWindow(root);
             var menu = BuildTrayMenu();
@@ -1482,23 +1732,116 @@ namespace AHU.CampusNetwork.Tray
                 if (!IsUserInteractionActive) Refresh();
             };
             refreshTimer.Start();
+            if (!String.IsNullOrWhiteSpace(diagTestCmdPath))
+            {
+                testCmdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+                testCmdTimer.Tick += (s, e) => PollTestControlCommand();
+                testCmdTimer.Start();
+            }
             try
             {
                 if (File.Exists(configPath))
                 {
                     var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
                     var app = config.ContainsKey("app") ? config["app"] as Dictionary<string, object> : null;
-                    if (app != null && app.ContainsKey("startWorkerOnLaunch") && Convert.ToBoolean(app["startWorkerOnLaunch"])) StartWorker();
+                    if (app != null && app.ContainsKey("startWorkerOnLaunch") && Convert.ToBoolean(app["startWorkerOnLaunch"]))
+                        StartWorkerIfNotRunning();
                 }
             }
             catch { }
             Refresh();
+
+            Dispatcher uiDispatcher = Dispatcher.CurrentDispatcher;
+            if (showOnStartup)
+            {
+                if (showEvent != null)
+                {
+                    try
+                    {
+                        if (showEvent.WaitOne(0) && ackEvent != null) ackEvent.Set();
+                    }
+                    catch { }
+                }
+                ShowStatusCore(false);
+                uiDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    if (!exitRequested && statusWindow != null && !statusWindow.IsPermanentlyClosed && statusWindow.IsVisible)
+                    {
+                        BringWindowToFront(statusWindow);
+                        WriteRuntimeDiagnosticSnapshot();
+                    }
+                }));
+            }
+            else
+            {
+                WriteRuntimeDiagnosticSnapshot();
+            }
+
+            if (showEvent != null)
+            {
+                listenerThread = new Thread(() =>
+                {
+                    WaitHandle[] waitHandles = exitEvent != null
+                        ? new WaitHandle[] { stopListenEvent, showEvent, exitEvent }
+                        : new WaitHandle[] { stopListenEvent, showEvent };
+                    while (!exitRequested)
+                    {
+                        int idx;
+                        try { idx = WaitHandle.WaitAny(waitHandles); }
+                        catch { break; }
+                        if (idx == 0 || idx == WaitHandle.WaitTimeout || exitRequested) break;
+                        if (idx == 2)
+                        {
+                            exitRequested = true;
+                            uiDispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
+                            {
+                                exitRequested = true;
+                                WriteRuntimeDiagnosticSnapshot();
+                                if (Application.Current != null) Application.Current.Shutdown(0);
+                            }));
+                            break;
+                        }
+                        if (idx == 1)
+                        {
+                            RequestExternalShow(uiDispatcher, ackEvent);
+                        }
+                    }
+                });
+                listenerThread.IsBackground = true;
+                listenerThread.Name = "CampusTrayActivationListener";
+                listenerThread.Start();
+            }
+
+            if (exitEvent != null)
+            {
+                try
+                {
+                    if (exitEvent.WaitOne(0))
+                    {
+                        exitRequested = true;
+                        WriteRuntimeDiagnosticSnapshot();
+                    }
+                }
+                catch { }
+            }
+
             try
             {
-                Application.Current.Run();
+                if (!exitRequested)
+                {
+                    Application.Current.Run();
+                }
             }
             finally
             {
+                exitRequested = true;
+                if (testCmdTimer != null) { testCmdTimer.Stop(); testCmdTimer = null; }
+                try { stopListenEvent.Set(); } catch { }
+                if (listenerThread != null && listenerThread.IsAlive)
+                {
+                    try { listenerThread.Join(1000); } catch { }
+                }
+                stopListenEvent.Dispose();
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                 if (refreshTimer != null) refreshTimer.Stop();
                 if (tray != null)
@@ -1514,6 +1857,133 @@ namespace AHU.CampusNetwork.Tray
             }
         }
 
+        private static void RequestExternalShow(Dispatcher uiDispatcher, EventWaitHandle ackEvent)
+        {
+            if (uiDispatcher == null || exitRequested) return;
+            if (Interlocked.Exchange(ref externalShowPending, 1) == 0)
+            {
+                uiDispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+                {
+                    Interlocked.Exchange(ref externalShowPending, 0);
+                    if (!exitRequested)
+                    {
+                        ShowStatusCore(true);
+                    }
+                    if (ackEvent != null)
+                    {
+                        try { ackEvent.Set(); } catch { }
+                    }
+                }));
+            }
+            else if (ackEvent != null)
+            {
+                try { ackEvent.Set(); } catch { }
+            }
+        }
+
+        private static void PollTestControlCommand()
+        {
+            if (String.IsNullOrWhiteSpace(diagTestCmdPath) || !File.Exists(diagTestCmdPath)) return;
+            string cmd;
+            try
+            {
+                cmd = ReadTextShared(diagTestCmdPath).Trim();
+                File.Delete(diagTestCmdPath);
+            }
+            catch { return; }
+            if (String.IsNullOrEmpty(cmd)) return;
+
+            if (String.Equals(cmd, "Minimize", StringComparison.OrdinalIgnoreCase))
+            {
+                if (statusWindow != null && !statusWindow.IsPermanentlyClosed)
+                {
+                    if (!statusWindow.IsVisible) statusWindow.Show();
+                    statusWindow.WindowState = WindowState.Minimized;
+                }
+                WriteRuntimeDiagnosticSnapshot();
+            }
+            else if (String.Equals(cmd, "CloseWindow", StringComparison.OrdinalIgnoreCase))
+            {
+                if (statusWindow != null && !statusWindow.IsPermanentlyClosed)
+                    statusWindow.Close();
+                WriteRuntimeDiagnosticSnapshot();
+            }
+            else if (String.Equals(cmd, "TrayLeftClick", StringComparison.OrdinalIgnoreCase))
+            {
+                OnTrayMouseClick(null, new WinForms.MouseEventArgs(WinForms.MouseButtons.Left, 1, 0, 0, 0));
+                WriteRuntimeDiagnosticSnapshot();
+            }
+            else if (String.Equals(cmd, "TrayRightClick", StringComparison.OrdinalIgnoreCase))
+            {
+                OnTrayMouseClick(null, new WinForms.MouseEventArgs(WinForms.MouseButtons.Right, 1, 0, 0, 0));
+                WriteRuntimeDiagnosticSnapshot();
+            }
+            else if (String.Equals(cmd, "Snapshot", StringComparison.OrdinalIgnoreCase))
+            {
+                WriteRuntimeDiagnosticSnapshot();
+            }
+            else if (String.Equals(cmd, "Shutdown", StringComparison.OrdinalIgnoreCase))
+            {
+                exitRequested = true;
+                WriteRuntimeDiagnosticSnapshot();
+                if (Application.Current != null) Application.Current.Shutdown(0);
+            }
+        }
+
+        internal static void WriteRuntimeDiagnosticSnapshot()
+        {
+            if (String.IsNullOrWhiteSpace(diagOutputPath)) return;
+            try
+            {
+                StatusWindow win = statusWindow;
+                bool exists = win != null && !win.IsPermanentlyClosed;
+                IntPtr hwnd = exists ? new WindowInteropHelper(win).Handle : IntPtr.Zero;
+                bool isFg = hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd;
+                var snapshot = new Dictionary<string, object>
+                {
+                    { "pid", Process.GetCurrentProcess().Id },
+                    { "root", root },
+                    { "ready", !exitRequested },
+                    { "exiting", exitRequested },
+                    { "showOnStartup", currentShowOnStartup },
+                    { "windowExists", exists },
+                    { "windowInstanceId", exists ? win.InstanceId : "" },
+                    { "windowVisible", exists && win.IsVisible },
+                    { "win32Visible", hwnd != IntPtr.Zero && IsWindowVisible(hwnd) },
+                    { "windowState", exists ? win.WindowState.ToString() : "Closed" },
+                    { "hwnd", hwnd.ToInt64() },
+                    { "isIconic", hwnd != IntPtr.Zero && IsIconic(hwnd) },
+                    { "isForeground", isFg },
+                    { "isActive", exists && win.IsActive },
+                    { "showCount", Interlocked.CompareExchange(ref diagShowCount, 0, 0) },
+                    { "externalWakeCount", Interlocked.CompareExchange(ref diagExternalWakeCount, 0, 0) },
+                    { "updatedUtc", DateTime.UtcNow.ToString("o") }
+                };
+                string json = new JavaScriptSerializer().Serialize(snapshot);
+                lock (diagWriteLock)
+                {
+                    string dir = Path.GetDirectoryName(diagOutputPath);
+                    if (!String.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    string tmp = diagOutputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                    if (File.Exists(diagOutputPath))
+                    {
+                        try { File.Replace(tmp, diagOutputPath, null, true); }
+                        catch
+                        {
+                            File.Copy(tmp, diagOutputPath, true);
+                            try { File.Delete(tmp); } catch { }
+                        }
+                    }
+                    else
+                    {
+                        File.Move(tmp, diagOutputPath);
+                    }
+                }
+            }
+            catch { }
+        }
+
         private static void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
             if (e.Mode == PowerModes.Resume) localLastWakeUtc = DateTime.UtcNow;
@@ -1526,13 +1996,70 @@ namespace AHU.CampusNetwork.Tray
             if (e.Button == WinForms.MouseButtons.Left) ShowStatus();
         }
 
-        private static void ShowStatus()
+        internal static void BringWindowToFront(Window window)
         {
-            if (statusWindow == null) statusWindow = new StatusWindow(root);
+            if (window == null) return;
+            if (!window.IsVisible) window.Show();
+            if (window.WindowState == WindowState.Minimized)
+                window.WindowState = WindowState.Normal;
+            IntPtr hwnd = new WindowInteropHelper(window).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                if (IsIconic(hwnd))
+                {
+                    try { ShowWindow(hwnd, SwRestore); } catch { }
+                }
+                else if (!IsWindowVisible(hwnd))
+                {
+                    // Guard against WPF's first-window STARTUPINFO.wShowWindow=SW_HIDE inheritance
+                    // when launched via ShellExecute/.lnk from a hidden parent host.
+                    try { ShowWindow(hwnd, SwShowNormal); } catch { }
+                }
+            }
+            if (hwnd != IntPtr.Zero)
+            {
+                try { SetForegroundWindow(hwnd); } catch { }
+            }
+            bool wasTopmost = window.Topmost;
+            if (!wasTopmost)
+            {
+                window.Topmost = true;
+                window.Topmost = false;
+            }
+            if (hwnd != IntPtr.Zero)
+            {
+                try { SetForegroundWindow(hwnd); } catch { }
+            }
+            window.Activate();
+            window.Focus();
+        }
+
+        internal static void ShowStatus()
+        {
+            ShowStatusCore(false);
+        }
+
+        private static void ShowStatusCore(bool fromExternalWake)
+        {
+            Interlocked.Increment(ref diagShowCount);
+            if (fromExternalWake) Interlocked.Increment(ref diagExternalWakeCount);
+
+            if (statusWindow == null || statusWindow.IsPermanentlyClosed)
+                statusWindow = new StatusWindow(root);
             RefreshStatus(statusWindow);
-            statusWindow.Show();
-            if (statusWindow.WindowState == WindowState.Minimized) statusWindow.WindowState = WindowState.Normal;
-            statusWindow.Activate();
+            BringWindowToFront(statusWindow);
+
+            if (Application.Current != null)
+            {
+                foreach (Window win in Application.Current.Windows)
+                {
+                    if (win != null && !ReferenceEquals(win, statusWindow) && win.IsVisible && ReferenceEquals(win.Owner, statusWindow))
+                    {
+                        BringWindowToFront(win);
+                    }
+                }
+            }
+            WriteRuntimeDiagnosticSnapshot();
         }
 
         internal static void ShowActivity()
@@ -3133,6 +3660,21 @@ namespace AHU.CampusNetwork.Tray
             }
         }
 
+        internal static void StartWorkerIfNotRunning()
+        {
+            try
+            {
+                if (File.Exists(statePath))
+                {
+                    var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                    if (GetBool(state, "running", false) && ProcessIdentityMatches(state))
+                        return;
+                }
+            }
+            catch { }
+            StartWorker();
+        }
+
         internal static void StartWorker()
         {
             string powerShell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
@@ -3151,6 +3693,8 @@ namespace AHU.CampusNetwork.Tray
 
     internal sealed class StatusWindow : Window
     {
+        internal readonly string InstanceId = Guid.NewGuid().ToString("N");
+        internal bool IsPermanentlyClosed { get; private set; }
         private readonly string root;
         private readonly Border heroAccentBar;
         private readonly Border badgeBorder;
@@ -3485,11 +4029,30 @@ namespace AHU.CampusNetwork.Tray
                 try
                 {
                     var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Program.ReadTextShared(Path.Combine(root, "config.json")));
-                    if (Convert.ToBoolean(((Dictionary<string, object>)config["app"])["closeToTray"])) { e.Cancel = true; Hide(); }
+                    if (Convert.ToBoolean(((Dictionary<string, object>)config["app"])["closeToTray"]))
+                    {
+                        e.Cancel = true;
+                        Hide();
+                        Program.WriteRuntimeDiagnosticSnapshot();
+                    }
                     else { Program.OnStatusClosed(this); }
                 }
-                catch { e.Cancel = true; Hide(); }
+                catch
+                {
+                    e.Cancel = true;
+                    Hide();
+                    Program.WriteRuntimeDiagnosticSnapshot();
+                }
             };
+            Closed += (s, e) =>
+            {
+                IsPermanentlyClosed = true;
+                Program.OnStatusClosed(this);
+                Program.WriteRuntimeDiagnosticSnapshot();
+            };
+            StateChanged += (s, e) => Program.WriteRuntimeDiagnosticSnapshot();
+            IsVisibleChanged += (s, e) => Program.WriteRuntimeDiagnosticSnapshot();
+            Activated += (s, e) => Program.WriteRuntimeDiagnosticSnapshot();
         }
 
         private static void AddOverviewLabel(Grid grid, int row, string text)
@@ -4135,7 +4698,7 @@ namespace AHU.CampusNetwork.Tray
         internal static void WriteValidatedConfigAtomic(string rootPath, Dictionary<string, object> values)
         {
             string path = Path.Combine(rootPath, "config.json");
-            string candidatePath = Path.Combine(rootPath, ".config-candidate-" + Guid.NewGuid().ToString("N") + ".json");
+            string candidatePath = Path.Combine(rootPath, ".cfg-" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".json");
             string json = new JavaScriptSerializer().Serialize(values);
             Runspace rs;
             using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
