@@ -3912,7 +3912,22 @@ namespace AHU.CampusNetwork.Tray
             Process.Start(psi);
         }
 
-        internal static string PsQuote(string value) { return "'" + (value ?? "").Replace("'", "''") + "'"; }
+        internal static string PsQuote(string value)
+        {
+            string s = value ?? "";
+            var sb = new StringBuilder(s.Length + 8);
+            sb.Append('\'');
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                sb.Append(c);
+                // PowerShell treats ASCII U+0027 and Unicode curly single quotes U+2018..U+201B as single-quote delimiters.
+                if (c == '\'' || c == '\u2018' || c == '\u2019' || c == '\u201A' || c == '\u201B')
+                    sb.Append(c);
+            }
+            sb.Append('\'');
+            return sb.ToString();
+        }
     }
 
     internal sealed class StatusWindow : Window

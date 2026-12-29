@@ -7298,9 +7298,14 @@ function Install-CampusAutoLogin {
             $migrateCheckDeskDir = if (-not [string]::IsNullOrWhiteSpace($DesktopDirectory)) { Resolve-CampusNormalizedPath $DesktopDirectory } else { Resolve-CampusDefaultShortcutDirectory -Kind Desktop }
         }
 
+        $wantStartMenuUninstallPre = if ($PSBoundParameters.ContainsKey('CreateStartMenuUninstallShortcut')) {
+            [bool]$CreateStartMenuUninstallShortcut
+        } else {
+            [bool]$CreateStartMenuShortcut
+        }
         $resolvedStartMenuDir = ''
         $migrateCheckStartDir = ''
-        if ($CreateStartMenuShortcut) {
+        if ($CreateStartMenuShortcut -or $wantStartMenuUninstallPre) {
             $resolvedStartMenuDir = if (-not [string]::IsNullOrWhiteSpace($StartMenuDirectory)) { Resolve-CampusNormalizedPath $StartMenuDirectory } else { Resolve-CampusDefaultShortcutDirectory -Kind StartMenu }
             if ([string]::IsNullOrWhiteSpace($resolvedStartMenuDir)) {
                 throw (New-CampusInstallException -Code 'INVALID_PARAMETER_OR_CONFLICT' -Message ('开始菜单快捷方式目录路径无效：' + $StartMenuDirectory))
@@ -7682,7 +7687,6 @@ function Install-CampusAutoLogin {
                 }
             }
 
-            $wantStartMenuUninstall = $false
             if ($CreateStartMenuShortcut) {
                 $startRes = Set-CampusAppShortcut -Directory $resolvedStartMenuDir -RootPath $normRoot -AlsoOwnedRootPath $normOldRoot
                 $startMenuShortcutStatus = $startRes.Status
@@ -7690,21 +7694,6 @@ function Install-CampusAutoLogin {
                 if ($startRes.Status -in @('Created', 'Updated')) { $shortcutRollbacks.Add($startRes) }
                 elseif ($startRes.Status -eq 'SkippedUnowned') {
                     $preservedNotices.Add(('开始菜单同名快捷方式不属于本安装或已被外部修改，已保留原文件：' + $startRes.Path))
-                }
-
-                $wantStartMenuUninstall = if ($PSBoundParameters.ContainsKey('CreateStartMenuUninstallShortcut')) {
-                    [bool]$CreateStartMenuUninstallShortcut
-                } else {
-                    [IO.File]::Exists((Join-Path $normRoot 'Uninstall-Release.ps1'))
-                }
-                if ($wantStartMenuUninstall) {
-                    $startUninstRes = Set-CampusUninstallShortcut -Directory $resolvedStartMenuDir -RootPath $normRoot -AlsoOwnedRootPath $normOldRoot
-                    $startMenuUninstallShortcutStatus = $startUninstRes.Status
-                    $startMenuUninstallShortcutPath = $startUninstRes.Path
-                    if ($startUninstRes.Status -in @('Created', 'Updated')) { $shortcutRollbacks.Add($startUninstRes) }
-                    elseif ($startUninstRes.Status -eq 'SkippedUnowned') {
-                        $preservedNotices.Add(('开始菜单卸载快捷方式无法确认归属，已保留原文件：' + $startUninstRes.Path))
-                    }
                 }
             } elseif (($isMigration -or $SyncSystemEntries) -and -not [string]::IsNullOrWhiteSpace($migrateCheckStartDir) -and [IO.Directory]::Exists($migrateCheckStartDir)) {
                 $checkStartRoot = if ($isMigration) { $normOldRoot } else { $normRoot }
@@ -7715,6 +7704,25 @@ function Install-CampusAutoLogin {
                     Remove-Item -LiteralPath $oldStartLnk -Force -Confirm:$false
                     $shortcutRollbacks.Add([pscustomobject]@{ Status = 'RemovedOld'; Kind = 'AppShortcut'; Path = $oldStartLnk; BackupBytes = $oldStartBytes; CreatedDirectory = $null })
                 }
+            }
+
+            $wantStartMenuUninstall = if ($PSBoundParameters.ContainsKey('CreateStartMenuUninstallShortcut')) {
+                [bool]$CreateStartMenuUninstallShortcut
+            } elseif ($CreateStartMenuShortcut) {
+                [IO.File]::Exists((Join-Path $normRoot 'Uninstall-Release.ps1'))
+            } else {
+                $false
+            }
+            if ($wantStartMenuUninstall) {
+                $startUninstRes = Set-CampusUninstallShortcut -Directory $resolvedStartMenuDir -RootPath $normRoot -AlsoOwnedRootPath $normOldRoot
+                $startMenuUninstallShortcutStatus = $startUninstRes.Status
+                $startMenuUninstallShortcutPath = $startUninstRes.Path
+                if ($startUninstRes.Status -in @('Created', 'Updated')) { $shortcutRollbacks.Add($startUninstRes) }
+                elseif ($startUninstRes.Status -eq 'SkippedUnowned') {
+                    $preservedNotices.Add(('开始菜单卸载快捷方式无法确认归属，已保留原文件：' + $startUninstRes.Path))
+                }
+            } elseif (($isMigration -or $SyncSystemEntries) -and -not [string]::IsNullOrWhiteSpace($migrateCheckStartDir) -and [IO.Directory]::Exists($migrateCheckStartDir)) {
+                $checkStartRoot = if ($isMigration) { $normOldRoot } else { $normRoot }
                 $oldUninstLnk = Join-Path $migrateCheckStartDir (Get-CampusUninstallShortcutName)
                 $oldUninstInfo = Test-CampusUninstallShortcutFileOwned -ShortcutPath $oldUninstLnk -RootPath $checkStartRoot
                 if ($oldUninstInfo.Exists -and $oldUninstInfo.Owned) {

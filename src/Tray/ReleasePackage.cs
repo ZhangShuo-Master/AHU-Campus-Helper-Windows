@@ -61,6 +61,8 @@ namespace AHU.CampusNetwork.Tray
         internal const long MaxExtractedBytes = 128L * 1024 * 1024;
         internal const int MaxExtractedEntries = 256;
         internal const long MaxSingleEntryBytes = 64L * 1024 * 1024;
+        internal const int MaxStageTempRootLength = 120;
+        internal const string TempRootTooLongMessage = "当前系统临时目录（%TEMP%）路径过长，超出 Windows 260 字符路径限制；请点击“仅下载安装包”保存到较浅目录（如 D:\\Temp）后完整解压运行“安装.cmd”升级。";
         private static readonly Regex SemVerPattern = new Regex(@"\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z", RegexOptions.Compiled);
         private static readonly Regex StageLeafPattern = new Regex(@"\AAHU-UpdateStage-[0-9a-f]{32}\z", RegexOptions.Compiled);
         private static readonly HashSet<string> ReservedWindowsNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -576,7 +578,10 @@ namespace AHU.CampusNetwork.Tray
                 string tempBase = Path.GetFullPath(String.IsNullOrWhiteSpace(expectedTempRoot) ? Path.GetTempPath() : expectedTempRoot).TrimEnd('\\', '/');
                 string norm = Path.GetFullPath(candidatePath).TrimEnd('\\', '/');
                 if (norm.Length <= tempBase.Length + 1) return false;
-                if (!norm.StartsWith(tempBase + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+                string parentDir = Path.GetDirectoryName(norm);
+                if (String.IsNullOrEmpty(parentDir) ||
+                    !String.Equals(parentDir.TrimEnd('\\', '/'), tempBase, StringComparison.OrdinalIgnoreCase))
+                    return false;
                 string leaf = Path.GetFileName(norm);
                 if (String.IsNullOrEmpty(leaf) || !StageLeafPattern.IsMatch(leaf)) return false;
                 if (File.Exists(norm)) return false;
@@ -783,7 +788,37 @@ namespace AHU.CampusNetwork.Tray
             if (currentVersion == null || Version <= currentVersion)
                 throw new InvalidDataException("目标版本不高于当前版本，已拦截降级或重复升级。");
 
-            string effectiveTempRoot = Path.GetFullPath(String.IsNullOrWhiteSpace(tempRoot) ? Path.GetTempPath() : tempRoot).TrimEnd('\\', '/');
+            string rawTempRoot = String.IsNullOrWhiteSpace(tempRoot) ? Path.GetTempPath() : tempRoot;
+            string effectiveTempRoot;
+            try
+            {
+                effectiveTempRoot = Path.GetFullPath(rawTempRoot).TrimEnd('\\', '/');
+            }
+            catch (PathTooLongException)
+            {
+                throw new InvalidDataException(TempRootTooLongMessage);
+            }
+
+            string packageFolderName = Path.GetFileNameWithoutExtension(Name);
+            int maxRequiredRelLen = 0;
+            for (int i = 0; i < RequiredUpgradeRelatives.Length; i++)
+            {
+                if (RequiredUpgradeRelatives[i].Length > maxRequiredRelLen)
+                    maxRequiredRelLen = RequiredUpgradeRelatives[i].Length;
+            }
+            int projectedStageBaseLen = effectiveTempRoot.Length + 1 + 48; // "\AHU-UpdateStage-" + 32 hex
+            int projectedPackageRootLen = projectedStageBaseLen + 1 + packageFolderName.Length;
+            int projectedPayloadRootLen = projectedPackageRootLen + 8; // "\payload"
+            int projectedMaxFileLen = projectedPackageRootLen + 1 + maxRequiredRelLen;
+            if (effectiveTempRoot.Length > MaxStageTempRootLength ||
+                projectedStageBaseLen > 247 ||
+                projectedPackageRootLen > 229 ||
+                projectedPayloadRootLen > 223 ||
+                projectedMaxFileLen > 259)
+            {
+                throw new InvalidDataException(TempRootTooLongMessage);
+            }
+
             if (!Directory.Exists(effectiveTempRoot) || HasReparsePointInPath(effectiveTempRoot))
                 throw new InvalidDataException("隔离暂存根目录不可用或包含重解析点。");
 
@@ -849,7 +884,6 @@ namespace AHU.CampusNetwork.Tray
                         if (progress != null)
                             progress.Report(new UpgradeProgress { Stage = UpgradeStage.ExtractingAndValidating, BytesReceived = archive.Size, TotalBytes = archive.Size });
 
-                        string packageFolderName = Path.GetFileNameWithoutExtension(Name);
                         ExtractVerifiedArchive(zipTarget, stageBase, packageFolderName, token, maxExtractedBytes, maxExtractedEntries);
                         token.ThrowIfCancellationRequested();
 

@@ -721,6 +721,145 @@ try {
     Assert-Equal 'S5b: installed Tray stays 1.2.10 after CLI downgrade block' '1.2.10' ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $s5Root 'Tray\CampusTray.exe')).ProductVersion)
     Assert-True 'S5b: owned stage dir cleaned after CLI downgrade block' (Wait-PathRemoved -Path $s5DownStage.StageBase -TimeoutMs 5000)
 
+    # =========================================================================
+    # Scenario 6: P1-1, P2-2, P2-3 Adversarial & Parity Regression Tests
+    # =========================================================================
+    # 6a (P1-1): Curly single quotes U+2018..U+201B (e.g., O’Brien) in %TEMP% self-clean 100% cleanly with zero AST injection
+    $q2018 = [char]0x2018
+    $q2019 = [char]0x2019
+    $q201A = [char]0x201A
+    $q201B = [char]0x201B
+    $curlyTemp = Join-Path $workDir ('O' + $q2019 + 'Brien' + $q2018 + $q201A + $q201B + ';$x=1')
+    [void][IO.Directory]::CreateDirectory($curlyTemp)
+    $s6Root = Join-Path $workDir 's6-curly-root'
+    $s6Mock = Join-Path $workDir 's6-mock'
+    $s6Desk = Join-Path $workDir 's6-desk'
+    $s6Start = Join-Path $workDir 's6-start'
+    [void][IO.Directory]::CreateDirectory($s6Mock)
+    [void][IO.Directory]::CreateDirectory($s6Desk)
+    [void][IO.Directory]::CreateDirectory($s6Start)
+    $env:CAMPUS_INSTALL_MOCK_STATE_DIR = $s6Mock
+    $null = Install-CampusAutoLogin -SourceRoot $pkg129.PayloadRoot -RootPath $s6Root -PackageRoot $pkg129.PackageRoot `
+        -TaskName 'AHUCampusHelper' -RunValueName 'AHUCampusHelperTray' `
+        -CreateStartMenuShortcut -CreateStartMenuUninstallShortcut -RegisterUninstallEntry `
+        -DesktopDirectory $s6Desk -StartMenuDirectory $s6Start
+    Seed-UserData -RootPath $s6Root -StartWorkerOnLaunch $false -CheckIntervalSeconds 40
+
+    # Also test P2-3 in 6a: delete ONLY StartMenu App shortcut, leaving ONLY StartMenu Uninstall shortcut!
+    Remove-Item -LiteralPath (Join-Path $s6Start 'AHU 校园网助手.lnk') -Force
+    Assert-True 'S6a: pre-upgrade StartMenu app shortcut removed' (-not [IO.File]::Exists((Join-Path $s6Start 'AHU 校园网助手.lnk')))
+    Assert-True 'S6a: pre-upgrade StartMenu uninstall shortcut exists standalone' ([IO.File]::Exists((Join-Path $s6Start '卸载 AHU 校园网助手.lnk')))
+
+    $curlyStageBase = Join-Path $curlyTemp ('AHU-UpdateStage-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($curlyStageBase)
+    $curlyCopiedZip = Join-Path $curlyStageBase ([IO.Path]::GetFileName($pkg1210.ZipPath))
+    Copy-Item -LiteralPath $pkg1210.ZipPath -Destination $curlyCopiedZip -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($curlyCopiedZip, $curlyStageBase)
+    $curlyPkgRoot = Join-Path $curlyStageBase 'AHU-Campus-Helper-Windows-v1.2.10'
+    $curlySetupExe = Join-Path $curlyPkgRoot 'scripts\CampusSetup.exe'
+    $s6aRepPath = Join-Path $workDir 's6a-report.json'
+
+    $s6aProc = Invoke-OneClickSetup -SetupExe $curlySetupExe -PackageRoot $curlyPkgRoot `
+        -UpgradeTarget $s6Root -ExpectedVersion '1.2.10' `
+        -DesktopDirectory $s6Desk -StartMenuDirectory $s6Start -MockStateDirectory $s6Mock `
+        -CleanupStageDir $curlyStageBase -NoLaunch -AutomateSpec @{ action = 'Upgrade' } -ReportPath $s6aRepPath `
+        -ExtraEnv @{ 'TEMP' = $curlyTemp; 'TMP' = $curlyTemp }
+    $null = $s6aProc.WaitForExit(35000)
+    Assert-Equal 'S6a (P1-1): curly-quote TEMP upgrade exit 0' 0 $s6aProc.ExitCode
+    $s6aRep = ([IO.File]::ReadAllText($s6aRepPath, [Text.Encoding]::UTF8)) | ConvertFrom-Json
+    Assert-Equal 'S6a (P1-1): ScheduledSelfClean triggered on curly-quote TEMP' 'ScheduledSelfClean' ([string]$s6aRep.stageCleanupStatus)
+    Assert-True 'S6a (P1-1): curly-quote stage dir 100% cleaned (zero CampusSetup.exe residual)' (Wait-PathRemoved -Path $curlyStageBase -TimeoutMs 10000)
+    Assert-Equal 'S6a (P2-3): standalone StartMenu uninstall shortcut detected' $true ([bool]$s6aRep.preservedStartMenuUninstall)
+    Assert-Equal 'S6a (P2-3): StartMenu app shortcut stayed false' $false ([bool]$s6aRep.preservedStartMenu)
+    Assert-True 'S6a (P2-3): StartMenu app shortcut NOT recreated' (-not [IO.File]::Exists((Join-Path $s6Start 'AHU 校园网助手.lnk')))
+    Assert-True 'S6a (P2-3): standalone StartMenu uninstall shortcut preserved' ([IO.File]::Exists((Join-Path $s6Start '卸载 AHU 校园网助手.lnk')))
+    $s6aMan = ([IO.File]::ReadAllText((Join-Path $s6Root 'install-manifest.json'), [Text.Encoding]::UTF8)) | ConvertFrom-Json
+    Assert-Equal 'S6a (P2-3): manifest startMenuShortcut.requested is false' $false ([bool]$s6aMan.systemEntries.startMenuShortcut.requested)
+    Assert-Equal 'S6a (P2-3): manifest startMenuUninstallShortcut.requested is true' $true ([bool]$s6aMan.systemEntries.startMenuUninstallShortcut.requested)
+    Assert-Equal 'S6a (P2-3): manifest startMenuUninstallShortcut.status is Updated' 'Updated' ([string]$s6aMan.systemEntries.startMenuUninstallShortcut.status)
+
+    # 6b (P1-1): Nested %TEMP%\<subdir>\AHU-UpdateStage-<32hex> refused by both CampusSetup & Install-Release.ps1
+    $s6NestedParent = Join-Path ([IO.Path]::GetTempPath()) ('AHU-Nested-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $s6NestedStage = Join-Path $s6NestedParent ('AHU-UpdateStage-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($s6NestedStage)
+    $s6NestedFile = Join-Path $s6NestedStage 'keep-nested.txt'
+    [IO.File]::WriteAllText($s6NestedFile, 'nested-keep')
+    try {
+        $s6NestedRepPath = Join-Path $workDir 's6b-nested.json'
+        $s6NestedProc = Invoke-OneClickSetup -SetupExe (Join-Path $pkg1210.PackageRoot 'scripts\CampusSetup.exe') -PackageRoot $pkg1210.PackageRoot `
+            -UpgradeTarget $s6Root -ExpectedVersion '1.2.10' -MockStateDirectory $s6Mock `
+            -CleanupStageDir $s6NestedStage -NoLaunch -AutomateSpec @{ action = 'Upgrade' } -ReportPath $s6NestedRepPath
+        $null = $s6NestedProc.WaitForExit(20000)
+        $s6NestedRep = ([IO.File]::ReadAllText($s6NestedRepPath, [Text.Encoding]::UTF8)) | ConvertFrom-Json
+        Assert-Equal 'S6b (P1-1): CampusSetup refuses nested non-direct TEMP stage dir' 'SkippedUnowned' ([string]$s6NestedRep.stageCleanupStatus)
+        Assert-True 'S6b (P1-1): CampusSetup left nested file untouched' ([IO.File]::Exists($s6NestedFile))
+
+        & $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $pkg129.PackageRoot 'scripts\Install-Release.ps1') `
+            -OneClickUpgrade -UpgradeTarget $s6Root -ExpectedVersion '1.2.9' -CleanupStageDir $s6NestedStage -Quiet -NoLaunch `
+            -DesktopDirectory $s6Desk -StartMenuDirectory $s6Start | Out-Null
+        Assert-True 'S6b (P1-1): Install-Release.ps1 refused nested non-direct TEMP stage dir' ([IO.File]::Exists($s6NestedFile))
+    } finally {
+        Remove-Item -LiteralPath $s6NestedParent -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # 6c (P2-2): OneClickUpgradeWindow minimum size (560x460) and 150% font size layout self-test
+    $s6cLayoutRepPath = Join-Path $workDir 's6c-layout.json'
+    $s6cPsi = [Diagnostics.ProcessStartInfo]::new(
+        (Join-Path $pkg1210.PackageRoot 'scripts\CampusSetup.exe'),
+        ('-OneClickUpgrade -PackageRoot ' + (Format-Win32Arg $pkg1210.PackageRoot) + ' -SelfTest -ReportPath ' + (Format-Win32Arg $s6cLayoutRepPath)))
+    $s6cPsi.UseShellExecute = $false
+    $s6cPsi.WorkingDirectory = [Environment]::SystemDirectory
+    $s6cProc = [Diagnostics.Process]::Start($s6cPsi)
+    $null = $s6cProc.WaitForExit(20000)
+    Assert-Equal 'S6c (P2-2): OneClickUpgrade -SelfTest exit 0' 0 $s6cProc.ExitCode
+    $s6cRep = ([IO.File]::ReadAllText($s6cLayoutRepPath, [Text.Encoding]::UTF8)) | ConvertFrom-Json
+    Assert-Equal 'S6c (P2-2): HeaderSubtitleText wraps cleanly' $true ([bool]$s6cRep.headerSubtitleWraps)
+    Assert-Equal 'S6c (P2-2): 560x460 ProgressLogBox fits above footer' $true ([bool]$s6cRep.minSizeLogFitsAboveFooter)
+    Assert-Equal 'S6c (P2-2): 150% font ProgressLogBox fits above footer' $true ([bool]$s6cRep.highDpiLogFitsAboveFooter)
+
+    # 6d (P2-3): Install-Release.ps1 -WaitProcessStartTicks anti-PID-reuse & standalone uninstall shortcut CLI parity
+    $s6dMock = Join-Path $workDir 's6d-mock'
+    $s6dDesk = Join-Path $workDir 's6d-desk'
+    $s6dStart = Join-Path $workDir 's6d-start'
+    $s6dRoot = Join-Path $workDir 's6d-cli-root'
+    [void][IO.Directory]::CreateDirectory($s6dMock)
+    [void][IO.Directory]::CreateDirectory($s6dDesk)
+    [void][IO.Directory]::CreateDirectory($s6dStart)
+    $env:CAMPUS_INSTALL_MOCK_STATE_DIR = $s6dMock
+    $null = Install-CampusAutoLogin -SourceRoot $pkg129.PayloadRoot -RootPath $s6dRoot -PackageRoot $pkg129.PackageRoot `
+        -TaskName 'AHUCampusHelper' -RunValueName 'AHUCampusHelperTray' `
+        -CreateStartMenuShortcut -CreateStartMenuUninstallShortcut -RegisterUninstallEntry `
+        -DesktopDirectory $s6dDesk -StartMenuDirectory $s6dStart
+    Remove-Item -LiteralPath (Join-Path $s6dStart 'AHU 校园网助手.lnk') -Force
+
+    # Spawn dummy process to simulate recycled PID; pass mismatched start ticks (1 hour earlier) -> must NOT wait 12s!
+    $dummyPsi = [Diagnostics.ProcessStartInfo]::new($ps51, '-NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Sleep -Seconds 30"')
+    $dummyPsi.UseShellExecute = $false
+    $dummyPsi.CreateNoWindow = $true
+    $dummyProc = [Diagnostics.Process]::Start($dummyPsi)
+    try {
+        $fakeOldTicks = $dummyProc.StartTime.ToUniversalTime().Ticks - [TimeSpan]::TicksPerHour
+        $swPidReuse = [Diagnostics.Stopwatch]::StartNew()
+        & $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $pkg1210.PackageRoot 'scripts\Install-Release.ps1') `
+            -OneClickUpgrade -UpgradeTarget $s6dRoot -ExpectedVersion '1.2.10' `
+            -WaitPid $dummyProc.Id -WaitProcessStartTicks $fakeOldTicks -ShowWindowAfterUpgrade -Quiet -NoLaunch `
+            -DesktopDirectory $s6dDesk -StartMenuDirectory $s6dStart | Out-Null
+        $swPidReuse.Stop()
+        Assert-Equal 'S6d (P2-3): Install-Release.ps1 -OneClickUpgrade -Quiet with WaitProcessStartTicks exit 0' 0 $LASTEXITCODE
+        Assert-True ('S6d (P2-3): recycled PID did not stall 12s (elapsed ' + [Math]::Round($swPidReuse.Elapsed.TotalSeconds, 1) + 's)') ($swPidReuse.Elapsed.TotalSeconds -lt 10.0)
+        Assert-Equal 'S6d (P2-3): CLI upgraded Tray to 1.2.10' '1.2.10' ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $s6dRoot 'Tray\CampusTray.exe')).ProductVersion)
+        Assert-True 'S6d (P2-3): CLI did not recreate StartMenu app shortcut' (-not [IO.File]::Exists((Join-Path $s6dStart 'AHU 校园网助手.lnk')))
+        Assert-True 'S6d (P2-3): CLI preserved standalone StartMenu uninstall shortcut' ([IO.File]::Exists((Join-Path $s6dStart '卸载 AHU 校园网助手.lnk')))
+        $s6dMan = ([IO.File]::ReadAllText((Join-Path $s6dRoot 'install-manifest.json'), [Text.Encoding]::UTF8)) | ConvertFrom-Json
+        Assert-Equal 'S6d (P2-3): CLI manifest startMenuShortcut.requested is false' $false ([bool]$s6dMan.systemEntries.startMenuShortcut.requested)
+        Assert-Equal 'S6d (P2-3): CLI manifest startMenuUninstallShortcut.requested is true' $true ([bool]$s6dMan.systemEntries.startMenuUninstallShortcut.requested)
+        Assert-Equal 'S6d (P2-3): CLI manifest startMenuUninstallShortcut.status is Updated' 'Updated' ([string]$s6dMan.systemEntries.startMenuUninstallShortcut.status)
+    } finally {
+        if (-not $dummyProc.HasExited) { try { $dummyProc.Kill() } catch { } }
+        $dummyProc.Dispose()
+    }
+
     Write-Output ("ReleaseUpgrade checks passed: {0}, failed: {1}" -f $script:Passed, $script:Failed)
     if ($script:Failed -gt 0) { exit 1 }
 } finally {

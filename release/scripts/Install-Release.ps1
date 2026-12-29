@@ -50,9 +50,11 @@ param(
     [string]$UpgradeTarget = '',
     [string]$ExpectedVersion = '',
     [int]$WaitPid = 0,
+    [long]$WaitProcessStartTicks = 0,
     [string]$RestoreWorkerRunning = '',
     [switch]$PreserveExistingSystemEntries,
-    [string]$CleanupStageDir = ''
+    [string]$CleanupStageDir = '',
+    [switch]$ShowWindowAfterUpgrade
 )
 
 Set-StrictMode -Version Latest
@@ -231,6 +233,10 @@ if ($OneClickUpgrade -and (-not $Quiet) -and (-not $NoWizard) -and ($env:CAMPUS_
         $wizArgs.Add('-WaitPid')
         $wizArgs.Add([string]$WaitPid)
     }
+    if ($WaitProcessStartTicks -gt 0) {
+        $wizArgs.Add('-WaitProcessStartTicks')
+        $wizArgs.Add([string]$WaitProcessStartTicks)
+    }
     if (-not [string]::IsNullOrWhiteSpace($RestoreWorkerRunning)) {
         $wizArgs.Add('-RestoreWorkerRunning')
         $wizArgs.Add($RestoreWorkerRunning)
@@ -241,6 +247,9 @@ if ($OneClickUpgrade -and (-not $Quiet) -and (-not $NoWizard) -and ($env:CAMPUS_
     if (-not [string]::IsNullOrWhiteSpace($CleanupStageDir)) {
         $wizArgs.Add('-CleanupStageDir')
         $wizArgs.Add((Normalize-CampusForwardDirArg $CleanupStageDir))
+    }
+    if ($ShowWindowAfterUpgrade) {
+        $wizArgs.Add('-ShowWindowAfterUpgrade')
     }
     if (-not [string]::IsNullOrWhiteSpace($TaskName)) {
         $wizArgs.Add('-TaskName')
@@ -340,7 +349,8 @@ function Invoke-CampusSafeStageCleanup {
         $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/')
         $normStage = [IO.Path]::GetFullPath($StageDir).TrimEnd('\', '/')
         if ($normStage.Length -le ($tempRoot.Length + 1)) { return }
-        if (-not $normStage.StartsWith(($tempRoot + '\'), [StringComparison]::OrdinalIgnoreCase)) { return }
+        $parentDir = [IO.Path]::GetDirectoryName($normStage)
+        if ([string]::IsNullOrEmpty($parentDir) -or -not [string]::Equals($parentDir.TrimEnd('\', '/'), $tempRoot, [StringComparison]::OrdinalIgnoreCase)) { return }
         $leaf = [IO.Path]::GetFileName($normStage)
         if ($leaf -cnotmatch '\AAHU-UpdateStage-[0-9a-f]{32}\z') { return }
         if ([IO.File]::Exists($normStage) -or -not [IO.Directory]::Exists($normStage)) { return }
@@ -355,7 +365,7 @@ function Invoke-CampusSafeStageCleanup {
         $clearTree = {
             param([string]$Dir)
             if (-not [IO.Directory]::Exists($Dir)) { return }
-            if (([IO.File]::GetAttributes($Dir) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return }
+            if ((Test-CampusPathHasReparsePoint -TargetPath $Dir).HasReparsePoint) { return }
             foreach ($f in [IO.Directory]::GetFiles($Dir)) {
                 $attr = [IO.File]::GetAttributes($f)
                 if (($attr -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
@@ -366,7 +376,7 @@ function Invoke-CampusSafeStageCleanup {
                 }
             }
             foreach ($c in [IO.Directory]::GetDirectories($Dir)) { & $clearTree $c }
-            if ([IO.Directory]::GetFileSystemEntries($Dir).Length -eq 0) {
+            if ((-not (Test-CampusPathHasReparsePoint -TargetPath $Dir).HasReparsePoint) -and [IO.Directory]::GetFileSystemEntries($Dir).Length -eq 0) {
                 try { [IO.Directory]::Delete($Dir, $false) } catch { }
             }
         }
@@ -449,6 +459,14 @@ if ($OneClickUpgrade -or $PreserveExistingSystemEntries) {
         while ([DateTime]::UtcNow -lt $waitDeadline) {
             $wp = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
             if ($null -eq $wp) { break }
+            if ($WaitProcessStartTicks -gt 0) {
+                try {
+                    $actualTicks = $wp.StartTime.ToUniversalTime().Ticks
+                    if ([Math]::Abs($actualTicks - $WaitProcessStartTicks) -gt ([TimeSpan]::TicksPerSecond * 2)) {
+                        break
+                    }
+                } catch { break }
+            }
             Start-Sleep -Milliseconds 100
         }
     }
@@ -595,11 +613,11 @@ if ($StartWithWindows) { $installParams['StartWithWindows'] = $true }
 if ($CreateDesktopShortcut) { $installParams['CreateDesktopShortcut'] = $true }
 if ($CreateStartMenuShortcut) {
     $installParams['CreateStartMenuShortcut'] = $true
-    if ($OneClickUpgrade -or $PreserveExistingSystemEntries) {
-        $installParams['CreateStartMenuUninstallShortcut'] = [bool]$upgradePlan.HasStartMenuUninstallShortcut
-    } else {
-        $installParams['CreateStartMenuUninstallShortcut'] = $true
-    }
+}
+if ($OneClickUpgrade -or $PreserveExistingSystemEntries) {
+    $installParams['CreateStartMenuUninstallShortcut'] = [bool]$upgradePlan.HasStartMenuUninstallShortcut
+} elseif ($CreateStartMenuShortcut) {
+    $installParams['CreateStartMenuUninstallShortcut'] = $true
 }
 if (($OneClickUpgrade -or $PreserveExistingSystemEntries) -and -not [string]::IsNullOrWhiteSpace($upgradePlan.UninstallKeyName)) {
     $installParams['UninstallKeyName'] = $upgradePlan.UninstallKeyName
@@ -647,8 +665,10 @@ if (-not $NoLaunch) {
     if ([IO.File]::Exists($trayExe)) {
         if ($OneClickUpgrade) {
             $effRestore = ([bool]$result.HadWorkerRunning) -or ($cliRestoreWorkerFlag -eq $true)
-            $trayArg = if ($effRestore) { '-StartWorker' } else { '-NoAutoStartWorker' }
-            Start-Process -FilePath $trayExe -ArgumentList $trayArg -WorkingDirectory $result.RootPath | Out-Null
+            $trayArgs = [System.Collections.Generic.List[string]]::new()
+            if ($ShowWindowAfterUpgrade) { $trayArgs.Add('-ShowWindow') }
+            $trayArgs.Add($(if ($effRestore) { '-StartWorker' } else { '-NoAutoStartWorker' }))
+            Start-Process -FilePath $trayExe -ArgumentList ($trayArgs -join ' ') -WorkingDirectory $result.RootPath | Out-Null
             Write-Output ('已启动新版校园网助手（' + $(if ($effRestore) { '并恢复后台自动连接' } else { '保持后台自动连接已停止状态' }) + '）。')
         } elseif ($interactive) {
             Start-Process -FilePath $trayExe -ArgumentList '-ShowWindow' -WorkingDirectory $result.RootPath | Out-Null

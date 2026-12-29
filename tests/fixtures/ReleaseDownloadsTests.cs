@@ -527,6 +527,53 @@ internal static partial class ReleaseUpdatesTests
         File.WriteAllText(Path.Combine(badNameDir, "keep2.txt"), "keep");
         Expect(!ReleasePackage.TryCleanupStageDirectory(badNameDir, stageTemp) && Directory.Exists(badNameDir), "refuse malformed stage dir name");
 
+        // Direct-child TEMP enforcement: nested subdirectory %TEMP%\sub\AHU-UpdateStage-<32hex> must be refused
+        string nestedParent = Directory.CreateDirectory(Path.Combine(stageTemp, "nested-sub")).FullName;
+        string nestedStage = Directory.CreateDirectory(Path.Combine(nestedParent, "AHU-UpdateStage-" + Guid.NewGuid().ToString("N"))).FullName;
+        string nestedKeepFile = Path.Combine(nestedStage, "nested-keep.txt");
+        File.WriteAllText(nestedKeepFile, "must not delete nested stage");
+        Expect(!ReleasePackage.IsOwnedStageDirectoryPath(nestedStage, stageTemp), "refuse nested non-direct child stage dir");
+        Expect(!ReleasePackage.TryCleanupStageDirectory(nestedStage, stageTemp) && File.Exists(nestedKeepFile), "never cleanup nested non-direct child stage dir");
+        Directory.Delete(nestedParent, true);
+
+        // Program.PsQuote must safely escape ASCII U+0027 and Unicode curly single quotes U+2018..U+201B without AST escape
+        foreach (char q in new[] { '\'', '\u2018', '\u2019', '\u201A', '\u201B' })
+        {
+            string adversarial = "O" + q + "Brien; $injected=777; " + q + "end";
+            string quoted = Program.PsQuote(adversarial);
+            System.Management.Automation.Language.Token[] psTokens;
+            System.Management.Automation.Language.ParseError[] psErrors;
+            var ast = System.Management.Automation.Language.Parser.ParseInput(quoted, out psTokens, out psErrors);
+            var exprAst = ast.EndBlock.Statements.Count == 1
+                ? ((System.Management.Automation.Language.PipelineAst)ast.EndBlock.Statements[0]).PipelineElements[0] as System.Management.Automation.Language.CommandExpressionAst
+                : null;
+            var strAst = exprAst != null ? exprAst.Expression as System.Management.Automation.Language.StringConstantExpressionAst : null;
+            Expect(psErrors.Length == 0 && ast.EndBlock.Statements.Count == 1 && strAst != null && strAst.Value == adversarial,
+                "PsQuote blocks AST escape for U+" + ((int)q).ToString("X4"));
+        }
+
+        // Deep %TEMP% pre-flight MAX_PATH check (140-char & 220-char temp roots rejected before any HTTP request with actionable copy)
+        foreach (int targetTempLen in new[] { 140, 220 })
+        {
+            string deepTemp = stageTemp;
+            int segIdx = 0;
+            while (deepTemp.Length < targetTempLen)
+            {
+                int need = targetTempLen - deepTemp.Length - 1;
+                int segLen = Math.Min(24, Math.Max(4, need));
+                deepTemp = Path.Combine(deepTemp, "d" + segIdx + new string('a', Math.Max(1, segLen - 2)));
+                segIdx++;
+            }
+            var deepServer = CreateUpgradeServer("1.2.10", goodZip);
+            string deepErr = null;
+            try { await deepServer.Package().DownloadAndStage(new Version("1.2.9"), null, CancellationToken.None, deepServer, deepTemp); }
+            catch (InvalidDataException ex) { deepErr = ex.Message; }
+            Expect(deepServer.Requests == 0 && deepErr != null &&
+                deepErr.Contains("260") && deepErr.Contains("仅下载安装包") && deepErr.Contains("安装.cmd") &&
+                !deepErr.Contains("命名校验失败"),
+                "pre-flight deep TEMP length " + targetTempLen + " rejected before download with actionable Chinese guidance");
+        }
+
         string junctionStage = Path.Combine(stageTemp, "AHU-UpdateStage-" + Guid.NewGuid().ToString("N"));
         var mkj = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + junctionStage + "\" \"" + personalDir + "\"")
         { UseShellExecute = false, CreateNoWindow = true });
@@ -610,6 +657,18 @@ internal static partial class ReleaseUpdatesTests
         uiWin.LaunchUpgradeHook = (s, rootPath, workerOn) => { throw new IOException("launch failed"); };
         bool launchFailResult = await uiWin.StartOneClickUpgrade(CreateUpgradeServer("1.2.10", goodZip));
         Expect(!launchFailResult && Directory.GetDirectories(stageTemp, "AHU-UpdateStage-*").Length == 0, "handoff launch failure cleans stage");
+
+        // 4d2. Deep 220-char TEMP in UI surfaces actionable Chinese manual-download hint before any HTTP request
+        string uiDeepTemp = stageTemp;
+        while (uiDeepTemp.Length < 220) uiDeepTemp = Path.Combine(uiDeepTemp, "deep-temp-segment-01");
+        uiWin.StageTempRootOverride = uiDeepTemp;
+        var uiDeepServer = CreateUpgradeServer("1.2.10", goodZip);
+        bool uiDeepResult = await uiWin.StartOneClickUpgrade(uiDeepServer);
+        Expect(!uiDeepResult && uiDeepServer.Requests == 0 &&
+            uiWin.TransferText.Text.Contains("仅下载安装包") && uiWin.TransferText.Text.Contains("安装.cmd") &&
+            !uiWin.TransferText.Text.Contains("命名校验失败"),
+            "UI deep TEMP shows manual download guidance with zero HTTP requests");
+        uiWin.StageTempRootOverride = stageTemp;
 
         // 4e. Successful handoff passes staged release + worker flag + exits tray
         StagedRelease handedStaged = null;

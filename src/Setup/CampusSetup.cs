@@ -861,7 +861,14 @@ Install-CampusAutoLogin @Params
                     if (createStartMenu)
                     {
                         table["CreateStartMenuShortcut"] = true;
-                        table["CreateStartMenuUninstallShortcut"] = createStartMenuUninstall.HasValue ? createStartMenuUninstall.Value : true;
+                    }
+                    if (createStartMenuUninstall.HasValue)
+                    {
+                        table["CreateStartMenuUninstallShortcut"] = createStartMenuUninstall.Value;
+                    }
+                    else if (createStartMenu)
+                    {
+                        table["CreateStartMenuUninstallShortcut"] = true;
                     }
                     if (registerTask) table["RegisterTask"] = true;
                     if (startWithWindows) table["StartWithWindows"] = true;
@@ -3917,6 +3924,48 @@ Uninstall-CampusAutoLogin @Params
             catch { return true; }
         }
 
+        private const string SelfCleanStageScript =
+            "$ErrorActionPreference='SilentlyContinue';" +
+            "$rawPid=$env:CAMPUS_STAGE_WAIT_PID;" +
+            "$rawDir=$env:CAMPUS_STAGE_CLEAN_DIR;" +
+            "if([string]::IsNullOrWhiteSpace($rawDir)){exit 0};" +
+            "$p=0;" +
+            "if([int]::TryParse($rawPid,[ref]$p) -and $p -gt 0){" +
+            "for($i=0;$i -lt 100;$i++){if(-not (Get-Process -Id $p -ErrorAction SilentlyContinue)){break};Start-Sleep -Milliseconds 100}};" +
+            "try{$t=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\\','/');$s=[IO.Path]::GetFullPath($rawDir).TrimEnd('\\','/')}catch{exit 0};" +
+            "$par=[IO.Path]::GetDirectoryName($s);" +
+            "$leaf=[IO.Path]::GetFileName($s);" +
+            "if([string]::IsNullOrEmpty($par) -or -not [string]::Equals($par.TrimEnd('\\','/'),$t,[StringComparison]::OrdinalIgnoreCase)){exit 0};" +
+            "if([string]::IsNullOrEmpty($leaf) -or $leaf -cnotmatch '\\AAHU-UpdateStage-[0-9a-f]{32}\\z'){exit 0};" +
+            "function Test-NoReparse([string]$path){try{" +
+            "$full=[IO.Path]::GetFullPath($path).TrimEnd('\\','/');" +
+            "$root=[IO.Path]::GetPathRoot($full);" +
+            "if([string]::IsNullOrEmpty($root)){return $false};" +
+            "$rel=$full.Substring($root.Length).Trim('\\','/');" +
+            "$cur=$root.TrimEnd('\\','/')+'\\';" +
+            "if(-not [string]::IsNullOrEmpty($rel)){" +
+            "foreach($seg in $rel.Split([char[]]@('\\','/'),[StringSplitOptions]::RemoveEmptyEntries)){" +
+            "$cur=[IO.Path]::Combine($cur,$seg);" +
+            "if(([IO.File]::Exists($cur) -or [IO.Directory]::Exists($cur)) -and (([IO.File]::GetAttributes($cur) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){return $false}" +
+            "}};" +
+            "return $true}catch{return $false}};" +
+            "function Clear-Safe([string]$d){" +
+            "if(-not [IO.Directory]::Exists($d)){return};" +
+            "if(-not (Test-NoReparse $d)){return};" +
+            "foreach($f in [IO.Directory]::GetFiles($d)){" +
+            "$a=[IO.File]::GetAttributes($f);" +
+            "if(($a -band [IO.FileAttributes]::ReparsePoint) -eq 0){" +
+            "if(($a -band [IO.FileAttributes]::ReadOnly) -ne 0){[IO.File]::SetAttributes($f,$a -band (-bnot [IO.FileAttributes]::ReadOnly))};" +
+            "[IO.File]::Delete($f)}};" +
+            "foreach($c in [IO.Directory]::GetDirectories($d)){Clear-Safe $c};" +
+            "if((Test-NoReparse $d) -and [IO.Directory]::GetFileSystemEntries($d).Length -eq 0){[IO.Directory]::Delete($d,$false)}};" +
+            "for($i=0;$i -lt 30;$i++){" +
+            "if(-not [IO.Directory]::Exists($s)){break};" +
+            "if(-not (Test-NoReparse $s)){break};" +
+            "Clear-Safe $s;" +
+            "if(-not [IO.Directory]::Exists($s)){break};" +
+            "Start-Sleep -Milliseconds 120}";
+
         internal static bool IsOwnedStageDirectoryPath(string stageDir, string upgradeTarget)
         {
             if (String.IsNullOrWhiteSpace(stageDir)) return false;
@@ -3925,7 +3974,10 @@ Uninstall-CampusAutoLogin @Params
                 string tempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\', '/');
                 string norm = Path.GetFullPath(stageDir).TrimEnd('\\', '/');
                 if (norm.Length <= tempRoot.Length + 1) return false;
-                if (!norm.StartsWith(tempRoot + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+                string parentDir = Path.GetDirectoryName(norm);
+                if (String.IsNullOrEmpty(parentDir) ||
+                    !String.Equals(parentDir.TrimEnd('\\', '/'), tempRoot, StringComparison.OrdinalIgnoreCase))
+                    return false;
                 string leaf = Path.GetFileName(norm);
                 if (String.IsNullOrEmpty(leaf) || !StageLeafPattern.IsMatch(leaf)) return false;
                 if (File.Exists(norm)) return false;
@@ -3939,7 +3991,7 @@ Uninstall-CampusAutoLogin @Params
 
         private static void DeleteUnlockedContents(string dir)
         {
-            if (!Directory.Exists(dir) || IsReparsePoint(dir)) return;
+            if (!Directory.Exists(dir) || HasReparsePointInPath(dir)) return;
             try
             {
                 foreach (string file in Directory.GetFiles(dir))
@@ -3961,17 +4013,12 @@ Uninstall-CampusAutoLogin @Params
                 }
                 try
                 {
-                    if (Directory.GetFileSystemEntries(dir).Length == 0)
+                    if (!HasReparsePointInPath(dir) && Directory.GetFileSystemEntries(dir).Length == 0)
                         Directory.Delete(dir, false);
                 }
                 catch { }
             }
             catch { }
-        }
-
-        private static string PsSingleQuote(string value)
-        {
-            return "'" + (value ?? "").Replace("'", "''") + "'";
         }
 
         internal static string CleanupStageDirectory(string stageDir, string upgradeTarget, string selfExePath)
@@ -3990,18 +4037,7 @@ Uninstall-CampusAutoLogin @Params
                 if (normExe.StartsWith(normStage + "\\", StringComparison.OrdinalIgnoreCase))
                 {
                     int selfPid = Process.GetCurrentProcess().Id;
-                    var psBuilder = new StringBuilder();
-                    psBuilder.Append("$ErrorActionPreference='SilentlyContinue';");
-                    psBuilder.Append("$p=").Append(selfPid.ToString(CultureInfo.InvariantCulture)).Append(";");
-                    psBuilder.Append("for($i=0;$i -lt 100;$i++){if(-not (Get-Process -Id $p -ErrorAction SilentlyContinue)){break};Start-Sleep -Milliseconds 100}");
-                    psBuilder.Append("$s=").Append(PsSingleQuote(normStage)).Append(";");
-                    psBuilder.Append("function Clear-Safe($d){if(-not [IO.Directory]::Exists($d)){return};if(([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return};");
-                    psBuilder.Append("foreach($f in [IO.Directory]::GetFiles($d)){$a=[IO.File]::GetAttributes($f);if(($a -band [IO.FileAttributes]::ReparsePoint) -eq 0){if(($a -band [IO.FileAttributes]::ReadOnly) -ne 0){[IO.File]::SetAttributes($f,$a -band (-bnot [IO.FileAttributes]::ReadOnly))}[IO.File]::Delete($f)}};");
-                    psBuilder.Append("foreach($c in [IO.Directory]::GetDirectories($d)){Clear-Safe $c};");
-                    psBuilder.Append("if([IO.Directory]::GetFileSystemEntries($d).Length -eq 0){[IO.Directory]::Delete($d,$false)}};");
-                    psBuilder.Append("for($i=0;$i -lt 30;$i++){Clear-Safe $s;if(-not [IO.Directory]::Exists($s)){break};Start-Sleep -Milliseconds 120}");
-
-                    string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psBuilder.ToString()));
+                    string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(SelfCleanStageScript));
                     string ps51 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
                     if (File.Exists(ps51))
                     {
@@ -4012,6 +4048,8 @@ Uninstall-CampusAutoLogin @Params
                             psi.UseShellExecute = false;
                             psi.CreateNoWindow = true;
                             psi.WorkingDirectory = Environment.SystemDirectory;
+                            psi.EnvironmentVariables["CAMPUS_STAGE_CLEAN_DIR"] = normStage;
+                            psi.EnvironmentVariables["CAMPUS_STAGE_WAIT_PID"] = selfPid.ToString(CultureInfo.InvariantCulture);
                             Process.Start(psi);
                             return "ScheduledSelfClean";
                         }
@@ -4028,7 +4066,7 @@ Uninstall-CampusAutoLogin @Params
         private readonly SetupOptionsContext options;
         private readonly PackagePrecheckResult precheck;
 
-        private TextBlock HeaderSubtitleText;
+        internal TextBlock HeaderSubtitleText;
         private TextBlock VersionBadgeText;
 
         private Grid ProgressPage;
@@ -4040,6 +4078,7 @@ Uninstall-CampusAutoLogin @Params
         internal TextBlock ProgressPercentText;
         internal TextBlock ProgressStageText;
         internal TextBox ProgressLogBox;
+        internal Border ProgressFooterBar;
         internal Button ProgressCancelButton;
 
         internal Border ErrorBannerCard;
@@ -4192,7 +4231,8 @@ Uninstall-CampusAutoLogin @Params
                 Text = "保留原安装位置、多账号凭据、加密 Wi-Fi 配置、设置与系统入口 · 失败自动无损回滚",
                 FontSize = 12,
                 Foreground = SetupTheme.TextSecondary,
-                Margin = new Thickness(0, 3, 0, 0)
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 12, 0)
             };
             titleStack.Children.Add(HeaderSubtitleText);
             Grid.SetColumn(titleStack, 1);
@@ -4244,8 +4284,11 @@ Uninstall-CampusAutoLogin @Params
             page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            var stack = new StackPanel { Margin = new Thickness(22, 20, 22, 16) };
-            var cardInner = new StackPanel();
+            var cardInner = new Grid();
+            cardInner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cardInner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cardInner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cardInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             ProgressTitleText = new TextBlock
             {
@@ -4255,6 +4298,7 @@ Uninstall-CampusAutoLogin @Params
                 Foreground = SetupTheme.TextPrimary,
                 Margin = new Thickness(0, 0, 0, 12)
             };
+            Grid.SetRow(ProgressTitleText, 0);
             cardInner.Children.Add(ProgressTitleText);
 
             var barGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
@@ -4281,6 +4325,7 @@ Uninstall-CampusAutoLogin @Params
             };
             Grid.SetColumn(ProgressPercentText, 1);
             barGrid.Children.Add(ProgressPercentText);
+            Grid.SetRow(barGrid, 1);
             cardInner.Children.Add(barGrid);
 
             ProgressStageText = new TextBlock
@@ -4291,14 +4336,16 @@ Uninstall-CampusAutoLogin @Params
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 12)
             };
+            Grid.SetRow(ProgressStageText, 2);
             cardInner.Children.Add(ProgressStageText);
 
             ProgressLogBox = new TextBox
             {
                 IsReadOnly = true,
-                Height = 230,
+                MinHeight = 90,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalAlignment = VerticalAlignment.Stretch,
                 Background = SetupTheme.SubtleBg,
                 BorderBrush = SetupTheme.DividerBrush,
                 BorderThickness = new Thickness(1),
@@ -4306,20 +4353,21 @@ Uninstall-CampusAutoLogin @Params
                 FontFamily = SetupTheme.MonoFont,
                 FontSize = 12
             };
+            Grid.SetRow(ProgressLogBox, 3);
             cardInner.Children.Add(ProgressLogBox);
 
-            stack.Children.Add(SetupTheme.CreateCard(cardInner, new Thickness(18, 16, 18, 16), new Thickness(0)));
-            Grid.SetRow(stack, 0);
-            page.Children.Add(stack);
+            var card = SetupTheme.CreateCard(cardInner, new Thickness(18, 16, 18, 16), new Thickness(22, 20, 22, 16));
+            Grid.SetRow(card, 0);
+            page.Children.Add(card);
 
-            var footer = CreateFooterBar();
+            ProgressFooterBar = CreateFooterBar();
             var footerPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             ProgressCancelButton = SetupTheme.CreateButton("取消升级", false, 106);
             ProgressCancelButton.Click += OnProgressCancelClicked;
             footerPanel.Children.Add(ProgressCancelButton);
-            footer.Child = footerPanel;
-            Grid.SetRow(footer, 1);
-            page.Children.Add(footer);
+            ProgressFooterBar.Child = footerPanel;
+            Grid.SetRow(ProgressFooterBar, 1);
+            page.Children.Add(ProgressFooterBar);
 
             return page;
         }
@@ -4849,7 +4897,10 @@ Uninstall-CampusAutoLogin @Params
             sb.AppendLine("版本变更：" + verSummary);
             sb.AppendLine("用户数据：已完整保留多账号 DPAPI 凭据、加密 Wi-Fi 配置、个人设置、连接日志与认证账本");
             sb.AppendLine("桌面快捷方式：" + (plan != null && plan.HasDesktopShortcut ? "已保留并更新" : "保持原状（未启用）"));
-            sb.AppendLine("开始菜单入口：" + (plan != null && plan.HasStartMenuShortcut ? "已保留并更新" : "保持原状（未启用）"));
+            string startMenuSummary = (plan != null && plan.HasStartMenuShortcut)
+                ? "已保留并更新"
+                : ((plan != null && plan.HasStartMenuUninstallShortcut) ? "已保留并更新卸载入口（应用入口保持未启用）" : "保持原状（未启用）");
+            sb.AppendLine("开始菜单入口：" + startMenuSummary);
             sb.AppendLine("系统登录计划任务：" + (res.RegisteredTask ? "已保留并更新" : "保持原状（未启用）"));
             sb.AppendLine("登录 Windows 托盘自启：" + (res.StartedWithWindows ? "已保留并更新" : "保持原状（未启用）"));
             sb.AppendLine("Windows 应用管理注册：" + (plan != null && plan.HasUninstallRegistry ? "已更新版本号" : "保持原状（未注册）"));
@@ -5399,6 +5450,10 @@ Uninstall-CampusAutoLogin @Params
             catch { }
 
             PackagePrecheckResult precheck = PackageGuard.CheckPackage(ctx.PackageRoot);
+            if (ctx.IsSelfTest)
+            {
+                return RunOneClickSelfTest(ctx, precheck);
+            }
             if (!String.IsNullOrWhiteSpace(ctx.AutomateScriptPath))
             {
                 return RunAutomatedOneClickUpgrade(ctx, precheck, exePath);
@@ -5417,6 +5472,67 @@ Uninstall-CampusAutoLogin @Params
             {
                 UpgradeStageGuard.CleanupStageDirectory(ctx.CleanupStageDir, ctx.UpgradeTarget, exePath);
             }
+        }
+
+        private static void MeasureOneClickProgressLayout(
+            OneClickUpgradeWindow win,
+            double width,
+            double height,
+            double fontSize,
+            out double logBottom,
+            out double footerTop,
+            out double logHeight)
+        {
+            win.FontSize = fontSize;
+            var rootContent = win.Content as FrameworkElement;
+            if (rootContent != null)
+            {
+                rootContent.Measure(new Size(width, height));
+                rootContent.Arrange(new Rect(0, 0, width, height));
+                rootContent.UpdateLayout();
+                Point logTopLeft = win.ProgressLogBox.TransformToAncestor(rootContent).Transform(new Point(0, 0));
+                Point footerTopLeft = win.ProgressFooterBar.TransformToAncestor(rootContent).Transform(new Point(0, 0));
+                logHeight = win.ProgressLogBox.ActualHeight;
+                logBottom = logTopLeft.Y + logHeight;
+                footerTop = footerTopLeft.Y;
+            }
+            else
+            {
+                logBottom = 0;
+                footerTop = 0;
+                logHeight = 0;
+            }
+        }
+
+        private static int RunOneClickSelfTest(SetupOptionsContext ctx, PackagePrecheckResult precheck)
+        {
+            var app = new Application();
+            var win = new OneClickUpgradeWindow(ctx, precheck);
+
+            double minLogBottom, minFooterTop, minLogHeight;
+            MeasureOneClickProgressLayout(win, 560, 421, 13.0, out minLogBottom, out minFooterTop, out minLogHeight);
+
+            double hiLogBottom, hiFooterTop, hiLogHeight;
+            MeasureOneClickProgressLayout(win, 560, 421, 19.5, out hiLogBottom, out hiFooterTop, out hiLogHeight);
+
+            var report = new Dictionary<string, object>();
+            report["packageValid"] = precheck.IsValid;
+            report["initialPage"] = win.CurrentPageName;
+            report["headerSubtitleWraps"] = win.HeaderSubtitleText.TextWrapping == TextWrapping.Wrap;
+            report["minSizeLogHeight"] = Math.Round(minLogHeight, 1);
+            report["minSizeLogBottom"] = Math.Round(minLogBottom, 1);
+            report["minSizeFooterTop"] = Math.Round(minFooterTop, 1);
+            report["minSizeLogFitsAboveFooter"] = minLogHeight >= 90.0 && minLogBottom <= minFooterTop;
+            report["highDpiLogHeight"] = Math.Round(hiLogHeight, 1);
+            report["highDpiLogBottom"] = Math.Round(hiLogBottom, 1);
+            report["highDpiFooterTop"] = Math.Round(hiFooterTop, 1);
+            report["highDpiLogFitsAboveFooter"] = hiLogHeight >= 90.0 && hiLogBottom <= hiFooterTop;
+
+            if (!String.IsNullOrWhiteSpace(ctx.SelfTestReportPath))
+            {
+                File.WriteAllText(ctx.SelfTestReportPath, new JavaScriptSerializer().Serialize(report), new UTF8Encoding(false));
+            }
+            return precheck.IsValid ? 0 : precheck.ExitCode;
         }
 
         private static int RunAutomatedOneClickUpgrade(SetupOptionsContext ctx, PackagePrecheckResult precheck, string exePath)
