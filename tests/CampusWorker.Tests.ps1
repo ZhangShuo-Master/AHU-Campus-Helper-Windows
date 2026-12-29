@@ -144,6 +144,8 @@ try {
         '{"schemaVersion":1,"worker":{"autoEnableWifiDelaySeconds":1.5}}',
         '{"schemaVersion":1,"worker":{"autoEnableWifiDelaySeconds":null}}',
         '{"schemaVersion":1,"worker":{"checkIntervalSeconds":14}}',
+        '{"schemaVersion":1,"worker":{"checkIntervalSeconds":3601}}',
+        '{"schemaVersion":1,"worker":{"wiredBroadbandCheckSeconds":601}}',
         '{"schemaVersion":1,"worker":{"retryBaseSeconds":60,"retryMaxSeconds":30}}',
         '{"schemaVersion":1,"worker":{"requestTimeoutSeconds":0}}',
         '{"schemaVersion":1,"worker":{"requestTimeoutSeconds":61}}',
@@ -157,6 +159,20 @@ try {
         Assert-Equal ('valid autoEnableWifiDelaySeconds ' + $validDelay) 'Valid' $parsedDelay.State
         Assert-Equal ('parsed autoEnableWifiDelaySeconds ' + $validDelay) $validDelay $parsedDelay.Worker.autoEnableWifiDelaySeconds
     }
+    foreach ($validCheckInterval in @(15, 30, 120, 600, 3600)) {
+        [IO.File]::WriteAllText($configPath, ('{{"schemaVersion":1,"worker":{{"checkIntervalSeconds":{0}}}}}' -f $validCheckInterval), [Text.UTF8Encoding]::new($false))
+        $parsedCheckInterval = Get-CampusConfig $configPath
+        Assert-Equal ('valid checkIntervalSeconds ' + $validCheckInterval) 'Valid' $parsedCheckInterval.State
+        Assert-Equal ('parsed checkIntervalSeconds ' + $validCheckInterval) $validCheckInterval $parsedCheckInterval.Worker.checkIntervalSeconds
+        if ($validCheckInterval -eq 3600) {
+            Assert-Equal 'checkIntervalSeconds 3600 resolves custom preset' 'custom' $parsedCheckInterval.Worker.intervalPreset
+        }
+    }
+    $presetsCheck = Get-CampusIntervalPresets
+    Assert-Equal 'powerSaving preset checkIntervalSeconds unchanged' 120 $presetsCheck.powerSaving.checkIntervalSeconds
+    Assert-Equal 'balanced preset checkIntervalSeconds unchanged' 30 $presetsCheck.balanced.checkIntervalSeconds
+    Assert-Equal 'fast preset checkIntervalSeconds unchanged' 15 $presetsCheck.fast.checkIntervalSeconds
+    Assert-Equal 'default checkIntervalSeconds unchanged' 30 (New-DefaultCampusConfig).Worker.checkIntervalSeconds
     foreach ($text in $invalidConfigs) {
         [IO.File]::WriteAllText($configPath, $text, [Text.UTF8Encoding]::new($false))
         Assert-Equal ('invalid config rejected: ' + $text) 'Invalid' (Get-CampusConfig $configPath).State
@@ -3442,11 +3458,13 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
         Assert-Equal ('R6 ' + $qCase.Name + ' expected nextCheckElapsedMs') $qCase.ExpectNext $wsQ.nextCheckElapsedMs
     }
 
-    # R26 (P1-B): Co-tick Config hot-reload (shorten 120->15 at 14s and 3.5s; lengthen 15->120 at 3.5s) + Detect preserves hot-reloaded schedule
+    # R26 (P1-B): Co-tick Config hot-reload (shorten 120->15 at 14s and 3.5s; lengthen 15->120 at 3.5s; lengthen 15->3600 and shorten 3600->15) + Detect preserves hot-reloaded schedule
     foreach ($hrCase in @(
         @{ Name = 'shorten-at-14000'; StartSec = 120; NewSec = 15; AtMs = 14000L; ExpectSchool = '0,14000,15000,30000,45000,60000,75000,90000'; ExpectNext = 105000L }
         @{ Name = 'shorten-at-3500'; StartSec = 120; NewSec = 15; AtMs = 3500L; ExpectSchool = '0,3500,15000,30000,45000,60000,75000,90000'; ExpectNext = 105000L }
         @{ Name = 'lengthen-at-3500'; StartSec = 15; NewSec = 120; AtMs = 3500L; ExpectSchool = '0,3500'; ExpectNext = 120000L }
+        @{ Name = 'lengthen-to-3600'; StartSec = 15; NewSec = 3600; AtMs = 3500L; ExpectSchool = '0,3500'; ExpectNext = 3600000L }
+        @{ Name = 'shorten-from-3600'; StartSec = 3600; NewSec = 15; AtMs = 14000L; ExpectSchool = '0,14000,15000,30000,45000,60000,75000,90000'; ExpectNext = 105000L }
     )) {
         $state = New-WorkerState ('reg-r6-hotreload-detect-' + $hrCase.Name)
         [IO.File]::WriteAllText($state.ConfigPath, ('{{"schemaVersion":1,"worker":{{"enabled":true,"intervalPreset":"custom","wifiRadioCheckSeconds":90,"wifiConnectCheckSeconds":90,"wiredBroadbandCheckSeconds":90,"checkIntervalSeconds":{0},"internetCheckSeconds":180,"networkChangeDebounceSeconds":2.5}}}}' -f $hrCase.StartSec), [Text.UTF8Encoding]::new($false))
@@ -3692,6 +3710,38 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
     Assert-Equal 'R6 default wait silent Down+Config+Detect ACKed immediately' $true ($dw2.AckMs -ge 0 -and $dw2.AckMs -lt 700)
     Assert-Equal 'R6 default wait silent Down+Config+Detect connects at ~2s radio poll' $true ($dwWlan2.RequestCount -eq 1 -and $dw2.FirstMs -ge 1500 -and $dw2.FirstMs -lt 2700)
     Assert-Equal 'R6 default wait silent Down+Config+Detect uses hot-reloaded 15s campus interval' $true ($wsDw2.nextCheckElapsedMs -ge 15000 -and $wsDw2.nextCheckElapsedMs -lt 18500)
+
+    # 3600s (1 hour) checkIntervalSeconds full-cycle scheduling without truncation or overflow
+    $state3600 = New-WorkerState 'check-interval-3600-schedule'
+    [IO.File]::WriteAllText($state3600.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","wifiRadioCheckSeconds":300,"wifiConnectCheckSeconds":300,"wiredBroadbandCheckSeconds":600,"checkIntervalSeconds":3600,"internetCheckSeconds":3600,"networkChangeDebounceSeconds":2.5}}', [Text.UTF8Encoding]::new($false))
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $ctx3600 = @{
+        Clock = [DateTime]::UtcNow; Elapsed = [long]0; Zero = 0; FirstNext = -1L
+        PrevS = (& $getStatusCount); S = [Collections.Generic.List[long]]::new()
+    }
+    $sample3600 = { $ns = & $getStatusCount; while ($ctx3600.PrevS -lt $ns) { $ctx3600.S.Add($ctx3600.Elapsed); $ctx3600.PrevS++ } }
+    $null = Start-CampusWorker -ConfigPath $state3600.ConfigPath -CredentialPath $state3600.CredentialPath `
+        -RecordPath $state3600.RecordPath -StatePath $state3600.StatePath -RouteProvider $script:provider -HttpClient $script:client `
+        -WlanReconnector $diagWlan -MutexName $state3600.MutexName -MaxIterations 2 -IdlePollStepMs 10000 `
+        -WaitForSignal {
+            param($Ms)
+            if ($Ms -le 0) { $ctx3600.Zero++ }
+            & $sample3600
+            if ($ctx3600.FirstNext -lt 0 -and [IO.File]::Exists($state3600.StatePath)) {
+                $ctx3600.FirstNext = (Read-WorkerState $state3600).nextCheckElapsedMs
+            }
+            $ctx3600.Clock = $ctx3600.Clock.AddMilliseconds($Ms)
+            $ctx3600.Elapsed += $Ms
+            return $null
+        } `
+        -StopRequested { $ctx3600.Elapsed -gt 3700000L } -Now { $ctx3600.Clock } -ElapsedMilliseconds { $ctx3600.Elapsed } -Jitter { 1 }
+    & $sample3600
+    $ws3600 = Read-WorkerState $state3600
+    Assert-Equal '3600s checkIntervalSeconds first nextCheckElapsedMs is exact 3600000ms' 3600000 $ctx3600.FirstNext
+    Assert-Equal '3600s checkIntervalSeconds school polls fire at 0ms and 3600000ms' '0,3600000' (& $joinMs $ctx3600.S)
+    Assert-Equal '3600s checkIntervalSeconds second nextCheckElapsedMs is exact 7200000ms' 7200000 $ws3600.nextCheckElapsedMs
+    Assert-Equal '3600s checkIntervalSeconds zero nonpositive waits' 0 $ctx3600.Zero
 
     Write-Output ("Checks: {0}; failures: {1}" -f $script:checks, $script:failures)
     if ($script:failures -gt 0) { exit 1 }

@@ -378,7 +378,17 @@ namespace AHU.CampusNetwork.Tray
                 var intervals = new IntervalsWindow(root);
                 var settings = new SettingsWindow(root, false);
                 var credentials = new CredentialWindow(root);
-                bool valid = File.Exists(Path.Combine(root, "Worker.ps1")) && File.Exists(Path.Combine(root, "CampusConfig.psm1")) && intervals.Controls.Count == 17;
+                string selfBadKey;
+                intervals.Controls["checkIntervalSeconds"].Text = "14";
+                string selfCampusLowErr = IntervalsWindow.Save(root, intervals.SelectedPreset, intervals.Controls, null, out selfBadKey);
+                bool selfCampusLowOk = selfCampusLowErr != null && selfCampusLowErr.Contains("15 到 3600") && selfBadKey == "checkIntervalSeconds";
+                intervals.Controls["checkIntervalSeconds"].Text = "3601";
+                string selfCampusHighErr = IntervalsWindow.Save(root, intervals.SelectedPreset, intervals.Controls, null, out selfBadKey);
+                bool selfCampusHighOk = selfCampusHighErr != null && selfCampusHighErr.Contains("15 到 3600") && selfBadKey == "checkIntervalSeconds";
+                intervals.Controls["checkIntervalSeconds"].Text = "3600";
+                bool selfCampusCustomOk = intervals.SelectedPreset == "custom" && intervals.PresetButtons["custom"].IsChecked == true;
+                bool valid = File.Exists(Path.Combine(root, "Worker.ps1")) && File.Exists(Path.Combine(root, "CampusConfig.psm1")) &&
+                    intervals.Controls.Count == 17 && selfCampusLowOk && selfCampusHighOk && selfCampusCustomOk;
                 int reportIndex = FindArgIndex(args, "-ReportPath");
                 if (reportIndex >= 0 && reportIndex + 1 < args.Length)
                     File.WriteAllText(args[reportIndex + 1], new JavaScriptSerializer().Serialize(new Dictionary<string, object>
@@ -691,6 +701,13 @@ namespace AHU.CampusNetwork.Tray
                 // Validation checks (out-of-range + ordering + bad debounce + invalid delay) preserve disk file
                 string cfgBeforeIvErr = ReadTextShared(configPath);
                 string badIvKey;
+                ivWin.Controls["checkIntervalSeconds"].Text = "14";
+                string campusLowBadKey;
+                string campusLowErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out campusLowBadKey);
+                ivWin.Controls["checkIntervalSeconds"].Text = "3601";
+                string campusHighBadKey;
+                string campusHighErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out campusHighBadKey);
+                ivWin.Controls["checkIntervalSeconds"].Text = "30";
                 ivWin.Controls["requestTimeoutSeconds"].Text = "2";
                 string reqLowErr = IntervalsWindow.Save(root, ivWin.SelectedPreset, ivWin.Controls, null, out badIvKey);
                 ivWin.Controls["requestTimeoutSeconds"].Text = "10";
@@ -721,6 +738,8 @@ namespace AHU.CampusNetwork.Tray
 
                 results["retryOrderRejectedChinese"] = authOrderErr != null && authOrderErr.Contains("不能小于");
                 results["intervalsValidationChinese"] =
+                    campusLowErr != null && campusLowErr.Contains("15 到 3600") && campusLowBadKey == "checkIntervalSeconds" &&
+                    campusHighErr != null && campusHighErr.Contains("15 到 3600") && campusHighBadKey == "checkIntervalSeconds" &&
                     reqLowErr != null && reqLowErr.Contains("3 到 60") &&
                     pollHighErr != null && pollHighErr.Contains("1 到 10") &&
                     wifiOrderErr != null && wifiOrderErr.Contains("不能小于") &&
@@ -730,6 +749,28 @@ namespace AHU.CampusNetwork.Tray
                     hbLowErr != null && hbLowErr.Contains("5 到 60") &&
                     uiLowErr != null && uiLowErr.Contains("2 到 60") &&
                     cfgBeforeIvErr == ReadTextShared(configPath);
+
+                // Custom checkIntervalSeconds = 3600 switches to custom, saves cleanly, and reloads accurately
+                var iv3600 = new IntervalsWindow(root);
+                iv3600.SelectPreset("balanced");
+                iv3600.Controls["checkIntervalSeconds"].Text = "3600";
+                bool iv3600SwitchedCustom = iv3600.SelectedPreset == "custom" && iv3600.PresetButtons["custom"].IsChecked == true;
+                string iv3600BadKey;
+                string iv3600SaveErr = IntervalsWindow.Save(root, iv3600.SelectedPreset, iv3600.Controls, null, out iv3600BadKey);
+                var iv3600SavedDict = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
+                var iv3600SavedWorker = iv3600SavedDict["worker"] as Dictionary<string, object>;
+                var iv3600Reloaded = new IntervalsWindow(root);
+                var st3600 = new SettingsWindow(root, false);
+                results["intervalsCheckInterval3600"] =
+                    iv3600SwitchedCustom &&
+                    iv3600SaveErr == null &&
+                    iv3600SavedWorker != null &&
+                    Convert.ToInt32(iv3600SavedWorker["checkIntervalSeconds"]) == 3600 &&
+                    Convert.ToString(iv3600SavedWorker["intervalPreset"]) == "custom" &&
+                    iv3600Reloaded.SelectedPreset == "custom" &&
+                    iv3600Reloaded.Controls["checkIntervalSeconds"].Text == "3600" &&
+                    st3600.IntervalsSummaryText.Text.Contains("校园网 3600 秒");
+                File.WriteAllText(configPath, cfgBeforeIvErr, new UTF8Encoding(false));
 
                 // Cross-page non-overwrite: open both windows, save Intervals, then save Settings, then save Intervals again
                 var concurrentSettings = new SettingsWindow(root, false);
@@ -5058,7 +5099,7 @@ namespace AHU.CampusNetwork.Tray
             var campusStack = new StackPanel();
             campusStack.Children.Add(UiTheme.CreateSectionTitle("校园网检测"));
             addIntervalRow(campusStack, "checkIntervalSeconds", "校园网认证状态检测间隔",
-                "检查学校认证页是否在线的常规周期（15–600 秒）",
+                "检查学校认证页是否在线的常规周期（15–3600 秒）",
                 ReadIntOrDefault(worker, "checkIntervalSeconds", BalancedPreset.CampusAuth).ToString(CultureInfo.InvariantCulture), true);
             addIntervalRow(campusStack, "internetCheckSeconds", "互联网连通性检测间隔",
                 "网络稳定时复核外网连通性的周期，减少多余请求（30–3600 秒）",
@@ -5435,7 +5476,7 @@ namespace AHU.CampusNetwork.Tray
                 err = ValidateInt(controls, legacyUntouched, "wiredBroadbandCheckSeconds", "有线及宽带检测间隔", 5, 600, 5, 600, out wiredBroadband);
                 if (err != null) { invalidKey = "wiredBroadbandCheckSeconds"; return err; }
 
-                err = ValidateInt(controls, legacyUntouched, "checkIntervalSeconds", "校园网认证状态检测间隔", 15, 600, 15, 600, out campusAuth);
+                err = ValidateInt(controls, legacyUntouched, "checkIntervalSeconds", "校园网认证状态检测间隔", 15, 3600, 15, 3600, out campusAuth);
                 if (err != null) { invalidKey = "checkIntervalSeconds"; return err; }
 
                 err = ValidateInt(controls, legacyUntouched, "internetCheckSeconds", "互联网连通性检测间隔", 30, 3600, 30, 3600, out internetCheck);

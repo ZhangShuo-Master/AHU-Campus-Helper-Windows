@@ -113,6 +113,7 @@ try {
     Assert-Equal 'intervals window structure and 17 controls' $true $ui.intervalsWindowStructure
     Assert-Equal 'intervals presets, edit-to-custom, and restore defaults' $true $ui.intervalsPresetsAndRestoreDefaults
     Assert-Equal 'intervals validation in Chinese and preserves file' $true $ui.intervalsValidationChinese
+    Assert-Equal 'intervals custom checkIntervalSeconds 3600 saves and reloads' $true $ui.intervalsCheckInterval3600
     Assert-Equal 'cross-page Settings and Intervals saves never overwrite each other' $true $ui.crossPageNonOverwrite
     Assert-Equal 'intervals cancel preserves config file' $true $ui.intervalsCancelPreservesFile
     Assert-Equal 'settings unknown top-level field preserved' $true $ui.unknownFieldPreserved
@@ -5367,6 +5368,21 @@ public sealed class RealWv2Seeder4K : Form {
         $env:CAMPUS_INSTALL_MOCK_FAULT_STAGE = $null
         Reset-CampusInstallTestHooks
     }
+
+    # Verify CampusInstall Test-CampusConfigContentOwned accepts checkIntervalSeconds 15..3600 and rejects 14/3601
+    $cfgBoundsDir = Join-Path $testRoot 'cfg-bounds'
+    New-Item -ItemType Directory -Path $cfgBoundsDir -Force | Out-Null
+    $cfgBoundsFile = Join-Path $cfgBoundsDir 'config.json'
+    foreach ($validSec in @(15, 600, 3600)) {
+        [IO.File]::WriteAllText($cfgBoundsFile, ('{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","checkIntervalSeconds":' + $validSec + '}}'), [Text.UTF8Encoding]::new($false))
+        Assert-Equal ('CampusInstall config validation accepts checkIntervalSeconds ' + $validSec) $true (Test-CampusConfigContentOwned -FilePath $cfgBoundsFile)
+    }
+    foreach ($invalidSec in @(14, 3601)) {
+        [IO.File]::WriteAllText($cfgBoundsFile, ('{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","checkIntervalSeconds":' + $invalidSec + '}}'), [Text.UTF8Encoding]::new($false))
+        Assert-Equal ('CampusInstall config validation rejects checkIntervalSeconds ' + $invalidSec) $false (Test-CampusConfigContentOwned -FilePath $cfgBoundsFile)
+    }
+    [IO.File]::WriteAllText($cfgBoundsFile, '{"schemaVersion":1,"worker":{"enabled":true,"wiredBroadbandCheckSeconds":601}}', [Text.UTF8Encoding]::new($false))
+    Assert-Equal 'CampusInstall config validation still rejects wiredBroadbandCheckSeconds 601' $false (Test-CampusConfigContentOwned -FilePath $cfgBoundsFile)
 
     Assert-Equal 'tray build artifact exists' $true ([IO.File]::Exists((Join-Path $repoRoot 'src\Tray\CampusTray.exe')))
     Write-Output ("Checks: {0}; failures: {1}" -f $script:checks, $script:failures)
