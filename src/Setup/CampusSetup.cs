@@ -9,6 +9,7 @@ using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -239,12 +240,34 @@ namespace AHU.CampusNetwork.Setup
         public string UninstallRegistryStatus;
         public bool RegisteredTask;
         public bool StartedWithWindows;
+        public bool HadTrayRunning;
+        public bool HadWorkerRunning;
         public string[] PreservedNotices;
 
         public InstallExecutionOutcome()
         {
             PreservedNotices = new string[0];
         }
+    }
+
+    internal sealed class UpgradeTargetPlanInfo
+    {
+        public bool CanUpgrade;
+        public string Code;
+        public string Reason;
+        public string NormalizedRoot;
+        public string TaskName;
+        public string RunValueName;
+        public string UninstallKeyName;
+        public string ManifestVersion;
+        public string BinaryVersion;
+        public string AppVersion;
+        public bool HasDesktopShortcut;
+        public bool HasStartMenuShortcut;
+        public bool HasStartMenuUninstallShortcut;
+        public bool HasLoginTask;
+        public bool HasRunStartup;
+        public bool HasUninstallRegistry;
     }
 
     public sealed class WizardProgressBridge
@@ -381,6 +404,16 @@ namespace AHU.CampusNetwork.Setup
         public string SelfTestReportPath;
         public bool IsSelfTest;
         public string AutomateScriptPath;
+        public bool IsOneClickUpgrade;
+        public string UpgradeTarget;
+        public string ExpectedVersion;
+        public int WaitPid;
+        public long WaitProcessStartTicks;
+        public bool HasRestoreWorkerRunning;
+        public bool RestoreWorkerRunning;
+        public bool PreserveExistingSystemEntries;
+        public string CleanupStageDir;
+        public bool ShowWindowAfterUpgrade;
     }
 
     internal static class PackageGuard
@@ -784,7 +817,11 @@ namespace AHU.CampusNetwork.Setup
             bool syncSystemEntries,
             string desktopDir,
             string startMenuDir,
-            WizardProgressBridge progressBridge)
+            WizardProgressBridge progressBridge,
+            string uninstallKeyName = null,
+            string appVersion = null,
+            bool? createStartMenuUninstall = null,
+            bool restoreRunningOnFailure = true)
         {
             var outcome = new InstallExecutionOutcome();
             using (Runspace rs = CreateModuleRunspace(payloadRoot))
@@ -811,6 +848,9 @@ Install-CampusAutoLogin @Params
                     table["PackageRoot"] = packageRoot;
                     table["TaskName"] = taskName;
                     table["RunValueName"] = runValueName;
+                    if (!String.IsNullOrWhiteSpace(uninstallKeyName)) table["UninstallKeyName"] = uninstallKeyName;
+                    if (!String.IsNullOrWhiteSpace(appVersion)) table["AppVersion"] = appVersion;
+                    table["RestoreRunningOnFailure"] = restoreRunningOnFailure;
                     if (!String.IsNullOrWhiteSpace(migrateFromRoot))
                     {
                         table["MigrateFrom"] = migrateFromRoot;
@@ -821,7 +861,7 @@ Install-CampusAutoLogin @Params
                     if (createStartMenu)
                     {
                         table["CreateStartMenuShortcut"] = true;
-                        table["CreateStartMenuUninstallShortcut"] = true;
+                        table["CreateStartMenuUninstallShortcut"] = createStartMenuUninstall.HasValue ? createStartMenuUninstall.Value : true;
                     }
                     if (registerTask) table["RegisterTask"] = true;
                     if (startWithWindows) table["StartWithWindows"] = true;
@@ -857,6 +897,8 @@ Install-CampusAutoLogin @Params
                         outcome.UninstallRegistryStatus = GetPropString(res, "UninstallRegistryStatus");
                         outcome.RegisteredTask = registerTask;
                         outcome.StartedWithWindows = startWithWindows;
+                        outcome.HadTrayRunning = GetPropBool(res, "HadTrayRunning");
+                        outcome.HadWorkerRunning = GetPropBool(res, "HadWorkerRunning");
 
                         PSPropertyInfo noticesProp = res != null ? res.Properties["PreservedNotices"] : null;
                         if (noticesProp != null && noticesProp.Value is IEnumerable && !(noticesProp.Value is string))
@@ -881,6 +923,57 @@ Install-CampusAutoLogin @Params
                         return outcome;
                     }
                 }
+            }
+        }
+
+        internal static UpgradeTargetPlanInfo QueryUpgradeTargetPlan(
+            string payloadRoot,
+            string targetRoot,
+            string taskName,
+            string runValueName,
+            string uninstallKeyName,
+            string desktopDir,
+            string startMenuDir)
+        {
+            var plan = new UpgradeTargetPlanInfo();
+            using (Runspace rs = CreateModuleRunspace(payloadRoot))
+            using (PowerShell ps = PowerShell.Create())
+            {
+                ps.Runspace = rs;
+                ps.AddCommand("Get-CampusUpgradeTargetPlan")
+                    .AddParameter("RootPath", targetRoot ?? "");
+                if (!String.IsNullOrWhiteSpace(taskName)) ps.AddParameter("TaskName", taskName);
+                if (!String.IsNullOrWhiteSpace(runValueName)) ps.AddParameter("RunValueName", runValueName);
+                if (!String.IsNullOrWhiteSpace(uninstallKeyName)) ps.AddParameter("UninstallKeyName", uninstallKeyName);
+                if (!String.IsNullOrWhiteSpace(desktopDir)) ps.AddParameter("DesktopDirectory", desktopDir);
+                if (!String.IsNullOrWhiteSpace(startMenuDir)) ps.AddParameter("StartMenuDirectory", startMenuDir);
+
+                var col = ps.Invoke();
+                if (ps.HadErrors || col == null || col.Count == 0 || col[0] == null)
+                {
+                    plan.CanUpgrade = false;
+                    plan.Code = "INVALID_PARAMETER_OR_CONFLICT";
+                    plan.Reason = ps.Streams.Error.Count > 0 ? ps.Streams.Error[0].ToString() : "无法核验待升级目标目录。";
+                    return plan;
+                }
+                PSObject obj = col[0];
+                plan.CanUpgrade = GetPropBool(obj, "CanUpgrade");
+                plan.Code = GetPropString(obj, "Code");
+                plan.Reason = GetPropString(obj, "Reason");
+                plan.NormalizedRoot = GetPropString(obj, "NormalizedRoot");
+                plan.TaskName = GetPropString(obj, "TaskName");
+                plan.RunValueName = GetPropString(obj, "RunValueName");
+                plan.UninstallKeyName = GetPropString(obj, "UninstallKeyName");
+                plan.ManifestVersion = GetPropString(obj, "ManifestVersion");
+                plan.BinaryVersion = GetPropString(obj, "BinaryVersion");
+                plan.AppVersion = GetPropString(obj, "AppVersion");
+                plan.HasDesktopShortcut = GetPropBool(obj, "HasDesktopShortcut");
+                plan.HasStartMenuShortcut = GetPropBool(obj, "HasStartMenuShortcut");
+                plan.HasStartMenuUninstallShortcut = GetPropBool(obj, "HasStartMenuUninstallShortcut");
+                plan.HasLoginTask = GetPropBool(obj, "HasLoginTask");
+                plan.HasRunStartup = GetPropBool(obj, "HasRunStartup");
+                plan.HasUninstallRegistry = GetPropBool(obj, "HasUninstallRegistry");
+                return plan;
             }
         }
 
@@ -3737,6 +3830,1107 @@ Uninstall-CampusAutoLogin @Params
         }
     }
 
+    internal static class UpgradeStageGuard
+    {
+        private static readonly Regex SemVerPattern = new Regex(@"\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z", RegexOptions.Compiled);
+        private static readonly Regex StageLeafPattern = new Regex(@"\AAHU-UpdateStage-[0-9a-f]{32}\z", RegexOptions.Compiled);
+
+        internal static bool IsReparsePoint(string path)
+        {
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path)) return false;
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch { return true; }
+        }
+
+        internal static bool HasReparsePointInPath(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path)) return true;
+            try
+            {
+                string full = Path.GetFullPath(path).TrimEnd('\\', '/');
+                string rootPart = Path.GetPathRoot(full);
+                if (String.IsNullOrEmpty(rootPart)) return true;
+                string rel = full.Substring(rootPart.Length).Trim('\\', '/');
+                string current = rootPart.TrimEnd('\\', '/') + "\\";
+                if (!String.IsNullOrEmpty(rel))
+                {
+                    string[] segments = rel.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < segments.Length; i++)
+                    {
+                        current = Path.Combine(current, segments[i]);
+                        if (File.Exists(current) || Directory.Exists(current))
+                        {
+                            if (IsReparsePoint(current)) return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            catch { return true; }
+        }
+
+        internal static Version TryParseSemVer(string text)
+        {
+            string s = (text ?? "").Trim();
+            if (!SemVerPattern.IsMatch(s)) return null;
+            Version v;
+            return Version.TryParse(s, out v) ? v : null;
+        }
+
+        internal static Version ReadBinaryReleaseVersion(string exePath)
+        {
+            if (String.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath) || IsReparsePoint(exePath)) return null;
+            try
+            {
+                using (var fs = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length < 256 || fs.Length > 64L * 1024 * 1024) return null;
+                    using (var br = new BinaryReader(fs, Encoding.ASCII, true))
+                    {
+                        if (br.ReadUInt16() != 0x5A4D) return null;
+                        fs.Seek(0x3C, SeekOrigin.Begin);
+                        int peOffset = br.ReadInt32();
+                        if (peOffset < 0x40 || peOffset > fs.Length - 248) return null;
+                        fs.Seek(peOffset, SeekOrigin.Begin);
+                        if (br.ReadUInt32() != 0x00004550) return null;
+                    }
+                }
+                return TryParseSemVer(FileVersionInfo.GetVersionInfo(exePath).ProductVersion);
+            }
+            catch { return null; }
+        }
+
+        private static bool PathsOverlap(string a, string b)
+        {
+            if (String.IsNullOrWhiteSpace(a) || String.IsNullOrWhiteSpace(b)) return false;
+            try
+            {
+                string na = Path.GetFullPath(a).TrimEnd('\\', '/');
+                string nb = Path.GetFullPath(b).TrimEnd('\\', '/');
+                return String.Equals(na, nb, StringComparison.OrdinalIgnoreCase) ||
+                    na.StartsWith(nb + "\\", StringComparison.OrdinalIgnoreCase) ||
+                    nb.StartsWith(na + "\\", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return true; }
+        }
+
+        internal static bool IsOwnedStageDirectoryPath(string stageDir, string upgradeTarget)
+        {
+            if (String.IsNullOrWhiteSpace(stageDir)) return false;
+            try
+            {
+                string tempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\', '/');
+                string norm = Path.GetFullPath(stageDir).TrimEnd('\\', '/');
+                if (norm.Length <= tempRoot.Length + 1) return false;
+                if (!norm.StartsWith(tempRoot + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+                string leaf = Path.GetFileName(norm);
+                if (String.IsNullOrEmpty(leaf) || !StageLeafPattern.IsMatch(leaf)) return false;
+                if (File.Exists(norm)) return false;
+                if (Directory.Exists(norm) && IsReparsePoint(norm)) return false;
+                if (HasReparsePointInPath(norm)) return false;
+                if (!String.IsNullOrWhiteSpace(upgradeTarget) && PathsOverlap(norm, upgradeTarget)) return false;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static void DeleteUnlockedContents(string dir)
+        {
+            if (!Directory.Exists(dir) || IsReparsePoint(dir)) return;
+            try
+            {
+                foreach (string file in Directory.GetFiles(dir))
+                {
+                    if (IsReparsePoint(file)) continue;
+                    try
+                    {
+                        FileAttributes attrs = File.GetAttributes(file);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                        File.Delete(file);
+                    }
+                    catch { }
+                }
+                foreach (string sub in Directory.GetDirectories(dir))
+                {
+                    if (IsReparsePoint(sub)) continue;
+                    DeleteUnlockedContents(sub);
+                }
+                try
+                {
+                    if (Directory.GetFileSystemEntries(dir).Length == 0)
+                        Directory.Delete(dir, false);
+                }
+                catch { }
+            }
+            catch { }
+        }
+
+        private static string PsSingleQuote(string value)
+        {
+            return "'" + (value ?? "").Replace("'", "''") + "'";
+        }
+
+        internal static string CleanupStageDirectory(string stageDir, string upgradeTarget, string selfExePath)
+        {
+            if (String.IsNullOrWhiteSpace(stageDir)) return "NotRequested";
+            if (!IsOwnedStageDirectoryPath(stageDir, upgradeTarget)) return "SkippedUnowned";
+            string normStage = Path.GetFullPath(stageDir).TrimEnd('\\', '/');
+            if (!Directory.Exists(normStage)) return "Cleaned";
+
+            DeleteUnlockedContents(normStage);
+            if (!Directory.Exists(normStage)) return "Cleaned";
+
+            if (!String.IsNullOrWhiteSpace(selfExePath))
+            {
+                string normExe = Path.GetFullPath(selfExePath);
+                if (normExe.StartsWith(normStage + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    int selfPid = Process.GetCurrentProcess().Id;
+                    var psBuilder = new StringBuilder();
+                    psBuilder.Append("$ErrorActionPreference='SilentlyContinue';");
+                    psBuilder.Append("$p=").Append(selfPid.ToString(CultureInfo.InvariantCulture)).Append(";");
+                    psBuilder.Append("for($i=0;$i -lt 100;$i++){if(-not (Get-Process -Id $p -ErrorAction SilentlyContinue)){break};Start-Sleep -Milliseconds 100}");
+                    psBuilder.Append("$s=").Append(PsSingleQuote(normStage)).Append(";");
+                    psBuilder.Append("function Clear-Safe($d){if(-not [IO.Directory]::Exists($d)){return};if(([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return};");
+                    psBuilder.Append("foreach($f in [IO.Directory]::GetFiles($d)){$a=[IO.File]::GetAttributes($f);if(($a -band [IO.FileAttributes]::ReparsePoint) -eq 0){if(($a -band [IO.FileAttributes]::ReadOnly) -ne 0){[IO.File]::SetAttributes($f,$a -band (-bnot [IO.FileAttributes]::ReadOnly))}[IO.File]::Delete($f)}};");
+                    psBuilder.Append("foreach($c in [IO.Directory]::GetDirectories($d)){Clear-Safe $c};");
+                    psBuilder.Append("if([IO.Directory]::GetFileSystemEntries($d).Length -eq 0){[IO.Directory]::Delete($d,$false)}};");
+                    psBuilder.Append("for($i=0;$i -lt 30;$i++){Clear-Safe $s;if(-not [IO.Directory]::Exists($s)){break};Start-Sleep -Milliseconds 120}");
+
+                    string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psBuilder.ToString()));
+                    string ps51 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+                    if (File.Exists(ps51))
+                    {
+                        try
+                        {
+                            PowerShellInstallBridge.SanitizePs51ModulePath();
+                            var psi = new ProcessStartInfo(ps51, "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + encoded);
+                            psi.UseShellExecute = false;
+                            psi.CreateNoWindow = true;
+                            psi.WorkingDirectory = Environment.SystemDirectory;
+                            Process.Start(psi);
+                            return "ScheduledSelfClean";
+                        }
+                        catch { }
+                    }
+                }
+            }
+            return Directory.Exists(normStage) ? "PartialCleanup" : "Cleaned";
+        }
+    }
+
+    internal sealed class OneClickUpgradeWindow : Window
+    {
+        private readonly SetupOptionsContext options;
+        private readonly PackagePrecheckResult precheck;
+
+        private TextBlock HeaderSubtitleText;
+        private TextBlock VersionBadgeText;
+
+        private Grid ProgressPage;
+        private Grid ErrorPage;
+        private Grid FinishPage;
+
+        internal TextBlock ProgressTitleText;
+        internal ProgressBar UpgradeProgressBar;
+        internal TextBlock ProgressPercentText;
+        internal TextBlock ProgressStageText;
+        internal TextBox ProgressLogBox;
+        internal Button ProgressCancelButton;
+
+        internal Border ErrorBannerCard;
+        internal TextBlock ErrorHeadlineText;
+        internal TextBlock ErrorCodeBadgeText;
+        internal TextBox ErrorDetailBox;
+        internal CheckBox RestoreOldTrayCheckBox;
+        internal Button RetryUpgradeButton;
+        internal Button ErrorCloseButton;
+
+        internal TextBlock FinishHeadlineText;
+        internal TextBox FinishSummaryBox;
+        internal Border FinishNoticesBanner;
+        internal TextBlock FinishNoticesText;
+        internal Button FinishCloseButton;
+
+        private WizardProgressBridge activeProgressBridge;
+        private bool isUpgrading;
+        private bool canCancelCurrentStep;
+        internal string CurrentPageName;
+        internal int FinalExitCode;
+        internal InstallExecutionOutcome LastOutcome;
+        internal UpgradeTargetPlanInfo LastPlan;
+        internal string PreviousVersionText;
+        internal string NewVersionText;
+        internal bool EffectiveRestoreWorker;
+        internal bool LaunchedNewTray;
+        internal bool RestoredOldTray;
+
+        internal OneClickUpgradeWindow(SetupOptionsContext ctx, PackagePrecheckResult pkgCheck)
+        {
+            options = ctx;
+            precheck = pkgCheck;
+            CurrentPageName = "Progress";
+            FinalExitCode = 0;
+            PreviousVersionText = "";
+            NewVersionText = "";
+
+            Title = "AHU 校园网助手 一键升级";
+            Width = 640;
+            Height = 560;
+            MinWidth = 560;
+            MinHeight = 460;
+            Background = SetupTheme.WindowBg;
+            Foreground = SetupTheme.TextPrimary;
+            FontFamily = SetupTheme.UiFont;
+            FontSize = 13;
+            UseLayoutRounding = true;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+
+            TryApplyIcon();
+            BuildVisualTree();
+            Closing += OnWindowClosing;
+
+            if (!precheck.IsValid)
+            {
+                FinalExitCode = precheck.ExitCode;
+                ShowErrorState(
+                    WizardTone.Danger,
+                    precheck.Headline,
+                    "[ERROR_CODE: " + precheck.ErrorCode + "] (ExitCode=" + precheck.ExitCode + ")",
+                    precheck.DetailMessage,
+                    false);
+            }
+            else
+            {
+                Loaded += OnWindowLoaded;
+            }
+        }
+
+        private void TryApplyIcon()
+        {
+            try
+            {
+                string exePath = Assembly.GetExecutingAssembly().Location;
+                if (!String.IsNullOrEmpty(exePath) && File.Exists(exePath))
+                {
+                    using (System.Drawing.Icon ico = System.Drawing.Icon.ExtractAssociatedIcon(exePath))
+                    {
+                        if (ico != null)
+                        {
+                            ImageSource img = Imaging.CreateBitmapSourceFromHIcon(
+                                ico.Handle,
+                                Int32Rect.Empty,
+                                BitmapSizeOptions.FromEmptyOptions());
+                            if (img.CanFreeze) img.Freeze();
+                            Icon = img;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static Border CreateFooterBar()
+        {
+            return new Border
+            {
+                Background = SetupTheme.CardBg,
+                BorderBrush = SetupTheme.CardBorder,
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(22, 12, 22, 12)
+            };
+        }
+
+        private void BuildVisualTree()
+        {
+            var rootGrid = new Grid();
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var headerBorder = new Border
+            {
+                Background = SetupTheme.CardBg,
+                BorderBrush = SetupTheme.CardBorder,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(22, 16, 22, 16)
+            };
+            var headerGrid = new Grid();
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            if (Icon != null)
+            {
+                var iconImg = new Image
+                {
+                    Source = Icon,
+                    Width = 38,
+                    Height = 38,
+                    Margin = new Thickness(0, 0, 14, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                RenderOptions.SetBitmapScalingMode(iconImg, BitmapScalingMode.HighQuality);
+                Grid.SetColumn(iconImg, 0);
+                headerGrid.Children.Add(iconImg);
+            }
+
+            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = "AHU 校园网助手 一键原地升级",
+                FontSize = 17,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = SetupTheme.TextPrimary
+            });
+            HeaderSubtitleText = new TextBlock
+            {
+                Text = "保留原安装位置、多账号凭据、加密 Wi-Fi 配置、设置与系统入口 · 失败自动无损回滚",
+                FontSize = 12,
+                Foreground = SetupTheme.TextSecondary,
+                Margin = new Thickness(0, 3, 0, 0)
+            };
+            titleStack.Children.Add(HeaderSubtitleText);
+            Grid.SetColumn(titleStack, 1);
+            headerGrid.Children.Add(titleStack);
+
+            SolidColorBrush infoAccent, infoBg, infoBorder, infoText;
+            SetupTheme.GetToneBrushes(WizardTone.Info, out infoAccent, out infoBg, out infoBorder, out infoText);
+            VersionBadgeText = new TextBlock
+            {
+                Text = String.IsNullOrWhiteSpace(options.ExpectedVersion) ? "一键升级" : ("v" + options.ExpectedVersion),
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = infoText
+            };
+            var verPill = new Border
+            {
+                Background = infoBg,
+                BorderBrush = infoBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(10, 3, 10, 3),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = VersionBadgeText
+            };
+            Grid.SetColumn(verPill, 2);
+            headerGrid.Children.Add(verPill);
+            headerBorder.Child = headerGrid;
+            Grid.SetRow(headerBorder, 0);
+            rootGrid.Children.Add(headerBorder);
+
+            var pageHost = new Grid();
+            ProgressPage = BuildProgressPage();
+            ErrorPage = BuildErrorPage();
+            FinishPage = BuildFinishPage();
+
+            pageHost.Children.Add(ProgressPage);
+            pageHost.Children.Add(ErrorPage);
+            pageHost.Children.Add(FinishPage);
+            Grid.SetRow(pageHost, 1);
+            rootGrid.Children.Add(pageHost);
+
+            Content = rootGrid;
+            SwitchToPage("Progress");
+        }
+
+        private Grid BuildProgressPage()
+        {
+            var page = new Grid();
+            page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var stack = new StackPanel { Margin = new Thickness(22, 20, 22, 16) };
+            var cardInner = new StackPanel();
+
+            ProgressTitleText = new TextBlock
+            {
+                Text = "正在执行一键原地升级...",
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = SetupTheme.TextPrimary,
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            cardInner.Children.Add(ProgressTitleText);
+
+            var barGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            UpgradeProgressBar = new ProgressBar
+            {
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0,
+                Height = 16,
+                Foreground = SetupTheme.Accent
+            };
+            Grid.SetColumn(UpgradeProgressBar, 0);
+            barGrid.Children.Add(UpgradeProgressBar);
+
+            ProgressPercentText = new TextBlock
+            {
+                Text = "0%",
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(12, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(ProgressPercentText, 1);
+            barGrid.Children.Add(ProgressPercentText);
+            cardInner.Children.Add(barGrid);
+
+            ProgressStageText = new TextBlock
+            {
+                Text = "正在准备升级环境...",
+                FontSize = 12.5,
+                Foreground = SetupTheme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            cardInner.Children.Add(ProgressStageText);
+
+            ProgressLogBox = new TextBox
+            {
+                IsReadOnly = true,
+                Height = 230,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = SetupTheme.SubtleBg,
+                BorderBrush = SetupTheme.DividerBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 10, 8),
+                FontFamily = SetupTheme.MonoFont,
+                FontSize = 12
+            };
+            cardInner.Children.Add(ProgressLogBox);
+
+            stack.Children.Add(SetupTheme.CreateCard(cardInner, new Thickness(18, 16, 18, 16), new Thickness(0)));
+            Grid.SetRow(stack, 0);
+            page.Children.Add(stack);
+
+            var footer = CreateFooterBar();
+            var footerPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            ProgressCancelButton = SetupTheme.CreateButton("取消升级", false, 106);
+            ProgressCancelButton.Click += OnProgressCancelClicked;
+            footerPanel.Children.Add(ProgressCancelButton);
+            footer.Child = footerPanel;
+            Grid.SetRow(footer, 1);
+            page.Children.Add(footer);
+
+            return page;
+        }
+
+        private Grid BuildErrorPage()
+        {
+            var page = new Grid();
+            page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(22, 20, 22, 16)
+            };
+            var stack = new StackPanel();
+
+            var bannerInner = new StackPanel();
+            ErrorHeadlineText = new TextBlock
+            {
+                Text = "一键升级未完成",
+                FontSize = 15.5,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap
+            };
+            ErrorCodeBadgeText = new TextBlock
+            {
+                Text = "",
+                FontFamily = SetupTheme.MonoFont,
+                FontSize = 12,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            bannerInner.Children.Add(ErrorHeadlineText);
+            bannerInner.Children.Add(ErrorCodeBadgeText);
+
+            ErrorBannerCard = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(16, 12, 16, 12),
+                Margin = new Thickness(0, 0, 0, 12),
+                Child = bannerInner
+            };
+            stack.Children.Add(ErrorBannerCard);
+
+            var detailInner = new StackPanel();
+            detailInner.Children.Add(new TextBlock
+            {
+                Text = "详细原因与处理建议（可选中复制）：",
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+            ErrorDetailBox = new TextBox
+            {
+                IsReadOnly = true,
+                MinHeight = 165,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = SetupTheme.SubtleBg,
+                BorderBrush = SetupTheme.DividerBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 10, 8),
+                FontSize = 12.5
+            };
+            detailInner.Children.Add(ErrorDetailBox);
+            detailInner.Children.Add(new TextBlock
+            {
+                Text = "安全保护提示：原有版本程序、多账号凭据、加密 Wi-Fi 配置、个人设置、日志及系统入口已保持完整或已自动无损回滚，临时升级文件将在关闭后安全清理。",
+                FontSize = 12,
+                Foreground = SetupTheme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 10, 0, 0)
+            });
+
+            RestoreOldTrayCheckBox = new CheckBox
+            {
+                Content = "关闭时恢复启动旧版校园网助手（保持升级前的后台自动连接状态）",
+                IsChecked = !options.ForceNoLaunch,
+                Visibility = Visibility.Collapsed,
+                Margin = new Thickness(0, 12, 0, 2),
+                FontWeight = FontWeights.SemiBold
+            };
+            detailInner.Children.Add(RestoreOldTrayCheckBox);
+            stack.Children.Add(SetupTheme.CreateCard(detailInner, new Thickness(16, 14, 16, 14), new Thickness(0)));
+
+            scroll.Content = stack;
+            Grid.SetRow(scroll, 0);
+            page.Children.Add(scroll);
+
+            var footer = CreateFooterBar();
+            var footerPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            RetryUpgradeButton = SetupTheme.CreateButton("重试升级", false, 104);
+            RetryUpgradeButton.Margin = new Thickness(0, 0, 10, 0);
+            RetryUpgradeButton.Visibility = Visibility.Collapsed;
+            RetryUpgradeButton.Click += (s, e) => BeginUpgradeExecution();
+
+            ErrorCloseButton = SetupTheme.CreateButton("关闭", true, 96);
+            ErrorCloseButton.Click += OnErrorCloseClicked;
+
+            footerPanel.Children.Add(RetryUpgradeButton);
+            footerPanel.Children.Add(ErrorCloseButton);
+            footer.Child = footerPanel;
+            Grid.SetRow(footer, 1);
+            page.Children.Add(footer);
+
+            return page;
+        }
+
+        private Grid BuildFinishPage()
+        {
+            var page = new Grid();
+            page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(22, 20, 22, 16)
+            };
+            var stack = new StackPanel();
+
+            SolidColorBrush okAcc, okBg, okBorder, okText;
+            SetupTheme.GetToneBrushes(WizardTone.Success, out okAcc, out okBg, out okBorder, out okText);
+            FinishHeadlineText = new TextBlock
+            {
+                Text = "已完成一键升级",
+                FontSize = 15.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = okText
+            };
+            var okBanner = new Border
+            {
+                Background = okBg,
+                BorderBrush = okBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(16, 12, 16, 12),
+                Margin = new Thickness(0, 0, 0, 12),
+                Child = FinishHeadlineText
+            };
+            stack.Children.Add(okBanner);
+
+            var summaryInner = new StackPanel();
+            summaryInner.Children.Add(new TextBlock
+            {
+                Text = "升级结果与保留摘要：",
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+            FinishSummaryBox = new TextBox
+            {
+                IsReadOnly = true,
+                MinHeight = 185,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = SetupTheme.SubtleBg,
+                BorderBrush = SetupTheme.DividerBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 10, 8),
+                FontSize = 12.5
+            };
+            summaryInner.Children.Add(FinishSummaryBox);
+
+            SolidColorBrush warnAcc, warnBg, warnBorder, warnText;
+            SetupTheme.GetToneBrushes(WizardTone.Warning, out warnAcc, out warnBg, out warnBorder, out warnText);
+            FinishNoticesText = new TextBlock
+            {
+                Text = "",
+                FontSize = 12,
+                Foreground = warnText,
+                TextWrapping = TextWrapping.Wrap
+            };
+            FinishNoticesBanner = new Border
+            {
+                Background = warnBg,
+                BorderBrush = warnBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 10, 0, 0),
+                Visibility = Visibility.Collapsed,
+                Child = FinishNoticesText
+            };
+            summaryInner.Children.Add(FinishNoticesBanner);
+
+            stack.Children.Add(SetupTheme.CreateCard(summaryInner, new Thickness(16, 14, 16, 14), new Thickness(0)));
+            scroll.Content = stack;
+            Grid.SetRow(scroll, 0);
+            page.Children.Add(scroll);
+
+            var footer = CreateFooterBar();
+            var footerPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            FinishCloseButton = SetupTheme.CreateButton("完成", true, 108);
+            FinishCloseButton.Click += (s, e) =>
+            {
+                FinalExitCode = 0;
+                Close();
+            };
+            footerPanel.Children.Add(FinishCloseButton);
+            footer.Child = footerPanel;
+            Grid.SetRow(footer, 1);
+            page.Children.Add(footer);
+
+            return page;
+        }
+
+        private void SwitchToPage(string pageName)
+        {
+            CurrentPageName = pageName;
+            ProgressPage.Visibility = pageName == "Progress" ? Visibility.Visible : Visibility.Collapsed;
+            ErrorPage.Visibility = pageName == "Error" ? Visibility.Visible : Visibility.Collapsed;
+            FinishPage.Visibility = pageName == "Finish" ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void AppendLog(int pct, string msg, bool allowCancel)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpgradeProgressBar.Value = Math.Max(0, Math.Min(100, pct));
+                ProgressPercentText.Text = pct.ToString(CultureInfo.InvariantCulture) + "%";
+                ProgressStageText.Text = msg;
+                canCancelCurrentStep = allowCancel;
+                ProgressCancelButton.IsEnabled = allowCancel && (activeProgressBridge == null || !activeProgressBridge.IsCancelRequested);
+                if (!String.IsNullOrWhiteSpace(msg))
+                {
+                    ProgressLogBox.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + "\r\n");
+                    ProgressLogBox.ScrollToEnd();
+                }
+            }));
+        }
+
+        private void OnWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            Loaded -= OnWindowLoaded;
+            BeginUpgradeExecution();
+        }
+
+        internal void BeginUpgradeExecution()
+        {
+            if (isUpgrading) return;
+            isUpgrading = true;
+            canCancelCurrentStep = true;
+            FinalExitCode = 0;
+            ProgressLogBox.Clear();
+            UpgradeProgressBar.Value = 0;
+            ProgressPercentText.Text = "0%";
+            ProgressStageText.Text = "正在核验新版本安装包与目标目录归属...";
+            ProgressCancelButton.IsEnabled = true;
+            HeaderSubtitleText.Text = "正在执行一键原地升级 · 失败或取消将自动无损回滚";
+            SwitchToPage("Progress");
+
+            activeProgressBridge = new WizardProgressBridge((pct, msg, allowCancel) =>
+            {
+                int mapped = 25 + (int)Math.Round(Math.Max(0, Math.Min(100, pct)) * 0.70);
+                AppendLog(mapped, msg, allowCancel);
+            });
+
+            WizardProgressBridge bridge = activeProgressBridge;
+            var worker = new Thread(() => RunUpgradeBackground(bridge));
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private void WaitForOldTrayExit(int pid, long expectedStartTicks, WizardProgressBridge bridge)
+        {
+            if (pid <= 0) return;
+            AppendLog(18, "正在等待旧版托盘程序安全退出（PID " + pid.ToString(CultureInfo.InvariantCulture) + "）...", true);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(12);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (bridge != null && bridge.IsCancelRequested) return;
+                Process proc = null;
+                try
+                {
+                    proc = Process.GetProcessById(pid);
+                    if (proc.HasExited) return;
+                    if (expectedStartTicks > 0)
+                    {
+                        long actualTicks = proc.StartTime.ToUniversalTime().Ticks;
+                        if (Math.Abs(actualTicks - expectedStartTicks) > TimeSpan.TicksPerSecond * 2)
+                        {
+                            // PID was already recycled by Windows; original Tray has exited.
+                            return;
+                        }
+                    }
+                }
+                catch (ArgumentException) { return; }
+                catch (InvalidOperationException) { return; }
+                catch { return; }
+                finally
+                {
+                    if (proc != null) proc.Dispose();
+                }
+                Thread.Sleep(100);
+            }
+        }
+
+        private void RunUpgradeBackground(WizardProgressBridge bridge)
+        {
+            var outcome = new InstallExecutionOutcome();
+            try
+            {
+                AppendLog(5, "正在校验安装包二进制版本与完整性...", true);
+                if (String.IsNullOrWhiteSpace(options.UpgradeTarget))
+                {
+                    FailOutcome(outcome, "INVALID_PARAMETER_OR_CONFLICT", "未指定待升级的目标安装目录（-UpgradeTarget）。");
+                    DispatchCompleted(outcome, null, false);
+                    return;
+                }
+
+                string newTrayPath = Path.Combine(precheck.PayloadRoot, "Tray\\CampusTray.exe");
+                Version newVer = UpgradeStageGuard.ReadBinaryReleaseVersion(newTrayPath);
+                if (newVer == null)
+                {
+                    FailOutcome(outcome, "INCOMPLETE_RELEASE_PACKAGE", "新安装包中的 payload\\Tray\\CampusTray.exe 缺少有效正式版本号，已中止一键升级。");
+                    DispatchCompleted(outcome, null, false);
+                    return;
+                }
+                NewVersionText = newVer.ToString();
+                if (!String.IsNullOrWhiteSpace(options.ExpectedVersion))
+                {
+                    Version expectedVer = UpgradeStageGuard.TryParseSemVer(options.ExpectedVersion);
+                    if (expectedVer == null || expectedVer != newVer)
+                    {
+                        FailOutcome(outcome, "INCOMPLETE_RELEASE_PACKAGE",
+                            "新安装包版本（v" + newVer + "）与预期升级版本（v" + options.ExpectedVersion + "）不一致，已中止一键升级。");
+                        DispatchCompleted(outcome, null, false);
+                        return;
+                    }
+                }
+
+                AppendLog(12, "正在检查目标安装目录归属与已启用系统入口...", true);
+                UpgradeTargetPlanInfo plan = PowerShellInstallBridge.QueryUpgradeTargetPlan(
+                    precheck.PayloadRoot,
+                    options.UpgradeTarget,
+                    options.TaskName,
+                    options.RunValueName,
+                    options.UninstallKeyName,
+                    options.DesktopDirectory,
+                    options.StartMenuDirectory);
+                LastPlan = plan;
+
+                if (!plan.CanUpgrade)
+                {
+                    FailOutcome(outcome, String.IsNullOrWhiteSpace(plan.Code) ? "OWNERSHIP_CONFLICT" : plan.Code, plan.Reason);
+                    DispatchCompleted(outcome, plan, false);
+                    return;
+                }
+
+                Version existingVer = UpgradeStageGuard.TryParseSemVer(plan.BinaryVersion);
+                if (existingVer == null) existingVer = UpgradeStageGuard.TryParseSemVer(plan.ManifestVersion);
+                PreviousVersionText = existingVer != null ? existingVer.ToString() : "";
+                if (existingVer == null)
+                {
+                    FailOutcome(outcome, "INVALID_PARAMETER_OR_CONFLICT",
+                        "目标目录（" + plan.NormalizedRoot + "）未检测到正式版本号（可能为开发构建），已禁用一键原地升级。");
+                    DispatchCompleted(outcome, plan, false);
+                    return;
+                }
+                if (newVer <= existingVer)
+                {
+                    FailOutcome(outcome, "INVALID_PARAMETER_OR_CONFLICT",
+                        "目标升级版本（v" + newVer + "）不高于当前已安装版本（v" + existingVer + "），已拦截降级或重复升级。");
+                    DispatchCompleted(outcome, plan, false);
+                    return;
+                }
+
+                if (bridge.IsCancelRequested)
+                {
+                    FailOutcome(outcome, "USER_CANCELLED", "用户已取消一键升级，原有程序与数据保持不变。");
+                    DispatchCompleted(outcome, plan, true);
+                    return;
+                }
+
+                WaitForOldTrayExit(options.WaitPid, options.WaitProcessStartTicks, bridge);
+                if (bridge.IsCancelRequested)
+                {
+                    FailOutcome(outcome, "USER_CANCELLED", "用户已取消一键升级，原有程序与数据保持不变。");
+                    DispatchCompleted(outcome, plan, true);
+                    return;
+                }
+
+                AppendLog(24, "开始原地升级：v" + existingVer + " -> v" + newVer + "（目标：" + plan.NormalizedRoot + "）", true);
+
+                outcome = PowerShellInstallBridge.ExecuteInstall(
+                    precheck.PayloadRoot,
+                    precheck.PackageRoot,
+                    plan.NormalizedRoot,
+                    "",
+                    "",
+                    "",
+                    plan.TaskName,
+                    plan.RunValueName,
+                    plan.HasDesktopShortcut,
+                    plan.HasStartMenuShortcut,
+                    plan.HasLoginTask,
+                    plan.HasRunStartup,
+                    plan.HasUninstallRegistry,
+                    false,
+                    options.DesktopDirectory,
+                    options.StartMenuDirectory,
+                    bridge,
+                    plan.UninstallKeyName,
+                    newVer.ToString(),
+                    plan.HasStartMenuUninstallShortcut,
+                    false);
+
+                DispatchCompleted(outcome, plan, true);
+            }
+            catch (Exception ex)
+            {
+                FailOutcome(outcome, "INSTALL_FAILED", ex.Message);
+                DispatchCompleted(outcome, LastPlan, LastPlan != null && LastPlan.CanUpgrade);
+            }
+        }
+
+        private static void FailOutcome(InstallExecutionOutcome outcome, string code, string message)
+        {
+            outcome.Succeeded = false;
+            outcome.Cancelled = String.Equals(code, "USER_CANCELLED", StringComparison.OrdinalIgnoreCase);
+            outcome.ErrorCode = code;
+            outcome.ExitCode = PowerShellInstallBridge.MapErrorCodeToExitCode(code);
+            outcome.ErrorMessage = message;
+        }
+
+        private void DispatchCompleted(InstallExecutionOutcome res, UpgradeTargetPlanInfo plan, bool allowRetry)
+        {
+            Dispatcher.BeginInvoke(new Action(() => OnUpgradeCompleted(res, plan, allowRetry)));
+        }
+
+        private static bool LaunchInstalledTray(string installRoot, bool restoreWorker, bool showWindow, bool alsoStartWorkerDirectly)
+        {
+            if (String.IsNullOrWhiteSpace(installRoot)) return false;
+            string cleanPsPath = String.Join(Path.PathSeparator.ToString(), new[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WindowsPowerShell\\Modules"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsPowerShell\\Modules"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\WindowsPowerShell\\v1.0\\Modules")
+            });
+
+            if (alsoStartWorkerDirectly && restoreWorker)
+            {
+                string workerScript = Path.Combine(installRoot, "Worker.ps1");
+                string ps51 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+                if (File.Exists(workerScript) && File.Exists(ps51))
+                {
+                    try
+                    {
+                        var wPsi = new ProcessStartInfo(ps51, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + workerScript + "\"");
+                        wPsi.UseShellExecute = false;
+                        wPsi.CreateNoWindow = true;
+                        wPsi.WorkingDirectory = installRoot;
+                        wPsi.EnvironmentVariables["PSModulePath"] = cleanPsPath;
+                        Process.Start(wPsi);
+                    }
+                    catch { }
+                }
+            }
+
+            string trayExe = Path.Combine(installRoot, "Tray\\CampusTray.exe");
+            if (!File.Exists(trayExe)) return false;
+            try
+            {
+                var argList = new List<string>();
+                if (showWindow) argList.Add("-ShowWindow");
+                if (restoreWorker) argList.Add("-StartWorker");
+                else argList.Add("-NoAutoStartWorker");
+                var psi = new ProcessStartInfo(trayExe, String.Join(" ", argList.ToArray()));
+                psi.UseShellExecute = false;
+                psi.WorkingDirectory = installRoot;
+                psi.EnvironmentVariables["PSModulePath"] = cleanPsPath;
+                Process.Start(psi);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private void OnUpgradeCompleted(InstallExecutionOutcome res, UpgradeTargetPlanInfo plan, bool allowRetry)
+        {
+            isUpgrading = false;
+            LastOutcome = res;
+            FinalExitCode = res.ExitCode;
+
+            if (!String.IsNullOrEmpty(NewVersionText))
+                VersionBadgeText.Text = "v" + NewVersionText;
+
+            EffectiveRestoreWorker = EffectiveRestoreWorker || res.HadWorkerRunning || (options.HasRestoreWorkerRunning && options.RestoreWorkerRunning);
+
+            if (!res.Succeeded)
+            {
+                WizardTone tone = res.Cancelled ? WizardTone.Warning : WizardTone.Danger;
+                string headline = res.Cancelled
+                    ? "已取消一键升级，原版本与数据完整保留"
+                    : (allowRetry ? "一键升级未完成（已自动无损回滚至原版本）" : "一键升级预检未通过，未改动原安装");
+                HeaderSubtitleText.Text = headline;
+                bool canOfferOldTray = !options.ForceNoLaunch && plan != null && !String.IsNullOrWhiteSpace(plan.NormalizedRoot) &&
+                    File.Exists(Path.Combine(plan.NormalizedRoot, "Tray\\CampusTray.exe"));
+                RestoreOldTrayCheckBox.Visibility = canOfferOldTray ? Visibility.Visible : Visibility.Collapsed;
+                RestoreOldTrayCheckBox.IsChecked = canOfferOldTray;
+                ShowErrorState(
+                    tone,
+                    headline,
+                    "[ERROR_CODE: " + res.ErrorCode + "] (ExitCode=" + res.ExitCode + ")",
+                    res.ErrorMessage,
+                    allowRetry);
+                return;
+            }
+
+            AppendLog(100, "升级部署完成，正在恢复运行状态...", false);
+
+            if (!options.ForceNoLaunch && !String.IsNullOrWhiteSpace(res.RootPath))
+            {
+                LaunchedNewTray = LaunchInstalledTray(res.RootPath, EffectiveRestoreWorker, options.ShowWindowAfterUpgrade, false);
+            }
+
+            string verSummary = !String.IsNullOrEmpty(PreviousVersionText)
+                ? ("v" + PreviousVersionText + " → v" + (String.IsNullOrEmpty(res.AppVersion) ? NewVersionText : res.AppVersion))
+                : ("v" + (String.IsNullOrEmpty(res.AppVersion) ? NewVersionText : res.AppVersion));
+            HeaderSubtitleText.Text = "一键升级已完成 · " + verSummary;
+            FinishHeadlineText.Text = "已完成一键原地升级（" + verSummary + "）";
+
+            var sb = new StringBuilder();
+            sb.AppendLine("安装位置（保持原路径）：" + res.RootPath);
+            sb.AppendLine("版本变更：" + verSummary);
+            sb.AppendLine("用户数据：已完整保留多账号 DPAPI 凭据、加密 Wi-Fi 配置、个人设置、连接日志与认证账本");
+            sb.AppendLine("桌面快捷方式：" + (plan != null && plan.HasDesktopShortcut ? "已保留并更新" : "保持原状（未启用）"));
+            sb.AppendLine("开始菜单入口：" + (plan != null && plan.HasStartMenuShortcut ? "已保留并更新" : "保持原状（未启用）"));
+            sb.AppendLine("系统登录计划任务：" + (res.RegisteredTask ? "已保留并更新" : "保持原状（未启用）"));
+            sb.AppendLine("登录 Windows 托盘自启：" + (res.StartedWithWindows ? "已保留并更新" : "保持原状（未启用）"));
+            sb.AppendLine("Windows 应用管理注册：" + (plan != null && plan.HasUninstallRegistry ? "已更新版本号" : "保持原状（未注册）"));
+            if (options.ForceNoLaunch)
+            {
+                sb.Append("运行状态：已按测试/无启动模式跳过自动拉起（升级前后台自动连接：" + (EffectiveRestoreWorker ? "运行中" : "已停止") + "）");
+            }
+            else if (LaunchedNewTray)
+            {
+                sb.Append("运行状态：已自动启动新版托盘界面，" + (EffectiveRestoreWorker ? "并已恢复后台自动连接运行" : "并保持升级前后台自动连接已停止状态"));
+            }
+            else
+            {
+                sb.Append("运行状态：请从桌面或开始菜单手动启动新版校园网助手");
+            }
+            FinishSummaryBox.Text = sb.ToString();
+
+            if (res.PreservedNotices != null && res.PreservedNotices.Length > 0)
+            {
+                FinishNoticesBanner.Visibility = Visibility.Visible;
+                FinishNoticesText.Text = "归属保护提示：\r\n• " + String.Join("\r\n• ", res.PreservedNotices);
+            }
+            else
+            {
+                FinishNoticesBanner.Visibility = Visibility.Collapsed;
+            }
+
+            SwitchToPage("Finish");
+        }
+
+        private void ShowErrorState(WizardTone tone, string headline, string badge, string detail, bool allowRetry)
+        {
+            SolidColorBrush acc, bg, brd, txt;
+            SetupTheme.GetToneBrushes(tone, out acc, out bg, out brd, out txt);
+            ErrorBannerCard.Background = bg;
+            ErrorBannerCard.BorderBrush = brd;
+            ErrorHeadlineText.Foreground = txt;
+            ErrorCodeBadgeText.Foreground = txt;
+            ErrorHeadlineText.Text = headline;
+            ErrorCodeBadgeText.Text = badge;
+            ErrorDetailBox.Text = detail;
+            RetryUpgradeButton.Visibility = allowRetry ? Visibility.Visible : Visibility.Collapsed;
+            SwitchToPage("Error");
+        }
+
+        internal void OnProgressCancelClicked(object sender, RoutedEventArgs e)
+        {
+            if (activeProgressBridge != null && canCancelCurrentStep)
+            {
+                activeProgressBridge.RequestCancel();
+                ProgressCancelButton.IsEnabled = false;
+                ProgressStageText.Text = "正在安全取消并回滚已执行的变更，请稍候...";
+                ProgressLogBox.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] 用户请求取消，正在无损恢复原状态...\r\n");
+            }
+        }
+
+        private void OnErrorCloseClicked(object sender, RoutedEventArgs e)
+        {
+            if (!options.ForceNoLaunch &&
+                RestoreOldTrayCheckBox.Visibility == Visibility.Visible &&
+                RestoreOldTrayCheckBox.IsChecked == true &&
+                LastPlan != null && !String.IsNullOrWhiteSpace(LastPlan.NormalizedRoot))
+            {
+                RestoredOldTray = LaunchInstalledTray(LastPlan.NormalizedRoot, EffectiveRestoreWorker, options.ShowWindowAfterUpgrade, EffectiveRestoreWorker);
+            }
+            Close();
+        }
+
+        private void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
+        {
+            if (isUpgrading)
+            {
+                e.Cancel = true;
+                if (canCancelCurrentStep && activeProgressBridge != null && !activeProgressBridge.IsCancelRequested)
+                {
+                    OnProgressCancelClicked(this, new RoutedEventArgs());
+                }
+            }
+        }
+    }
+
     internal static class Program
     {
         [STAThread]
@@ -3755,7 +4949,15 @@ Uninstall-CampusAutoLogin @Params
             string exeDir = !String.IsNullOrEmpty(exePath) ? Path.GetDirectoryName(exePath) : AppDomain.CurrentDomain.BaseDirectory;
             if (!String.IsNullOrEmpty(exeDir)) exeDir = exeDir.TrimEnd('\\', '/');
 
-            if (!ctx.HasExplicitPackageRoot &&
+            if (ctx.IsOneClickUpgrade && ctx.IsUninstall)
+            {
+                Console.WriteLine("[ERROR_CODE: INVALID_PARAMETER_OR_CONFLICT] (ExitCode=12)");
+                Console.WriteLine("参数冲突：不能同时指定 -OneClickUpgrade 与 -Uninstall。");
+                return 12;
+            }
+
+            if (!ctx.IsOneClickUpgrade &&
+                !ctx.HasExplicitPackageRoot &&
                 String.IsNullOrWhiteSpace(ctx.SelfCleanBootstrapDir) &&
                 !ctx.SkipSelfSetupExe &&
                 !String.IsNullOrEmpty(exeDir) &&
@@ -3774,6 +4976,11 @@ Uninstall-CampusAutoLogin @Params
             if (ctx.IsUninstall)
             {
                 return RunUninstallEntry(ctx, safeArgs, exePath, exeDir);
+            }
+
+            if (ctx.IsOneClickUpgrade)
+            {
+                return RunOneClickUpgradeEntry(ctx, exePath);
             }
 
             PackagePrecheckResult precheck = PackageGuard.CheckPackage(ctx.PackageRoot);
@@ -4123,8 +5330,250 @@ Uninstall-CampusAutoLogin @Params
                 {
                     ctx.AutomateScriptPath = (args[++i] ?? "").Trim();
                 }
+                else if (String.Equals(a, "-OneClickUpgrade", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.IsOneClickUpgrade = true;
+                    ctx.PreserveExistingSystemEntries = true;
+                }
+                else if (String.Equals(a, "-UpgradeTarget", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    ctx.UpgradeTarget = (args[++i] ?? "").Trim();
+                }
+                else if (String.Equals(a, "-ExpectedVersion", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    ctx.ExpectedVersion = (args[++i] ?? "").Trim();
+                }
+                else if (String.Equals(a, "-WaitPid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    int parsedPid;
+                    if (Int32.TryParse((args[++i] ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedPid))
+                        ctx.WaitPid = parsedPid;
+                }
+                else if (String.Equals(a, "-WaitProcessStartTicks", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    long parsedTicks;
+                    if (Int64.TryParse((args[++i] ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedTicks))
+                        ctx.WaitProcessStartTicks = parsedTicks;
+                }
+                else if (String.Equals(a, "-RestoreWorkerRunning", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    string rawFlag = (args[++i] ?? "").Trim();
+                    bool parsedBool;
+                    if (Boolean.TryParse(rawFlag, out parsedBool))
+                    {
+                        ctx.HasRestoreWorkerRunning = true;
+                        ctx.RestoreWorkerRunning = parsedBool;
+                    }
+                    else if (rawFlag == "1" || rawFlag == "0")
+                    {
+                        ctx.HasRestoreWorkerRunning = true;
+                        ctx.RestoreWorkerRunning = rawFlag == "1";
+                    }
+                }
+                else if (String.Equals(a, "-PreserveExistingSystemEntries", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.PreserveExistingSystemEntries = true;
+                }
+                else if (String.Equals(a, "-CleanupStageDir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    ctx.CleanupStageDir = (args[++i] ?? "").Trim();
+                }
+                else if (String.Equals(a, "-ShowWindowAfterUpgrade", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.ShowWindowAfterUpgrade = true;
+                }
             }
             return ctx;
+        }
+
+        private static int RunOneClickUpgradeEntry(SetupOptionsContext ctx, string exePath)
+        {
+            try
+            {
+                string sysDir = Environment.SystemDirectory;
+                if (!String.IsNullOrWhiteSpace(sysDir) && Directory.Exists(sysDir))
+                {
+                    Environment.CurrentDirectory = sysDir;
+                }
+            }
+            catch { }
+
+            PackagePrecheckResult precheck = PackageGuard.CheckPackage(ctx.PackageRoot);
+            if (!String.IsNullOrWhiteSpace(ctx.AutomateScriptPath))
+            {
+                return RunAutomatedOneClickUpgrade(ctx, precheck, exePath);
+            }
+
+            int exitCode = precheck.IsValid ? 0 : precheck.ExitCode;
+            try
+            {
+                var app = new Application();
+                var win = new OneClickUpgradeWindow(ctx, precheck);
+                app.Run(win);
+                exitCode = win.FinalExitCode;
+                return exitCode;
+            }
+            finally
+            {
+                UpgradeStageGuard.CleanupStageDirectory(ctx.CleanupStageDir, ctx.UpgradeTarget, exePath);
+            }
+        }
+
+        private static int RunAutomatedOneClickUpgrade(SetupOptionsContext ctx, PackagePrecheckResult precheck, string exePath)
+        {
+            var serializer = new JavaScriptSerializer();
+            var spec = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(ctx.AutomateScriptPath, Encoding.UTF8));
+
+            var app = new Application();
+            var win = new OneClickUpgradeWindow(ctx, precheck);
+            var trace = new List<string>();
+            var report = new Dictionary<string, object>();
+            report["mode"] = "OneClickUpgrade";
+
+            win.ContentRendered += (s, e) =>
+            {
+                win.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    DriveOneClickUpgradeAutomation(win, spec, trace, report);
+                }));
+            };
+
+            app.Run(win);
+
+            string cleanupStatus = UpgradeStageGuard.CleanupStageDirectory(ctx.CleanupStageDir, ctx.UpgradeTarget, exePath);
+
+            report["finalPage"] = win.CurrentPageName;
+            report["finalExitCode"] = win.FinalExitCode;
+            report["trace"] = trace.ToArray();
+            report["upgradeTarget"] = ctx.UpgradeTarget ?? "";
+            report["previousVersion"] = win.PreviousVersionText ?? "";
+            report["newVersion"] = win.NewVersionText ?? "";
+            report["effectiveRestoreWorker"] = win.EffectiveRestoreWorker;
+            report["launchedNewTray"] = win.LaunchedNewTray;
+            report["restoredOldTray"] = win.RestoredOldTray;
+            report["stageCleanupStatus"] = cleanupStatus;
+
+            if (win.LastPlan != null)
+            {
+                report["preservedDesktop"] = win.LastPlan.HasDesktopShortcut;
+                report["preservedStartMenu"] = win.LastPlan.HasStartMenuShortcut;
+                report["preservedStartMenuUninstall"] = win.LastPlan.HasStartMenuUninstallShortcut;
+                report["preservedTask"] = win.LastPlan.HasLoginTask;
+                report["preservedRun"] = win.LastPlan.HasRunStartup;
+                report["preservedUninstallRegistry"] = win.LastPlan.HasUninstallRegistry;
+            }
+            if (win.LastOutcome != null)
+            {
+                report["succeeded"] = win.LastOutcome.Succeeded;
+                report["cancelled"] = win.LastOutcome.Cancelled;
+                report["errorCode"] = win.LastOutcome.ErrorCode ?? "";
+                report["errorMessage"] = win.LastOutcome.ErrorMessage ?? "";
+                report["installedRoot"] = win.LastOutcome.RootPath ?? "";
+                report["appVersion"] = win.LastOutcome.AppVersion ?? "";
+                report["hadTrayRunning"] = win.LastOutcome.HadTrayRunning;
+                report["hadWorkerRunning"] = win.LastOutcome.HadWorkerRunning;
+                report["desktopShortcutStatus"] = win.LastOutcome.DesktopShortcutStatus ?? "";
+                report["startMenuShortcutStatus"] = win.LastOutcome.StartMenuShortcutStatus ?? "";
+                report["uninstallRegistryStatus"] = win.LastOutcome.UninstallRegistryStatus ?? "";
+                report["registeredTask"] = win.LastOutcome.RegisteredTask;
+                report["startedWithWindows"] = win.LastOutcome.StartedWithWindows;
+                report["preservedNotices"] = win.LastOutcome.PreservedNotices ?? new string[0];
+            }
+
+            if (!String.IsNullOrWhiteSpace(ctx.SelfTestReportPath))
+            {
+                File.WriteAllText(ctx.SelfTestReportPath, serializer.Serialize(report), new UTF8Encoding(false));
+            }
+            return win.FinalExitCode;
+        }
+
+        private static void DriveOneClickUpgradeAutomation(
+            OneClickUpgradeWindow win,
+            Dictionary<string, object> spec,
+            List<string> trace,
+            Dictionary<string, object> report)
+        {
+            trace.Add("Opened:" + win.CurrentPageName);
+            string action = spec != null && spec.ContainsKey("action") && spec["action"] != null
+                ? Convert.ToString(spec["action"]) : "Upgrade";
+            bool cancelDuringProgress = String.Equals(action, "CancelDuringProgress", StringComparison.OrdinalIgnoreCase);
+            bool retryAfterError = spec != null && spec.ContainsKey("retryAfterError") && spec["retryAfterError"] is bool && (bool)spec["retryAfterError"];
+            string errorSignalFile = spec != null && spec.ContainsKey("errorReachedSignalFile") && spec["errorReachedSignalFile"] != null
+                ? Convert.ToString(spec["errorReachedSignalFile"]) : "";
+            string retryReadyFile = spec != null && spec.ContainsKey("retryReadyAckFile") && spec["retryReadyAckFile"] != null
+                ? Convert.ToString(spec["retryReadyAckFile"]) : "";
+            bool hasRestoreOverride = spec != null && spec.ContainsKey("restoreOldTrayOnError") && spec["restoreOldTrayOnError"] is bool;
+            bool restoreOldTrayOnError = hasRestoreOverride && (bool)spec["restoreOldTrayOnError"];
+
+            bool retriedOnce = false;
+            bool signaledError = false;
+
+            var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+            poll.Tick += (ts, te) =>
+            {
+                if (win.CurrentPageName == "Progress")
+                {
+                    if (cancelDuringProgress && win.ProgressCancelButton.IsEnabled)
+                    {
+                        cancelDuringProgress = false;
+                        trace.Add("ClickProgressCancel");
+                        win.ProgressCancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    return;
+                }
+
+                if (win.CurrentPageName == "Error")
+                {
+                    report["errorHeadline"] = win.ErrorHeadlineText.Text;
+                    report["errorBadge"] = win.ErrorCodeBadgeText.Text;
+                    report["errorDetail"] = win.ErrorDetailBox.Text;
+                    report["retryButtonVisible"] = win.RetryUpgradeButton.Visibility == Visibility.Visible;
+                    report["restoreOldTrayVisible"] = win.RestoreOldTrayCheckBox.Visibility == Visibility.Visible;
+
+                    if (retryAfterError && !retriedOnce && win.RetryUpgradeButton.Visibility == Visibility.Visible)
+                    {
+                        if (!signaledError)
+                        {
+                            signaledError = true;
+                            trace.Add("ReachedError:" + win.ErrorCodeBadgeText.Text);
+                            if (!String.IsNullOrWhiteSpace(errorSignalFile))
+                            {
+                                try { File.WriteAllText(errorSignalFile, win.ErrorCodeBadgeText.Text ?? "ERROR", new UTF8Encoding(false)); } catch { }
+                            }
+                        }
+                        if (!String.IsNullOrWhiteSpace(retryReadyFile) && !File.Exists(retryReadyFile))
+                        {
+                            return;
+                        }
+                        retriedOnce = true;
+                        Environment.SetEnvironmentVariable("CAMPUS_INSTALL_MOCK_FAULT_STAGE", null);
+                        trace.Add("ClickRetryUpgrade");
+                        win.RetryUpgradeButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        return;
+                    }
+
+                    poll.Stop();
+                    if (hasRestoreOverride)
+                    {
+                        win.RestoreOldTrayCheckBox.IsChecked = restoreOldTrayOnError;
+                    }
+                    trace.Add("CloseOnError:" + win.ErrorCodeBadgeText.Text);
+                    win.ErrorCloseButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    return;
+                }
+
+                if (win.CurrentPageName == "Finish")
+                {
+                    poll.Stop();
+                    trace.Add("ReachedFinish");
+                    report["finishHeadline"] = win.FinishHeadlineText.Text;
+                    report["finishSummary"] = win.FinishSummaryBox.Text;
+                    report["finishNoticesVisible"] = win.FinishNoticesBanner.Visibility == Visibility.Visible;
+                    report["finishNoticesText"] = win.FinishNoticesText.Text;
+                    win.FinishCloseButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+            };
+            poll.Start();
         }
 
         private static int RunUninstallSelfTest(SetupOptionsContext ctx, string modRoot, bool modOk, string modErr)

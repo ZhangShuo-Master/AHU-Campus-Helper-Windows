@@ -37,26 +37,28 @@
    - 严禁通过管道直接执行远程脚本（如 `iwr ... | iex`），也不得未经用户明确确认直接替用户执行安装或卸载；升级或迁移时**严禁事先手工删除原目录、`credential.xml`、`config.json` 或 `wifi-target.bin`**。
    - 协助用户卸载时，**严禁使用 `Remove-Item -Recurse -Force`、`rmdir /s /q` 或通配符手工删除安装目录、父目录、计划任务或注册表**，必须通过正式卸载入口（`<安装目录>\Uninstall-Release.ps1`、`<发布包>\scripts\Uninstall-Release.ps1` 或图形向导 `CampusSetup.exe -Uninstall`）执行归属核验卸载，且事先向用户确认选择“完整彻底卸载”还是“保留账号/设置与日志”。
 4. **稳定的命令行参数与退出码**（`scripts\Install-Release.ps1` 与 `scripts\Uninstall-Release.ps1`）：
-   - **安装参数**：`-Wizard`（启动 WPF 安装向导）、`-NoWizard`（终端交互）、`-Quiet`（静默执行）、`-ParentDirectory <父目录>`（自动解析 `<父目录>\AHU-Campus-Helper-Windows` 专属子目录且不重复嵌套）、`-InstallRoot <目录>`、`-MigrateFrom <原目录>`、`-NoUninstallEntry`（显式跳过写入 Windows 应用注册项）。
+   - **安装参数**：`-Wizard`（启动 WPF 安装向导）、`-NoWizard`（终端交互）、`-Quiet`（静默执行）、`-ParentDirectory <父目录>`（自动解析 `<父目录>\AHU-Campus-Helper-Windows` 专属子目录且不重复嵌套）、`-InstallRoot <目录>`、`-MigrateFrom <原目录>`、`-NoUninstallEntry`（显式跳过写入 Windows 应用注册项）、`-OneClickUpgrade` / `-UpgradeTarget <原目录>` / `-PreserveExistingSystemEntries`（一键原地升级并严格保留原目录与已启用系统入口，强制防降级与源码目录拦截）。
    - **卸载参数**：`-Wizard`（启动中文 WPF 安全卸载向导，默认选中“完整彻底卸载”含清理日志，可切换保留模式）、`-NoWizard`（终端交互：第一问支持 `Y` 卸载 / `K` 保留账号与设置 / `N` 取消；第二问 `[y/N]` 默认 `N` 保留日志，与静默兼容语义一致；保留日志卸载后支持向同一目录直接安全重装并沿用日志）、`-Quiet`（静默卸载；为兼容既有脚本默认保留日志，传 `-RemoveLogs` 同步清日志）、`-Complete`（静默或脚本模式下一键完整彻底移除，含凭据、Wi-Fi 副本、配置、日志、缓存、备份及归属系统入口）、`-KeepAccountAndSettings`（保留当前 `credential.xml`、`wifi-target.bin`、`config.json`，但仍清除升级备份内旧凭据副本）、`-KeepLogs` / `-RemoveLogs`、`-RemoveTask`、`-NoShortcuts`（显式跳过清理快捷方式）、`-NoUninstallEntry`（显式保留本实例应用卸载注册项；未传时默认按归属清理）。
    - **退出码**：`0`=成功或用户主动取消；`10`=`SOURCE_TREE_DETECTED`（误在源码目录/源码包运行）；`11`=`INCOMPLETE_RELEASE_PACKAGE`（未完整解压或组件缺失）；`12`=`OWNERSHIP_CONFLICT` / `INVALID_PARAMETER_OR_CONFLICT`（路径超长/受保护/交叠、参数互斥冲突、目录无本程序归属或非空无关目录、同名系统入口归属冲突）；`13`=`PROCESS_OR_FILE_IN_USE` / `INSTALL_CONCURRENT_BUSY`（进程未退出、待删/待写文件被锁定占用或另一安装卸载正在运行）；`14`=`ACCESS_DENIED_OR_ELEVATED`（管理员/高权限进程拒绝访问、重解析点/目录联接拦截或缺少写删权限）；`15`=`PREREQUISITE_OR_CREDENTIAL_ERROR`（环境不满足、磁盘空间不足或既有凭据无法由当前用户解密）；`1`=`INSTALL_FAILED` / `UNINSTALL_FAILED`。
 
 ## 软件更新
 
-在托盘右键菜单或“设置 → 启动与通知”选择“检查更新”，可查看最新正式版和更新说明。发现更高版本且安装包信息符合要求时，点击“下载安装包”，选择保存文件夹。下载期间可查看进度、取消或重试。助手不会覆盖同名文件。
+在托盘右键菜单或“设置 → 启动与通知”选择“检查更新”，可查看最新正式版和更新说明。所有下载和升级动作均仅在您明确确认后才会开始，不会静默无人值守自动安装，也不需要管理员提权。
 
-校验通过后，点“打开文件位置”，完整解压 ZIP，再手动运行 `安装.cmd` 通过中文安装与升级向导完成升级。助手不会自动解压、运行安装包或停止后台连接。缺少安装包、摘要或验证信息时仍可点“发布页”查看详情。若签名或校验失败，请先联系维护者核实。
+- **一键原地升级（「立即更新」）**：当检测到更高正式版、安装包元信息可信，且当前托盘运行在已安装目录（具备有效正式版本号且非源码目录）时，点击“立即更新”并在确认提示中同意后，更新窗口会分步展示进度：检查发布信息与校验清单 → 下载官方 ZIP（实时显示字节数与百分比，支持取消或重试）→ 核验发布者/上传者账号 ID、GitHub API 摘要、`.zip.sha256`、可选 RSA-SHA256 发布签名与包结构 → 解压至当前用户隔离暂存目录（`%TEMP%\AHU-UpdateStage-*`，拦截重解析点、路径穿越、超限文件数与解压体积上限）并只读核验新包组件完整与二进制防降级版本 → 移交外部 `CampusSetup.exe` 一键原地升级并安全退出当前托盘。
+- **保留原数据与系统入口、恢复状态与失败回滚**：一键升级复用 `CampusSetup.exe` 与 `Install-CampusAutoLogin` 引擎，自动保持原安装目录（含默认目录及中文/空格等自选路径），完整保留已保存的多账号 DPAPI 凭据（`credential.xml`）、加密 Wi-Fi 配置（`wifi-target.bin`）、个人设置（`config.json`）、连接日志与认证账本，并按原状保留已启用的桌面/开始菜单快捷方式、计划任务、托盘自启项与 Windows 应用卸载注册项（不误删也不擅自新增未启用项）。升级成功后自动清理隔离暂存目录、启动新版托盘并准确恢复升级前后台自动连接的运行或停止状态；若中途取消或发生文件占用等错误，将自动无损回滚至旧版本并完整保留用户数据，支持重试升级或恢复启动旧版托盘，同时安全清理自有暂存目录（不触碰无关目录）。
+- **手动下载保存（「仅下载安装包」）与开发/源码目录保护**：点击“仅下载安装包”可将核验通过的官方 ZIP 保存到自选文件夹（保留 NTFS 互联网来源标记且不覆盖同名文件），随后点“打开文件位置”完整解压并手动运行 `安装.cmd` 按向导升级。若当前为开发构建（无正式版本号）或误在源码目录运行，助手会自动禁用“立即更新”并给出中文说明，不改动源码目录。缺少安装包、摘要或验证信息时仍可点“发布页”查看详情；若签名或校验失败，请先联系维护者核实。
 
 正式版默认开启“自动检查软件更新”。托盘与后台自动连接均在运行时，助手在公共互联网可用状态持续约两分钟后向 GitHub 官方仓库查询最新正式版。检查成功后 24 小时内不再自动查询，失败后至少等待 6 小时，手动检查不受此限制。请求不附带校园网账号、密码或设备标识。可在“设置 → 启动与通知”中关闭自动检查。关闭桌面通知后仍可手动查看。
 
 同一新版本默认只提醒一次。“明天提醒”会在下次符合条件的自动检查时再次提醒，“跳过此版本”只对当前版本生效。检查时间和提醒选择保存在安装目录的 `release-check.json` 中。早期版本需先手动升级到支持检查更新的版本。
 
-发布时使用 `Package-Release.ps1 -Version X.Y.Z`，并将 GitHub 正式 Release 的标签设为同一版本 `vX.Y.Z`。未指定版本号的本地开发构建仅支持手动查询，不自动检查。
+发布时使用 `Package-Release.ps1 -Version X.Y.Z`，并将 GitHub 正式 Release 的标签设为同一版本 `vX.Y.Z`。未指定版本号的本地开发构建仅支持手动查询，不自动检查，且禁用一键升级。
 
-### 维护者如何发布可在应用内下载的版本
+### 维护者如何发布可在应用内下载与一键升级的版本
 
 - 使用官方仓库及维护者账号 `ZhangShuo-Master`（GitHub 数字 ID `279239150`）创建正式 Release 并上传所有相关附件。当前策略不接受其他协作者或机器人上传的附件。
-- 保留打包脚本生成的文件名和字节内容，上传 `AHU-Campus-Helper-Windows-vX.Y.Z.zip`（最大 64 MiB）和同名 `.zip.sha256`。客户端要求 GitHub API 返回每个附件的 SHA-256 摘要，并核对校验文件内的文件名、ZIP 摘要和包内关键路径（含 `安装.cmd`、`scripts/Install-Release.ps1`、`scripts/CampusSetup.exe` 与 `payload/Tray/CampusTray.exe`）。默认模式依赖 GitHub 仓库和账号可信，无法独立防范账号失陷。
+- 保留打包脚本生成的文件名和字节内容，上传 `AHU-Campus-Helper-Windows-vX.Y.Z.zip`（最大 64 MiB）和同名 `.zip.sha256`。客户端要求 GitHub API 返回每个附件的 SHA-256 摘要，并核对校验文件内的文件名、ZIP 摘要、包内关键路径（含 `安装.cmd`、`scripts/Install-Release.ps1`、`scripts/CampusSetup.exe`、`payload/CampusInstall.psm1` 与 `payload/Tray/CampusTray.exe`）以及一键升级时的只读二进制版本号（严格高于当前版本且与目标正式版一致）。默认模式依赖 GitHub 仓库和账号可信，无法独立防范账号失陷。
 - 如需独立验签，在 PowerShell 会话中把自己保管的 RSA 签名证书对象传给 `-SigningCertificate`。例如已将证书指纹放进 `$thumbprint` 时，可执行以下命令。版本号仅作示例。
 
 ```powershell
@@ -64,9 +66,9 @@ $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint"
 .\Package-Release.ps1 -Version 1.2.3 -SigningCertificate $cert -OutputDirectory .\dist\signed-1.2.3
 ```
 
-签名模式将公钥证书嵌入托盘，以 RSA-SHA256 对校验文件原文签名，需一并上传第三个附件 `.zip.sha256.sig`。私钥留在签名端。首次启用前应通过可信渠道核实并分发带公钥的客户端。此后使用相同密钥签名，缺少签名或验证失败时，该客户端会拒绝应用内下载。更换密钥需另行安排可信迁移。此签名用于更新校验，不会为 EXE 添加 Windows Authenticode 签名。
+签名模式将公钥证书嵌入托盘，以 RSA-SHA256 对校验文件原文签名，需一并上传第三个附件 `.zip.sha256.sig`。私钥留在签名端。首次启用前应通过可信渠道核实并分发带公钥的客户端。此后使用相同密钥签名，缺少签名或验证失败时，该客户端会拒绝应用内下载与一键升级（绝不降级到无签模式）。更换密钥需另行安排可信迁移。此签名用于更新校验，不会为 EXE 添加 Windows Authenticode 签名。
 
-运行 `tests\ReleaseUpdates.Tests.ps1` 可离线测试检查、下载及签名校验。加 `-Live` 会从官方 GitHub 仓库下载当前正式包到临时目录，校验后清理，不执行。先完成一次 `Build-All.ps1` 后，可运行 `tests\ReleaseSigning.Tests.ps1`，在临时副本中用一次性证书验证签名打包流程。
+运行 `tests\ReleaseUpdates.Tests.ps1` 可离线测试检查、下载、签名校验、隔离解压安全边界与更新窗口交互。加 `-Live` 会从官方 GitHub 仓库下载当前正式包到临时目录，校验后清理，不执行。先完成一次 `Build-All.ps1` 后，可运行 `tests\ReleaseSigning.Tests.ps1` 验证签名打包流程，运行 `tests\ReleaseUpgrade.Tests.ps1` 在隔离临时目录与 Mock 状态目录中端到端验证一键升级、中文/空格路径、后台状态恢复、故障回滚、防降级与暂存目录清理。
 
 ## 管理多个校园网账号
 
@@ -154,7 +156,7 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Build-
 - `src\bin\CampusNetwork.Core.dll`：路由、限定源地址 HTTP、Windows 事件、WLAN 进程封装。
 - `src\bin\CampusPortal.exe`：基于固定版本 WebView2 SDK 的独立隐私认证辅助程序（已安装目录内默认将临时配置同根化至 `cache\`，长路径下自动安全回退系统临时目录）。
 - `src\Tray\CampusTray.exe`：Windows 原生风格 WPF 托盘与状态/账号/设置界面，常用托盘入口分组与日常中文反馈、折叠故障排查与日志导出、支持心跳宽限、PID/启动时间核验、限频重启和停止 ACK。
-- `src\bin\CampusSetup.exe`：由 `src\build\Build-CampusSetup.ps1`（`/warn:4 /warnaserror+`，内嵌 `src\Tray\CampusTray.ico` 10 尺寸校标图标）编译产出的中文 WPF 安装、原地升级、迁移与安全卸载向导（支持 `-Uninstall` 模式及已安装目录自克隆安全自卸载），打包时收入正式包 `scripts\CampusSetup.exe` 并在正式安装时随目录部署以便本地图形化卸载。
+- `src\bin\CampusSetup.exe`：由 `src\build\Build-CampusSetup.ps1`（`/warn:4 /warnaserror+`，内嵌 `src\Tray\CampusTray.ico` 10 尺寸校标图标）编译产出的中文 WPF 安装、原地升级、一键升级、迁移与安全卸载向导（支持 `-OneClickUpgrade` 保留原目录与系统入口一键升级、`-Uninstall` 模式及已安装目录自克隆安全自卸载），打包时收入正式包 `scripts\CampusSetup.exe` 并在正式安装时随目录部署以便本地图形化卸载。
 - WLAN 使用原生 `wlanapi.dll` 与 `rasapi32.dll`，优先使用 Windows 已保存配置，缺失时可使用助手为所选网络保存的临时连接配置。用户可开启“无宽带时自动开启 Wi-Fi”。虚拟网卡过滤、宽带和飞行模式保护仍然生效。
 
 托盘自检（隔离安装后可加 `-ReportPath` 输出根目录核对 JSON）：

@@ -62,8 +62,21 @@ function Reset-CampusInstallTestHooks {
 }
 
 function Get-CampusAppVersion {
+    param([string]$RootPath = '')
     if (-not [string]::IsNullOrWhiteSpace([string]$script:CampusTestHooks['AppVersionOverride'])) {
         return ([string]$script:CampusTestHooks['AppVersionOverride']).Trim()
+    }
+    $probeRoot = if (-not [string]::IsNullOrWhiteSpace($RootPath)) { $RootPath } else { $PSScriptRoot }
+    if (-not [string]::IsNullOrWhiteSpace($probeRoot)) {
+        try {
+            $trayExe = Join-Path $probeRoot 'Tray\CampusTray.exe'
+            if ([IO.File]::Exists($trayExe) -and (-not (Test-CampusItemIsReparsePoint -LiteralPath $trayExe))) {
+                $pv = ([string][Diagnostics.FileVersionInfo]::GetVersionInfo($trayExe).ProductVersion).Trim()
+                if ($pv -cmatch '\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z') {
+                    return $pv
+                }
+            }
+        } catch { }
     }
     return '1.0.18'
 }
@@ -6894,6 +6907,147 @@ function Find-CampusExistingInstallations {
     return $verified.ToArray()
 }
 
+function Get-CampusUpgradeTargetPlan {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$RootPath,
+        [string]$TaskName = '',
+        [string]$RunValueName = '',
+        [string]$UninstallKeyName = '',
+        [string]$DesktopDirectory = '',
+        [string]$StartMenuDirectory = ''
+    )
+
+    $syntax = Test-CampusRawPathSyntaxSafe -RawPath $RootPath
+    if (-not $syntax.Safe) {
+        return [pscustomobject]@{
+            CanUpgrade = $false
+            Code = 'INVALID_PARAMETER_OR_CONFLICT'
+            Reason = $syntax.Reason
+            NormalizedRoot = ''
+        }
+    }
+    $normRoot = Resolve-CampusNormalizedPath $syntax.Expanded
+    if ([string]::IsNullOrWhiteSpace($normRoot) -or -not [IO.Directory]::Exists($normRoot)) {
+        return [pscustomobject]@{
+            CanUpgrade = $false
+            Code = 'INVALID_PARAMETER_OR_CONFLICT'
+            Reason = ('目标安装目录不存在：' + $RootPath)
+            NormalizedRoot = $normRoot
+        }
+    }
+
+    $rep = Test-CampusPathHasReparsePoint -TargetPath $normRoot
+    if ($rep.HasReparsePoint) {
+        return [pscustomobject]@{
+            CanUpgrade = $false
+            Code = 'ACCESS_DENIED_OR_ELEVATED'
+            Reason = ('目标安装目录包含符号链接或重解析点（' + $rep.Path + '），已拒绝一键升级。')
+            NormalizedRoot = $normRoot
+        }
+    }
+
+    $parentOfRoot = Split-Path -Parent $normRoot
+    $rootLeaf = Split-Path -Leaf $normRoot
+    $selfHasSource = (
+        [IO.File]::Exists((Join-Path $normRoot 'Build-All.ps1')) -or
+        [IO.File]::Exists((Join-Path $normRoot 'Package-Release.ps1')) -or
+        [IO.Directory]::Exists((Join-Path $normRoot '.git')) -or
+        [IO.File]::Exists((Join-Path $normRoot '.git')) -or
+        [IO.Directory]::Exists((Join-Path $normRoot 'src\Tray')) -or
+        [IO.File]::Exists((Join-Path $normRoot 'build\Build-CampusTray.ps1'))
+    )
+    $parentHasSource = (-not [string]::IsNullOrWhiteSpace($parentOfRoot)) -and
+        ($rootLeaf -in @('src', 'release')) -and (
+            [IO.File]::Exists((Join-Path $parentOfRoot 'Build-All.ps1')) -or
+            [IO.File]::Exists((Join-Path $parentOfRoot 'Package-Release.ps1')) -or
+            [IO.Directory]::Exists((Join-Path $parentOfRoot '.git')) -or
+            [IO.File]::Exists((Join-Path $parentOfRoot '.git'))
+        )
+    if ($selfHasSource -or $parentHasSource) {
+        return [pscustomobject]@{
+            CanUpgrade = $false
+            Code = 'SOURCE_TREE_DETECTED'
+            Reason = ('检测到目标目录为源码仓库或开发构建目录（' + $normRoot + '），已禁用一键升级以保护源码不被改动。')
+            NormalizedRoot = $normRoot
+        }
+    }
+
+    $ownCheck = Test-CampusExistingRootOwned -RootPath $normRoot
+    if (-not $ownCheck.IsExistingInstall -or -not $ownCheck.Adoptable) {
+        return [pscustomobject]@{
+            CanUpgrade = $false
+            Code = 'OWNERSHIP_CONFLICT'
+            Reason = ('无法确认目标目录（' + $normRoot + '）为本程序有效安装目录，为避免误改无关目录已中止一键升级。')
+            NormalizedRoot = $normRoot
+        }
+    }
+
+    $manifestInfo = Read-CampusInstallManifest -RootPath $normRoot
+    $isLegacy = [string]::Equals($rootLeaf, 'CampusAutoLogin', [StringComparison]::OrdinalIgnoreCase)
+
+    $effTaskName = if (-not [string]::IsNullOrWhiteSpace($TaskName)) {
+        $TaskName.Trim()
+    } elseif ($manifestInfo.Valid -and $null -ne $manifestInfo.Manifest -and $null -ne $manifestInfo.Manifest.systemEntries.task -and -not [string]::IsNullOrWhiteSpace([string]$manifestInfo.Manifest.systemEntries.task.taskName)) {
+        [string]$manifestInfo.Manifest.systemEntries.task.taskName
+    } elseif ($isLegacy) { 'CampusAutoLogin' } else { 'AHUCampusHelper' }
+
+    $effRunName = if (-not [string]::IsNullOrWhiteSpace($RunValueName)) {
+        $RunValueName.Trim()
+    } elseif ($manifestInfo.Valid -and $null -ne $manifestInfo.Manifest -and $null -ne $manifestInfo.Manifest.systemEntries.runRegistry -and -not [string]::IsNullOrWhiteSpace([string]$manifestInfo.Manifest.systemEntries.runRegistry.valueName)) {
+        [string]$manifestInfo.Manifest.systemEntries.runRegistry.valueName
+    } elseif ($isLegacy) { 'CampusAutoLoginTray' } else { 'AHUCampusHelperTray' }
+
+    $effUninstKey = if (-not [string]::IsNullOrWhiteSpace($UninstallKeyName)) {
+        $UninstallKeyName.Trim()
+    } elseif ($manifestInfo.Valid -and $null -ne $manifestInfo.Manifest -and $null -ne $manifestInfo.Manifest.systemEntries.uninstallRegistry -and -not [string]::IsNullOrWhiteSpace([string]$manifestInfo.Manifest.systemEntries.uninstallRegistry.keyName)) {
+        [string]$manifestInfo.Manifest.systemEntries.uninstallRegistry.keyName
+    } else { 'AHUCampusHelper' }
+
+    $effDesk = if (-not [string]::IsNullOrWhiteSpace($DesktopDirectory)) { Resolve-CampusNormalizedPath $DesktopDirectory } else { Resolve-CampusDefaultShortcutDirectory -Kind Desktop }
+    $effStart = if (-not [string]::IsNullOrWhiteSpace($StartMenuDirectory)) { Resolve-CampusNormalizedPath $StartMenuDirectory } else { Resolve-CampusDefaultShortcutDirectory -Kind StartMenu }
+
+    $hasDeskLnk = (-not [string]::IsNullOrWhiteSpace($effDesk)) -and (Test-CampusAppShortcutFileOwned -ShortcutPath (Join-Path $effDesk (Get-CampusAppShortcutName)) -RootPath $normRoot).Owned
+    $hasStartLnk = (-not [string]::IsNullOrWhiteSpace($effStart)) -and (Test-CampusAppShortcutFileOwned -ShortcutPath (Join-Path $effStart (Get-CampusAppShortcutName)) -RootPath $normRoot).Owned
+    $hasStartUninstLnk = (-not [string]::IsNullOrWhiteSpace($effStart)) -and (Test-CampusUninstallShortcutFileOwned -ShortcutPath (Join-Path $effStart (Get-CampusUninstallShortcutName)) -RootPath $normRoot).Owned
+    $hasTask = [bool](Test-CampusTaskOwned -TaskName $effTaskName -ExpectedRoot $normRoot -TaskPath '\').Owned
+    $rVal = Invoke-CampusRunValueGet -RunValueName $effRunName
+    $hasRun = [bool]($rVal.Exists -and (Test-CampusRunValueOwned $rVal.Value $normRoot))
+    $uVal = Invoke-CampusUninstallEntryGet -KeyName $effUninstKey
+    $hasUninstReg = [bool]($uVal.Exists -and (Test-CampusUninstallRegistryOwned -Entry $uVal.Properties -RootPath $normRoot))
+
+    $manifestVersion = if ($manifestInfo.Valid -and $null -ne $manifestInfo.Manifest) { [string]$manifestInfo.Manifest.appVersion } else { '' }
+    $binaryVersion = ''
+    $trayExe = Join-Path $normRoot 'Tray\CampusTray.exe'
+    if ([IO.File]::Exists($trayExe) -and (-not (Test-CampusItemIsReparsePoint -LiteralPath $trayExe))) {
+        try {
+            $pv = ([string][Diagnostics.FileVersionInfo]::GetVersionInfo($trayExe).ProductVersion).Trim()
+            if ($pv -cmatch '\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z') {
+                $binaryVersion = $pv
+            }
+        } catch { }
+    }
+
+    return [pscustomobject]@{
+        CanUpgrade = $true
+        Code = ''
+        Reason = ''
+        NormalizedRoot = $normRoot
+        TaskName = $effTaskName
+        RunValueName = $effRunName
+        UninstallKeyName = $effUninstKey
+        ManifestVersion = $manifestVersion
+        BinaryVersion = $binaryVersion
+        AppVersion = $(if (-not [string]::IsNullOrWhiteSpace($binaryVersion)) { $binaryVersion } else { $manifestVersion })
+        HasDesktopShortcut = [bool]$hasDeskLnk
+        HasStartMenuShortcut = [bool]$hasStartLnk
+        HasStartMenuUninstallShortcut = [bool]$hasStartUninstLnk
+        HasLoginTask = [bool]$hasTask
+        HasRunStartup = [bool]$hasRun
+        HasUninstallRegistry = [bool]$hasUninstReg
+    }
+}
+
 function Set-CampusAppShortcut {
     [CmdletBinding()]
     param(
@@ -7538,7 +7692,11 @@ function Install-CampusAutoLogin {
                     $preservedNotices.Add(('开始菜单同名快捷方式不属于本安装或已被外部修改，已保留原文件：' + $startRes.Path))
                 }
 
-                $wantStartMenuUninstall = ([bool]$CreateStartMenuUninstallShortcut -or [IO.File]::Exists((Join-Path $normRoot 'Uninstall-Release.ps1')))
+                $wantStartMenuUninstall = if ($PSBoundParameters.ContainsKey('CreateStartMenuUninstallShortcut')) {
+                    [bool]$CreateStartMenuUninstallShortcut
+                } else {
+                    [IO.File]::Exists((Join-Path $normRoot 'Uninstall-Release.ps1'))
+                }
                 if ($wantStartMenuUninstall) {
                     $startUninstRes = Set-CampusUninstallShortcut -Directory $resolvedStartMenuDir -RootPath $normRoot -AlsoOwnedRootPath $normOldRoot
                     $startMenuUninstallShortcutStatus = $startUninstRes.Status
@@ -7655,8 +7813,9 @@ function Install-CampusAutoLogin {
                 }
             }
 
+            $effManifestVer = if (-not [string]::IsNullOrWhiteSpace($AppVersion)) { $AppVersion.Trim() } else { Get-CampusAppVersion -RootPath $normSource }
             if ($shouldWriteUninstallReg) {
-                $uRegRes = Set-CampusUninstallRegistryEntry -RootPath $normRoot -KeyName $UninstallKeyName -AppVersion $AppVersion -AlsoOwnedRootPath $normOldRoot
+                $uRegRes = Set-CampusUninstallRegistryEntry -RootPath $normRoot -KeyName $UninstallKeyName -AppVersion $effManifestVer -AlsoOwnedRootPath $normOldRoot
                 $uninstallRegistryStatus = $uRegRes.Status
                 if ($uRegRes.Status -in @('Created', 'Updated')) {
                     $modifiedUninstallRegThisRun = $true
@@ -7665,7 +7824,6 @@ function Install-CampusAutoLogin {
                 }
             }
 
-            $effManifestVer = if (-not [string]::IsNullOrWhiteSpace($AppVersion)) { $AppVersion.Trim() } else { Get-CampusAppVersion }
             $verifiedUserArr = [string[]]@($verifiedTargetUserDataSet)
             $null = Write-CampusInstallManifest -RootPath $normRoot -AppVersion $effManifestVer `
                 -TaskName $TaskName -TaskRegistered ([bool]$RegisterTask) `
@@ -9425,4 +9583,4 @@ function Uninstall-CampusAutoLogin {
     }
 }
 
-Export-ModuleMember -Function Install-CampusAutoLogin,Uninstall-CampusAutoLogin,Get-CampusUninstallInspection,Test-CampusManagedRelativeFileOwned,Test-CampusWebView2ProfileDirectoryOwned,Test-CampusConfigContentOwned,Test-CampusCredentialContentOwned,Test-CampusWifiTargetContentOwned,Test-CampusLogFileOwned,Test-CampusBackupDirectoryOwned,Set-CampusLoginTask,Test-CampusTaskOwned,Test-CampusTaskDefinition,Test-CampusTaskPrincipalOwned,Test-CampusTaskActionOwned,Test-CampusRunValueOwned,Test-CampusShortcutOwned,Get-CampusAppShortcutName,Test-CampusAppShortcutOwned,Test-CampusAppShortcutFileOwned,Set-CampusAppShortcut,Remove-CampusAppShortcutIfOwned,Get-CampusUninstallShortcutName,Get-CampusUninstallCommandSpec,Test-CampusUninstallShortcutOwned,Test-CampusUninstallShortcutFileOwned,Set-CampusUninstallShortcut,Remove-CampusUninstallShortcutIfOwned,Test-CampusUninstallRegistryOwned,Set-CampusUninstallRegistryEntry,Remove-CampusUninstallRegistryIfOwned,Get-CampusAppVersion,Get-CampusDedicatedFolderName,Get-CampusAllowedManagedRelativeFiles,Get-CampusAllowedManagedSubdirectories,Get-CampusInstallPathLengthBudget,Resolve-CampusInstallTargetPath,Test-CampusPathOverlap,Test-CampusPathHasReparsePoint,Test-CampusProtectedLocation,Test-CampusExistingRootOwned,Test-CampusDiskSpaceSufficient,Test-CampusInstallPathSafety,Test-CampusInstallManifest,Read-CampusInstallManifest,Write-CampusInstallManifest,Find-CampusExistingInstallations,Test-CampusPrerequisites,Get-CampusOwnedProcesses,Stop-CampusOwnedProcesses,Test-CampusTargetFilesWritable,Get-CampusPowerShellEntryScript,Split-CampusWindowsCommandLine,Set-CampusDirectoryAcl,Test-CampusDirectoryAclCompliant,Get-CampusInstallErrorCode,Set-CampusInstallTestHooks,Reset-CampusInstallTestHooks
+Export-ModuleMember -Function Install-CampusAutoLogin,Uninstall-CampusAutoLogin,Get-CampusUninstallInspection,Get-CampusUpgradeTargetPlan,Test-CampusManagedRelativeFileOwned,Test-CampusWebView2ProfileDirectoryOwned,Test-CampusConfigContentOwned,Test-CampusCredentialContentOwned,Test-CampusWifiTargetContentOwned,Test-CampusLogFileOwned,Test-CampusBackupDirectoryOwned,Set-CampusLoginTask,Test-CampusTaskOwned,Test-CampusTaskDefinition,Test-CampusTaskPrincipalOwned,Test-CampusTaskActionOwned,Test-CampusRunValueOwned,Test-CampusShortcutOwned,Get-CampusAppShortcutName,Test-CampusAppShortcutOwned,Test-CampusAppShortcutFileOwned,Set-CampusAppShortcut,Remove-CampusAppShortcutIfOwned,Get-CampusUninstallShortcutName,Get-CampusUninstallCommandSpec,Test-CampusUninstallShortcutOwned,Test-CampusUninstallShortcutFileOwned,Set-CampusUninstallShortcut,Remove-CampusUninstallShortcutIfOwned,Test-CampusUninstallRegistryOwned,Set-CampusUninstallRegistryEntry,Remove-CampusUninstallRegistryIfOwned,Get-CampusAppVersion,Get-CampusDedicatedFolderName,Get-CampusAllowedManagedRelativeFiles,Get-CampusAllowedManagedSubdirectories,Get-CampusInstallPathLengthBudget,Resolve-CampusInstallTargetPath,Test-CampusPathOverlap,Test-CampusPathHasReparsePoint,Test-CampusProtectedLocation,Test-CampusExistingRootOwned,Test-CampusDiskSpaceSufficient,Test-CampusInstallPathSafety,Test-CampusInstallManifest,Read-CampusInstallManifest,Write-CampusInstallManifest,Find-CampusExistingInstallations,Test-CampusPrerequisites,Get-CampusOwnedProcesses,Stop-CampusOwnedProcesses,Test-CampusTargetFilesWritable,Get-CampusPowerShellEntryScript,Split-CampusWindowsCommandLine,Set-CampusDirectoryAcl,Test-CampusDirectoryAclCompliant,Get-CampusInstallErrorCode,Set-CampusInstallTestHooks,Reset-CampusInstallTestHooks

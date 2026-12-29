@@ -245,5 +245,387 @@ internal static partial class ReleaseUpdatesTests
         closing.Close();
         await pending;
         Expect(Directory.GetFiles(folder).Length == 0, "window close cancels pending download");
+
+        await OneClickStagingAndUiTests(dir);
+    }
+
+    private static readonly string[] FullPackageFiles = new[]
+    {
+        "安装.cmd", "卸载.cmd", "使用说明.txt",
+        "scripts/启动托盘.cmd", "scripts/CampusSetup.exe", "scripts/Install-Release.ps1", "scripts/Uninstall-Release.ps1",
+        "payload/CampusNetwork.psm1", "payload/CampusStorage.psm1", "payload/CampusConfig.psm1",
+        "payload/CampusDetection.psm1", "payload/CampusAuthentication.psm1", "payload/CampusCommands.psm1",
+        "payload/CampusWorker.psm1", "payload/CampusDiagnostics.psm1", "payload/CampusInstall.psm1",
+        "payload/Login.ps1", "payload/Worker.ps1", "payload/Invoke-CampusAuthentication.ps1",
+        "payload/Runtime.ps1", "payload/Set-CampusCredential.ps1",
+        "payload/bin/CampusPortal.exe", "payload/bin/Microsoft.Web.WebView2.Core.dll", "payload/bin/WebView2-LICENSE.txt",
+        "payload/bin/x86/WebView2Loader.dll", "payload/bin/x64/WebView2Loader.dll", "payload/bin/arm64/WebView2Loader.dll",
+        "payload/bin/CampusNetwork.Core.dll", "payload/Tray/CampusTray.exe", "payload/Tray/CampusNetwork.Core.dll"
+    };
+
+    private static byte[] CreateFullUpgradeZip(
+        string versionTag,
+        byte[] trayExeBytes,
+        byte[] setupExeBytes,
+        string omitRelative = null,
+        string extraBadEntry = null,
+        long bombZeroBytes = 0,
+        int extraEntryCount = 0)
+    {
+        string folder = "AHU-Campus-Helper-Windows-v" + versionTag;
+        using (var ms = new MemoryStream())
+        {
+            using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, true))
+            {
+                foreach (string rel in FullPackageFiles)
+                {
+                    if (omitRelative != null && String.Equals(rel, omitRelative, StringComparison.OrdinalIgnoreCase)) continue;
+                    var entry = archive.CreateEntry(folder + "/" + rel, CompressionLevel.Fastest);
+                    entry.LastWriteTime = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                    using (var s = entry.Open())
+                    {
+                        byte[] data;
+                        if (rel == "payload/Tray/CampusTray.exe") data = trayExeBytes;
+                        else if (rel == "scripts/CampusSetup.exe") data = setupExeBytes;
+                        else data = Encoding.UTF8.GetBytes("stub:" + rel);
+                        s.Write(data, 0, data.Length);
+                    }
+                }
+                if (extraBadEntry != null)
+                {
+                    var bad = archive.CreateEntry(extraBadEntry, CompressionLevel.Fastest);
+                    using (var s = bad.Open())
+                    {
+                        byte[] b = Encoding.ASCII.GetBytes("bad");
+                        s.Write(b, 0, b.Length);
+                    }
+                }
+                if (bombZeroBytes > 0)
+                {
+                    var bomb = archive.CreateEntry(folder + "/payload/bomb.dat", CompressionLevel.Optimal);
+                    using (var s = bomb.Open())
+                    {
+                        byte[] zeros = new byte[65536];
+                        long written = 0;
+                        while (written < bombZeroBytes)
+                        {
+                            int chunk = (int)Math.Min(zeros.Length, bombZeroBytes - written);
+                            s.Write(zeros, 0, chunk);
+                            written += chunk;
+                        }
+                    }
+                }
+                for (int i = 0; i < extraEntryCount; i++)
+                {
+                    var e = archive.CreateEntry(folder + "/payload/f" + i + ".txt", CompressionLevel.NoCompression);
+                    using (var s = e.Open()) { s.WriteByte(65); }
+                }
+            }
+            return ms.ToArray();
+        }
+    }
+
+    private static Server CreateUpgradeServer(string versionTag, byte[] zipBytes)
+    {
+        string name = "AHU-Campus-Helper-Windows-v" + versionTag + ".zip";
+        string baseUrl = "https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/download/v" + versionTag + "/";
+        var server = new Server();
+        server.Item["tag_name"] = "v" + versionTag;
+        server.Files.Clear();
+        server.Assets.Clear();
+        Action<string, byte[]> addAsset = (suffix, bytes) =>
+        {
+            string fn = name + suffix;
+            server.Files[fn] = bytes;
+            server.Assets.Add(new Map { { "name", fn }, { "state", "uploaded" }, { "size", bytes.Length },
+                { "digest", "sha256:" + Digest(bytes) }, { "browser_download_url", baseUrl + fn },
+                { "uploader", new Map { { "id", 279239150 } } } });
+        };
+        addAsset("", zipBytes);
+        addAsset(".sha256", Encoding.ASCII.GetBytes(Digest(zipBytes) + "  " + name + "\r\n"));
+        return server;
+    }
+
+    private static void CreateMockInstalledDir(string rootDir, byte[] trayExeBytes)
+    {
+        Directory.CreateDirectory(Path.Combine(rootDir, "Tray"));
+        File.WriteAllBytes(Path.Combine(rootDir, "Tray\\CampusTray.exe"), trayExeBytes);
+        File.WriteAllText(Path.Combine(rootDir, "Worker.ps1"), "# stub");
+        File.WriteAllText(Path.Combine(rootDir, "CampusInstall.psm1"), "# stub");
+    }
+
+    private static async Task RejectStage<T>(ReleasePackage pkg, Version current, Server server, string stageRoot, string name) where T : Exception
+    {
+        bool rejected = false;
+        try { await pkg.DownloadAndStage(current, null, CancellationToken.None, server, stageRoot); }
+        catch (T) { rejected = true; }
+        Expect(rejected && Directory.GetDirectories(stageRoot, "AHU-UpdateStage-*").Length == 0, name);
+    }
+
+    private static async Task OneClickStagingAndUiTests(string dir)
+    {
+        string stubs = Path.Combine(dir, "pe-stubs");
+        byte[] tray1210 = File.ReadAllBytes(Path.Combine(stubs, "tray-1.2.10.exe"));
+        byte[] tray129 = File.ReadAllBytes(Path.Combine(stubs, "tray-1.2.9.exe"));
+        byte[] tray1211 = File.ReadAllBytes(Path.Combine(stubs, "tray-1.2.11.exe"));
+        byte[] trayDev = File.ReadAllBytes(Path.Combine(stubs, "tray-dev.exe"));
+        byte[] setupStub = File.ReadAllBytes(Path.Combine(stubs, "setup-stub.exe"));
+
+        // 1. Read-only PE/version detection
+        Expect(ReleasePackage.ReadBinaryReleaseVersion(Path.Combine(stubs, "tray-1.2.10.exe")) == new Version("1.2.10"), "read binary release version 1.2.10");
+        Expect(ReleasePackage.ReadBinaryReleaseVersion(Path.Combine(stubs, "tray-dev.exe")) == null, "dev binary returns null version");
+        string junkPe = Path.Combine(dir, "not-pe.exe");
+        File.WriteAllBytes(junkPe, Encoding.ASCII.GetBytes("not a PE binary at all"));
+        Expect(!ReleasePackage.IsValidDotNetPe(junkPe) && ReleasePackage.ReadBinaryReleaseVersion(junkPe) == null, "reject non-PE file");
+
+        // 2. Eligibility checks: installed dir, dev build, anti-downgrade, source tree markers
+        string installedDir = Path.Combine(dir, "已安装 目录");
+        CreateMockInstalledDir(installedDir, tray129);
+        Expect(ReleasePackage.CheckUpgradeEligibility(installedDir, new Version("1.2.9"), new Version("1.2.10")).Allowed, "installed dir eligible");
+        var devElig = ReleasePackage.CheckUpgradeEligibility(installedDir, null, new Version("1.2.10"));
+        Expect(!devElig.Allowed && devElig.IsDevBuild && devElig.Reason.Contains("开发构建"), "dev build ineligible");
+        Expect(!ReleasePackage.CheckUpgradeEligibility(installedDir, new Version("1.2.9"), new Version("1.2.9")).Allowed, "same version blocked");
+        Expect(!ReleasePackage.CheckUpgradeEligibility(installedDir, new Version("1.2.9"), new Version("1.2.8")).Allowed, "older version blocked");
+
+        foreach (string marker in new[] { "Build-All.ps1", "Package-Release.ps1", ".git" })
+        {
+            string srcDir = Path.Combine(dir, "src-marker-" + marker.Replace(".", "_"));
+            CreateMockInstalledDir(srcDir, tray129);
+            if (marker == ".git") Directory.CreateDirectory(Path.Combine(srcDir, marker));
+            else File.WriteAllText(Path.Combine(srcDir, marker), "marker");
+            var srcElig = ReleasePackage.CheckUpgradeEligibility(srcDir, new Version("1.2.9"), new Version("1.2.10"));
+            Expect(!srcElig.Allowed && srcElig.IsSourceDirectory && srcElig.Reason.Contains("源码目录"), "source dir blocked: " + marker);
+        }
+        // Parent repo layout (<repo>/src with Build-All.ps1 in <repo>)
+        string fakeRepo = Path.Combine(dir, "fake-repo");
+        string fakeSrc = Path.Combine(fakeRepo, "src");
+        CreateMockInstalledDir(fakeSrc, tray129);
+        File.WriteAllText(Path.Combine(fakeRepo, "Build-All.ps1"), "# repo root");
+        var parentSrcElig = ReleasePackage.CheckUpgradeEligibility(fakeSrc, new Version("1.2.9"), new Version("1.2.10"));
+        Expect(!parentSrcElig.Allowed && parentSrcElig.IsSourceDirectory, "repo/src parent source tree blocked");
+
+        // 3. Stage temp root & DownloadAndStage security checks
+        string stageTemp = Directory.CreateDirectory(Path.Combine(dir, "st")).FullName;
+
+        // 3a. Valid complete package stages cleanly and reports stages
+        byte[] goodZip = CreateFullUpgradeZip("1.2.10", tray1210, setupStub);
+        var goodServer = CreateUpgradeServer("1.2.10", goodZip);
+        var stagesSeen = new List<UpgradeStage>();
+        var stageProgress = new Progress<UpgradeProgress>(p => { if (p != null) stagesSeen.Add(p.Stage); });
+        StagedRelease staged = await goodServer.Package().DownloadAndStage(new Version("1.2.9"), stageProgress, CancellationToken.None, goodServer, stageTemp);
+        Expect(staged != null && staged.Version == new Version("1.2.10") && staged.BinaryVersion == new Version("1.2.10") &&
+            File.Exists(staged.SetupExePath) && Directory.Exists(staged.StageBase), "valid package staged");
+        Expect(ReleasePackage.IsOwnedStageDirectoryPath(staged.StageBase, stageTemp), "owned stage dir matches format");
+        Expect(ReleasePackage.TryCleanupStageDirectory(staged.StageBase, stageTemp) && !Directory.Exists(staged.StageBase), "cleanup owned stage dir");
+
+        // 3b. Anti-downgrade pre-check before HTTP request
+        byte[] sameZip = CreateFullUpgradeZip("1.2.9", tray129, setupStub);
+        var sameServer = CreateUpgradeServer("1.2.9", sameZip);
+        var samePkg = ReleasePackage.Select(sameServer.Item, new Version("1.2.9"), null);
+        await RejectStage<InvalidDataException>(samePkg, new Version("1.2.9"), sameServer, stageTemp, "reject same version before download");
+        Expect(sameServer.Requests == 0, "anti-downgrade makes zero HTTP requests");
+
+        // 3c. Binary version mismatch / downgrade / dev / non-PE inside ZIP
+        var wrongVerServer = CreateUpgradeServer("1.2.10", CreateFullUpgradeZip("1.2.10", tray129, setupStub));
+        await RejectStage<InvalidDataException>(wrongVerServer.Package(), new Version("1.2.9"), wrongVerServer, stageTemp, "reject downgraded binary inside zip");
+        var newerMismatchServer = CreateUpgradeServer("1.2.10", CreateFullUpgradeZip("1.2.10", tray1211, setupStub));
+        await RejectStage<InvalidDataException>(newerMismatchServer.Package(), new Version("1.2.9"), newerMismatchServer, stageTemp, "reject mismatched binary version inside zip");
+        var devBinServer = CreateUpgradeServer("1.2.10", CreateFullUpgradeZip("1.2.10", trayDev, setupStub));
+        await RejectStage<InvalidDataException>(devBinServer.Package(), new Version("1.2.9"), devBinServer, stageTemp, "reject dev binary inside zip");
+        var junkBinServer = CreateUpgradeServer("1.2.10", CreateFullUpgradeZip("1.2.10", Encoding.ASCII.GetBytes("junk"), setupStub));
+        await RejectStage<InvalidDataException>(junkBinServer.Package(), new Version("1.2.9"), junkBinServer, stageTemp, "reject non-PE tray inside zip");
+        var junkSetupServer = CreateUpgradeServer("1.2.10", CreateFullUpgradeZip("1.2.10", tray1210, Encoding.ASCII.GetBytes("junk")));
+        await RejectStage<InvalidDataException>(junkSetupServer.Package(), new Version("1.2.9"), junkSetupServer, stageTemp, "reject non-PE setup inside zip");
+
+        // 3d. Missing critical payload file
+        var missingPsmServer = CreateUpgradeServer("1.2.10", CreateFullUpgradeZip("1.2.10", tray1210, setupStub, "payload/CampusInstall.psm1"));
+        await RejectStage<InvalidDataException>(missingPsmServer.Package(), new Version("1.2.9"), missingPsmServer, stageTemp, "reject missing CampusInstall.psm1");
+
+        // 3e. Zip-Slip & reserved Windows name
+        var slipServer = CreateUpgradeServer("1.2.10", CreateFullUpgradeZip("1.2.10", tray1210, setupStub, null, "AHU-Campus-Helper-Windows-v1.2.10/scripts/../../evil.txt"));
+        await RejectStage<InvalidDataException>(slipServer.Package(), new Version("1.2.9"), slipServer, stageTemp, "reject zip-slip traversal");
+        var reservedServer = CreateUpgradeServer("1.2.10", CreateFullUpgradeZip("1.2.10", tray1210, setupStub, null, "AHU-Campus-Helper-Windows-v1.2.10/payload/CON.txt"));
+        await RejectStage<InvalidDataException>(reservedServer.Package(), new Version("1.2.9"), reservedServer, stageTemp, "reject windows reserved device name");
+
+        // 3f. Zip Bomb (single entry > 64 MiB, cumulative total > 128 MiB across multiple entries, & entry count > 256)
+        byte[] sizeBombZip = CreateFullUpgradeZip("1.2.10", tray1210, setupStub, null, null, 130L * 1024 * 1024, 0);
+        Expect(sizeBombZip.Length < 1024 * 1024, "zip bomb compressed payload stays small");
+        var sizeBombServer = CreateUpgradeServer("1.2.10", sizeBombZip);
+        await RejectStage<InvalidDataException>(sizeBombServer.Package(), new Version("1.2.9"), sizeBombServer, stageTemp, "reject zip bomb > 128 MiB");
+
+        // Multi-entry cumulative zip bomb (3 x 46 MiB = 138 MiB > 128 MiB, each below 64 MiB single-entry cap)
+        byte[] multiBombZip;
+        using (var ms = new MemoryStream())
+        {
+            using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, true))
+            {
+                string folder = "AHU-Campus-Helper-Windows-v1.2.10";
+                foreach (string rel in FullPackageFiles)
+                {
+                    var entry = archive.CreateEntry(folder + "/" + rel, CompressionLevel.Fastest);
+                    using (var s = entry.Open())
+                    {
+                        byte[] data = rel == "payload/Tray/CampusTray.exe" ? tray1210 : (rel == "scripts/CampusSetup.exe" ? setupStub : Encoding.UTF8.GetBytes("stub:" + rel));
+                        s.Write(data, 0, data.Length);
+                    }
+                }
+                byte[] zeros = new byte[65536];
+                for (int b = 0; b < 3; b++)
+                {
+                    var be = archive.CreateEntry(folder + "/payload/multi-bomb-" + b + ".dat", CompressionLevel.Optimal);
+                    using (var s = be.Open())
+                    {
+                        long written = 0;
+                        while (written < 46L * 1024 * 1024)
+                        {
+                            s.Write(zeros, 0, zeros.Length);
+                            written += zeros.Length;
+                        }
+                    }
+                }
+            }
+            multiBombZip = ms.ToArray();
+        }
+        var multiBombServer = CreateUpgradeServer("1.2.10", multiBombZip);
+        await RejectStage<InvalidDataException>(multiBombServer.Package(), new Version("1.2.9"), multiBombServer, stageTemp, "reject cumulative multi-entry zip bomb > 128 MiB");
+
+        byte[] countBombZip = CreateFullUpgradeZip("1.2.10", tray1210, setupStub, null, null, 0, 240);
+        var countBombServer = CreateUpgradeServer("1.2.10", countBombZip);
+        await RejectStage<InvalidDataException>(countBombServer.Package(), new Version("1.2.9"), countBombServer, stageTemp, "reject entry count > 256");
+
+        // 3g. Signed client rejects unsigned / forged signature for upgrade staging, accepts valid signature
+        using (var key = new RSACng(2048))
+        {
+            var req = new CertificateRequest("CN=AHU upgrade test only", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using (var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1)))
+            {
+                var unsignedServer = CreateUpgradeServer("1.2.10", goodZip);
+                Expect(unsignedServer.Package(cert.RawData) == null, "signed client refuses unsigned upgrade");
+
+                var forgedServer = CreateUpgradeServer("1.2.10", goodZip);
+                byte[] sig = key.SignData(forgedServer.Files[ZipName + ".sha256"], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                byte[] badSig = (byte[])sig.Clone();
+                badSig[0] ^= 1;
+                forgedServer.Set(".sha256.sig", badSig);
+                await RejectStage<CryptographicException>(forgedServer.Package(cert.RawData), new Version("1.2.9"), forgedServer, stageTemp, "signed client rejects forged signature upgrade");
+                Expect(forgedServer.Requests == 2, "forged signature stops before ZIP download");
+
+                var signedGoodServer = CreateUpgradeServer("1.2.10", goodZip);
+                signedGoodServer.Set(".sha256.sig", sig);
+                StagedRelease signedStaged = await signedGoodServer.Package(cert.RawData).DownloadAndStage(new Version("1.2.9"), null, CancellationToken.None, signedGoodServer, stageTemp);
+                Expect(signedStaged != null && signedStaged.BinaryVersion == new Version("1.2.10"), "signed client accepts valid signed upgrade");
+                Expect(ReleasePackage.TryCleanupStageDirectory(signedStaged.StageBase, stageTemp), "cleanup signed stage dir");
+            }
+        }
+
+        // 3h. Reparse point protection (stage temp junction & non-owned cleanup refusal)
+        string personalDir = Directory.CreateDirectory(Path.Combine(stageTemp, "PersonalKeep")).FullName;
+        string personalFile = Path.Combine(personalDir, "keep.txt");
+        File.WriteAllText(personalFile, "do not delete");
+        Expect(!ReleasePackage.TryCleanupStageDirectory(personalDir, stageTemp) && File.Exists(personalFile), "refuse non-owned dir cleanup");
+        string badNameDir = Directory.CreateDirectory(Path.Combine(stageTemp, "AHU-UpdateStage-custom")).FullName;
+        File.WriteAllText(Path.Combine(badNameDir, "keep2.txt"), "keep");
+        Expect(!ReleasePackage.TryCleanupStageDirectory(badNameDir, stageTemp) && Directory.Exists(badNameDir), "refuse malformed stage dir name");
+
+        string junctionStage = Path.Combine(stageTemp, "AHU-UpdateStage-" + Guid.NewGuid().ToString("N"));
+        var mkj = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + junctionStage + "\" \"" + personalDir + "\"")
+        { UseShellExecute = false, CreateNoWindow = true });
+        mkj.WaitForExit();
+        Expect(mkj.ExitCode == 0 && Directory.Exists(junctionStage), "created test junction");
+        try
+        {
+            Expect(!ReleasePackage.IsOwnedStageDirectoryPath(junctionStage, stageTemp), "junction rejected as stage dir");
+            Expect(!ReleasePackage.TryCleanupStageDirectory(junctionStage, stageTemp) && File.Exists(personalFile), "never delete through junction");
+            await RejectStage<InvalidDataException>(CreateUpgradeServer("1.2.10", goodZip).Package(), new Version("1.2.9"), CreateUpgradeServer("1.2.10", goodZip), junctionStage, "reject junction as temp root");
+        }
+        finally
+        {
+            try { Directory.Delete(junctionStage, false); } catch { }
+        }
+
+        // 3i. Stale stage directory cleanup (empty & old cleaned, fresh non-empty & non-owned preserved)
+        string emptyStale = Directory.CreateDirectory(Path.Combine(stageTemp, "AHU-UpdateStage-" + Guid.NewGuid().ToString("N"))).FullName;
+        string freshActive = Directory.CreateDirectory(Path.Combine(stageTemp, "AHU-UpdateStage-" + Guid.NewGuid().ToString("N"))).FullName;
+        File.WriteAllText(Path.Combine(freshActive, "active.txt"), "in use");
+        string oldStale = Directory.CreateDirectory(Path.Combine(stageTemp, "AHU-UpdateStage-" + Guid.NewGuid().ToString("N"))).FullName;
+        File.WriteAllText(Path.Combine(oldStale, "old.txt"), "stale");
+        Directory.SetLastWriteTimeUtc(oldStale, DateTime.UtcNow.AddHours(-2));
+        int cleanedCount = ReleasePackage.CleanupStaleStageDirectories(stageTemp, TimeSpan.FromMinutes(30));
+        Expect(cleanedCount == 2 && !Directory.Exists(emptyStale) && !Directory.Exists(oldStale) && Directory.Exists(freshActive) && Directory.Exists(personalDir) && Directory.Exists(badNameDir), "stale stage cleanup precision");
+        Expect(ReleasePackage.TryCleanupStageDirectory(freshActive, stageTemp), "cleanup fresh stage dir");
+        Directory.Delete(badNameDir, true);
+        Directory.Delete(personalDir, true);
+
+        // 4. UpdateWindow UI tests for dev build, source dir, confirmation decline, cancel, fail/retry & handoff
+        var rel1210 = Release("v1.2.10");
+        rel1210.Package = CreateUpgradeServer("1.2.10", goodZip).Package();
+
+        var devWin = new UpdateWindow(new ReleaseUpdates(installedDir, () => rel1210, null, true), rel1210);
+        Expect(devWin.UpgradeButton.Visibility == Visibility.Visible && !devWin.UpgradeButton.IsEnabled &&
+            devWin.TransferText.Text.Contains("开发构建"), "dev build disables one-click upgrade in UI");
+        devWin.Close();
+
+        string srcUiDir = Path.Combine(dir, "src-ui-test");
+        CreateMockInstalledDir(srcUiDir, tray129);
+        File.WriteAllText(Path.Combine(srcUiDir, "Build-All.ps1"), "# src");
+        var srcWin = new UpdateWindow(new ReleaseUpdates(srcUiDir, () => rel1210), rel1210);
+        Expect(!srcWin.UpgradeButton.IsEnabled && srcWin.DownloadButton.IsEnabled && srcWin.TransferText.Text.Contains("源码目录"),
+            "source dir disables one-click upgrade but keeps manual download");
+        srcWin.Close();
+
+        var uiWin = new UpdateWindow(new ReleaseUpdates(installedDir, () => rel1210), rel1210);
+        uiWin.StageTempRootOverride = stageTemp;
+        uiWin.WorkerRunningOverride = true;
+        Expect(uiWin.UpgradeButton.Visibility == Visibility.Visible && uiWin.UpgradeButton.IsEnabled &&
+            (string)uiWin.UpgradeButton.Content == "立即更新" &&
+            (string)uiWin.DownloadButton.Content == "仅下载安装包", "eligible installed dir offers one-click upgrade and manual download");
+
+        // 4a. Declining confirmation makes zero requests
+        string capturedConfirm = null;
+        var declineServer = CreateUpgradeServer("1.2.10", goodZip);
+        uiWin.ConfirmUpgradeHook = msg => { capturedConfirm = msg; return false; };
+        bool declinedResult = await uiWin.StartOneClickUpgrade(declineServer);
+        Expect(!declinedResult && declineServer.Requests == 0 && capturedConfirm != null &&
+            capturedConfirm.Contains(installedDir) && capturedConfirm.Contains("多账号"), "declining confirmation aborts cleanly");
+
+        // 4b. Failed upgrade cleans temp and switches button to Retry
+        uiWin.ConfirmUpgradeHook = msg => true;
+        var failUpgradeServer = CreateUpgradeServer("1.2.10", goodZip);
+        failUpgradeServer.Fail = true;
+        bool failedResult = await uiWin.StartOneClickUpgrade(failUpgradeServer);
+        Expect(!failedResult && (string)uiWin.UpgradeButton.Content == "重试升级" && uiWin.UpgradeButton.IsEnabled &&
+            Directory.GetDirectories(stageTemp, "AHU-UpdateStage-*").Length == 0, "failed upgrade cleans stage and enables retry");
+
+        // 4c. Cancelling stalled upgrade cleans stage
+        var stallUpgradeServer = CreateUpgradeServer("1.2.10", goodZip);
+        stallUpgradeServer.Stall = true;
+        var cancelTask = uiWin.StartOneClickUpgrade(stallUpgradeServer);
+        await Task.WhenAny(stallUpgradeServer.Started.Task, Task.Delay(3000));
+        Expect(stallUpgradeServer.Started.Task.IsCompleted && (string)uiWin.UpgradeButton.Content == "取消升级", "cancel upgrade button active");
+        uiWin.UpgradeButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        bool cancelledResult = await cancelTask;
+        Expect(!cancelledResult && Directory.GetDirectories(stageTemp, "AHU-UpdateStage-*").Length == 0, "cancel upgrade cleans stage");
+
+        // 4d. Launch failure cleans stage
+        uiWin.LaunchUpgradeHook = (s, rootPath, workerOn) => { throw new IOException("launch failed"); };
+        bool launchFailResult = await uiWin.StartOneClickUpgrade(CreateUpgradeServer("1.2.10", goodZip));
+        Expect(!launchFailResult && Directory.GetDirectories(stageTemp, "AHU-UpdateStage-*").Length == 0, "handoff launch failure cleans stage");
+
+        // 4e. Successful handoff passes staged release + worker flag + exits tray
+        StagedRelease handedStaged = null;
+        string handedRoot = null;
+        bool handedWorker = false;
+        bool exitedTray = false;
+        uiWin.LaunchUpgradeHook = (s, rootPath, workerOn) => { handedStaged = s; handedRoot = rootPath; handedWorker = workerOn; };
+        uiWin.ExitAfterHandoffHook = () => { exitedTray = true; uiWin.Close(); };
+        bool okResult = await uiWin.StartOneClickUpgrade(CreateUpgradeServer("1.2.10", goodZip));
+        Expect(okResult && exitedTray && handedStaged != null && handedRoot == installedDir && handedWorker &&
+            Directory.Exists(handedStaged.StageBase), "successful handoff transfers stage and exits tray");
+
+        string builtArgs = ReleaseUpgrader.BuildUpgradeArguments(handedStaged, installedDir, 4321, 987654321L, true, true);
+        Expect(builtArgs.Contains("-OneClickUpgrade") && builtArgs.Contains("-PreserveExistingSystemEntries") &&
+            builtArgs.Contains("-WaitPid 4321") && builtArgs.Contains("-RestoreWorkerRunning true") &&
+            builtArgs.Contains(installedDir) && builtArgs.Contains(handedStaged.StageBase), "upgrade CLI arguments formatted");
+        Expect(ReleasePackage.TryCleanupStageDirectory(handedStaged.StageBase, stageTemp), "cleanup test handed stage");
     }
 }

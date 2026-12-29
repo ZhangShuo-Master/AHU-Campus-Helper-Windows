@@ -45,7 +45,14 @@ param(
     [switch]$NoLaunch,
     [switch]$Wizard,
     [switch]$NoWizard,
-    [switch]$Quiet
+    [switch]$Quiet,
+    [switch]$OneClickUpgrade,
+    [string]$UpgradeTarget = '',
+    [string]$ExpectedVersion = '',
+    [int]$WaitPid = 0,
+    [string]$RestoreWorkerRunning = '',
+    [switch]$PreserveExistingSystemEntries,
+    [string]$CleanupStageDir = ''
 )
 
 Set-StrictMode -Version Latest
@@ -60,6 +67,10 @@ if ($null -ne $TaskName) { $TaskName = $TaskName.Trim() }
 if ($null -ne $RunValueName) { $RunValueName = $RunValueName.Trim() }
 if ($null -ne $DesktopDirectory) { $DesktopDirectory = $DesktopDirectory.Trim() }
 if ($null -ne $StartMenuDirectory) { $StartMenuDirectory = $StartMenuDirectory.Trim() }
+if ($null -ne $UpgradeTarget) { $UpgradeTarget = $UpgradeTarget.Trim() }
+if ($null -ne $ExpectedVersion) { $ExpectedVersion = $ExpectedVersion.Trim() }
+if ($null -ne $RestoreWorkerRunning) { $RestoreWorkerRunning = $RestoreWorkerRunning.Trim() }
+if ($null -ne $CleanupStageDir) { $CleanupStageDir = $CleanupStageDir.Trim() }
 
 # --- Pre-import & zero-side-effect package integrity / source-tree detection ---
 $packageRoot = Split-Path -Parent $PSScriptRoot
@@ -198,6 +209,67 @@ function Normalize-CampusForwardDirArg {
     return $trimmed.TrimEnd('\', '/')
 }
 
+if ($OneClickUpgrade -and (-not $Quiet) -and (-not $NoWizard) -and ($env:CAMPUS_SETUP_FORCE_CLI -ne '1')) {
+    $targetForWiz = if (-not [string]::IsNullOrWhiteSpace($UpgradeTarget)) { $UpgradeTarget } else { $InstallRoot }
+    if ([string]::IsNullOrWhiteSpace($targetForWiz)) {
+        Write-Output '[ERROR_CODE: INVALID_PARAMETER_OR_CONFLICT] (ExitCode=12)'
+        Write-Output '一键升级需要指定有效的 -UpgradeTarget 安装目录。'
+        exit 12
+    }
+    $wizardExe = Join-Path $packageRoot 'scripts\CampusSetup.exe'
+    $wizArgs = [System.Collections.Generic.List[string]]::new()
+    $wizArgs.Add('-OneClickUpgrade')
+    $wizArgs.Add('-PackageRoot')
+    $wizArgs.Add((Normalize-CampusForwardDirArg $packageRoot))
+    $wizArgs.Add('-UpgradeTarget')
+    $wizArgs.Add((Normalize-CampusForwardDirArg $targetForWiz))
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        $wizArgs.Add('-ExpectedVersion')
+        $wizArgs.Add($ExpectedVersion)
+    }
+    if ($WaitPid -gt 0) {
+        $wizArgs.Add('-WaitPid')
+        $wizArgs.Add([string]$WaitPid)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($RestoreWorkerRunning)) {
+        $wizArgs.Add('-RestoreWorkerRunning')
+        $wizArgs.Add($RestoreWorkerRunning)
+    }
+    if ($PreserveExistingSystemEntries) {
+        $wizArgs.Add('-PreserveExistingSystemEntries')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($CleanupStageDir)) {
+        $wizArgs.Add('-CleanupStageDir')
+        $wizArgs.Add((Normalize-CampusForwardDirArg $CleanupStageDir))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TaskName)) {
+        $wizArgs.Add('-TaskName')
+        $wizArgs.Add($TaskName)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($RunValueName)) {
+        $wizArgs.Add('-RunValueName')
+        $wizArgs.Add($RunValueName)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($DesktopDirectory)) {
+        $wizArgs.Add('-DesktopDirectory')
+        $wizArgs.Add((Normalize-CampusForwardDirArg $DesktopDirectory))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($StartMenuDirectory)) {
+        $wizArgs.Add('-StartMenuDirectory')
+        $wizArgs.Add((Normalize-CampusForwardDirArg $StartMenuDirectory))
+    }
+    if ($NoLaunch) {
+        $wizArgs.Add('-NoLaunch')
+    }
+    $quotedWizArgs = ($wizArgs | ForEach-Object { Format-CampusWin32ProcessArg $_ }) -join ' '
+    $wPsi = [Diagnostics.ProcessStartInfo]::new($wizardExe, $quotedWizArgs)
+    $wPsi.UseShellExecute = $false
+    $wPsi.WorkingDirectory = [Environment]::SystemDirectory
+    $wProc = [Diagnostics.Process]::Start($wPsi)
+    $wProc.WaitForExit()
+    exit $wProc.ExitCode
+}
+
 if ($shouldLaunchWizard) {
     $wizardExe = Join-Path $packageRoot 'scripts\CampusSetup.exe'
     $wizArgs = [System.Collections.Generic.List[string]]::new()
@@ -251,6 +323,145 @@ function Resolve-CampusInstallExitCode {
         'PREREQUISITE_OR_CREDENTIAL_ERROR' { return 15 }
         default { return 1 }
     }
+}
+
+function Try-ParseCampusSemVer {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $t = $Text.Trim()
+    if ($t -cnotmatch '\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z') { return $null }
+    try { return [Version]::Parse($t) } catch { return $null }
+}
+
+function Invoke-CampusSafeStageCleanup {
+    param([string]$StageDir, [string]$UpgradeTargetPath)
+    if ([string]::IsNullOrWhiteSpace($StageDir)) { return }
+    try {
+        $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/')
+        $normStage = [IO.Path]::GetFullPath($StageDir).TrimEnd('\', '/')
+        if ($normStage.Length -le ($tempRoot.Length + 1)) { return }
+        if (-not $normStage.StartsWith(($tempRoot + '\'), [StringComparison]::OrdinalIgnoreCase)) { return }
+        $leaf = [IO.Path]::GetFileName($normStage)
+        if ($leaf -cnotmatch '\AAHU-UpdateStage-[0-9a-f]{32}\z') { return }
+        if ([IO.File]::Exists($normStage) -or -not [IO.Directory]::Exists($normStage)) { return }
+        if ((Test-CampusPathHasReparsePoint -TargetPath $normStage).HasReparsePoint) { return }
+        if (-not [string]::IsNullOrWhiteSpace($UpgradeTargetPath)) {
+            $normTarget = [IO.Path]::GetFullPath($UpgradeTargetPath).TrimEnd('\', '/')
+            if ($normStage.Equals($normTarget, [StringComparison]::OrdinalIgnoreCase) -or
+                $normStage.StartsWith(($normTarget + '\'), [StringComparison]::OrdinalIgnoreCase) -or
+                $normTarget.StartsWith(($normStage + '\'), [StringComparison]::OrdinalIgnoreCase)) { return }
+        }
+        $clearTree = $null
+        $clearTree = {
+            param([string]$Dir)
+            if (-not [IO.Directory]::Exists($Dir)) { return }
+            if (([IO.File]::GetAttributes($Dir) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return }
+            foreach ($f in [IO.Directory]::GetFiles($Dir)) {
+                $attr = [IO.File]::GetAttributes($f)
+                if (($attr -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+                    if (($attr -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+                        [IO.File]::SetAttributes($f, ($attr -band (-bnot [IO.FileAttributes]::ReadOnly)))
+                    }
+                    try { [IO.File]::Delete($f) } catch { }
+                }
+            }
+            foreach ($c in [IO.Directory]::GetDirectories($Dir)) { & $clearTree $c }
+            if ([IO.Directory]::GetFileSystemEntries($Dir).Length -eq 0) {
+                try { [IO.Directory]::Delete($Dir, $false) } catch { }
+            }
+        }
+        & $clearTree $normStage
+    } catch { }
+}
+
+$oneClickNewVersionText = ''
+$cliRestoreWorkerFlag = $null
+if (-not [string]::IsNullOrWhiteSpace($RestoreWorkerRunning)) {
+    if ($RestoreWorkerRunning -imatch '^(true|1)$') { $cliRestoreWorkerFlag = $true }
+    elseif ($RestoreWorkerRunning -imatch '^(false|0)$') { $cliRestoreWorkerFlag = $false }
+}
+
+if ($OneClickUpgrade -or $PreserveExistingSystemEntries) {
+    if (-not [string]::IsNullOrWhiteSpace($UpgradeTarget) -and [string]::IsNullOrWhiteSpace($InstallRoot)) {
+        $InstallRoot = $UpgradeTarget
+    }
+    if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
+        Write-Output '[ERROR_CODE: INVALID_PARAMETER_OR_CONFLICT] (ExitCode=12)'
+        Write-Output '保留原系统入口升级模式需要指定 -UpgradeTarget 或 -InstallRoot。'
+        Invoke-CampusSafeStageCleanup -StageDir $CleanupStageDir -UpgradeTargetPath $InstallRoot
+        exit 12
+    }
+    $planParams = @{ RootPath = $InstallRoot }
+    if (-not [string]::IsNullOrWhiteSpace($TaskName)) { $planParams['TaskName'] = $TaskName }
+    if (-not [string]::IsNullOrWhiteSpace($RunValueName)) { $planParams['RunValueName'] = $RunValueName }
+    if (-not [string]::IsNullOrWhiteSpace($DesktopDirectory)) { $planParams['DesktopDirectory'] = $DesktopDirectory }
+    if (-not [string]::IsNullOrWhiteSpace($StartMenuDirectory)) { $planParams['StartMenuDirectory'] = $StartMenuDirectory }
+    $upgradePlan = Get-CampusUpgradeTargetPlan @planParams
+    if (-not $upgradePlan.CanUpgrade) {
+        $ec = Resolve-CampusInstallExitCode $upgradePlan.Code
+        Write-Output ('[ERROR_CODE: ' + $upgradePlan.Code + '] (ExitCode=' + $ec + ')')
+        Write-Output ('升级未完成：' + $upgradePlan.Reason)
+        Invoke-CampusSafeStageCleanup -StageDir $CleanupStageDir -UpgradeTargetPath $InstallRoot
+        exit $ec
+    }
+    if ($OneClickUpgrade -or (-not [string]::IsNullOrWhiteSpace($ExpectedVersion))) {
+        $newTrayExe = Join-Path $payloadRoot 'Tray\CampusTray.exe'
+        $newPv = ''
+        if ([IO.File]::Exists($newTrayExe) -and (([IO.File]::GetAttributes($newTrayExe) -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            try { $newPv = ([string][Diagnostics.FileVersionInfo]::GetVersionInfo($newTrayExe).ProductVersion).Trim() } catch { $newPv = '' }
+        }
+        $newVerObj = Try-ParseCampusSemVer $newPv
+        if ($null -eq $newVerObj) {
+            Write-Output '[ERROR_CODE: INCOMPLETE_RELEASE_PACKAGE] (ExitCode=11)'
+            Write-Output '升级未完成：新安装包中的 payload\Tray\CampusTray.exe 缺少有效正式版本号。'
+            Invoke-CampusSafeStageCleanup -StageDir $CleanupStageDir -UpgradeTargetPath $upgradePlan.NormalizedRoot
+            exit 11
+        }
+        $oneClickNewVersionText = $newVerObj.ToString()
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+            $expVerObj = Try-ParseCampusSemVer $ExpectedVersion
+            if ($null -eq $expVerObj -or $expVerObj -ne $newVerObj) {
+                Write-Output '[ERROR_CODE: INCOMPLETE_RELEASE_PACKAGE] (ExitCode=11)'
+                Write-Output ('升级未完成：新安装包版本（v' + $newVerObj + '）与预期升级版本（v' + $ExpectedVersion + '）不一致。')
+                Invoke-CampusSafeStageCleanup -StageDir $CleanupStageDir -UpgradeTargetPath $upgradePlan.NormalizedRoot
+                exit 11
+            }
+        }
+        if ($OneClickUpgrade) {
+            $existingVerObj = Try-ParseCampusSemVer $upgradePlan.BinaryVersion
+            if ($null -eq $existingVerObj) { $existingVerObj = Try-ParseCampusSemVer $upgradePlan.ManifestVersion }
+            if ($null -eq $existingVerObj) {
+                Write-Output '[ERROR_CODE: INVALID_PARAMETER_OR_CONFLICT] (ExitCode=12)'
+                Write-Output '升级未完成：目标安装目录未检测到有效正式版本号（可能为开发构建），已禁用一键升级。'
+                Invoke-CampusSafeStageCleanup -StageDir $CleanupStageDir -UpgradeTargetPath $upgradePlan.NormalizedRoot
+                exit 12
+            }
+            if ($newVerObj -le $existingVerObj) {
+                Write-Output '[ERROR_CODE: INVALID_PARAMETER_OR_CONFLICT] (ExitCode=12)'
+                Write-Output ('升级未完成：目标升级版本（v' + $newVerObj + '）不高于当前已安装版本（v' + $existingVerObj + '），已拦截降级或重复升级。')
+                Invoke-CampusSafeStageCleanup -StageDir $CleanupStageDir -UpgradeTargetPath $upgradePlan.NormalizedRoot
+                exit 12
+            }
+        }
+    }
+    if ($WaitPid -gt 0) {
+        $waitDeadline = [DateTime]::UtcNow.AddSeconds(12)
+        while ([DateTime]::UtcNow -lt $waitDeadline) {
+            $wp = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
+            if ($null -eq $wp) { break }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    $InstallRoot = $upgradePlan.NormalizedRoot
+    $TaskName = $upgradePlan.TaskName
+    $RunValueName = $upgradePlan.RunValueName
+    $CreateDesktopShortcut = [bool]$upgradePlan.HasDesktopShortcut
+    $CreateStartMenuShortcut = [bool]$upgradePlan.HasStartMenuShortcut
+    $RegisterTask = [bool]$upgradePlan.HasLoginTask
+    $StartWithWindows = [bool]$upgradePlan.HasRunStartup
+    $RegisterUninstallEntry = [bool]$upgradePlan.HasUninstallRegistry
+    if (-not $upgradePlan.HasUninstallRegistry) { $NoUninstallEntry = $true }
+    $Quiet = $true
 }
 
 if (-not [string]::IsNullOrWhiteSpace($ParentDirectory) -and [string]::IsNullOrWhiteSpace($InstallRoot)) {
@@ -384,7 +595,17 @@ if ($StartWithWindows) { $installParams['StartWithWindows'] = $true }
 if ($CreateDesktopShortcut) { $installParams['CreateDesktopShortcut'] = $true }
 if ($CreateStartMenuShortcut) {
     $installParams['CreateStartMenuShortcut'] = $true
-    $installParams['CreateStartMenuUninstallShortcut'] = $true
+    if ($OneClickUpgrade -or $PreserveExistingSystemEntries) {
+        $installParams['CreateStartMenuUninstallShortcut'] = [bool]$upgradePlan.HasStartMenuUninstallShortcut
+    } else {
+        $installParams['CreateStartMenuUninstallShortcut'] = $true
+    }
+}
+if (($OneClickUpgrade -or $PreserveExistingSystemEntries) -and -not [string]::IsNullOrWhiteSpace($upgradePlan.UninstallKeyName)) {
+    $installParams['UninstallKeyName'] = $upgradePlan.UninstallKeyName
+}
+if (-not [string]::IsNullOrWhiteSpace($oneClickNewVersionText)) {
+    $installParams['AppVersion'] = $oneClickNewVersionText
 }
 if ($enableUninstallEntry) { $installParams['RegisterUninstallEntry'] = $true }
 if (-not [string]::IsNullOrWhiteSpace($DesktopDirectory)) { $installParams['DesktopDirectory'] = $DesktopDirectory }
@@ -398,6 +619,7 @@ try {
     $exitCode = Resolve-CampusInstallExitCode $code
     Write-Output ('[ERROR_CODE: ' + $code + '] (ExitCode=' + $exitCode + ')')
     Write-Output ('安装或升级未完成：' + $_.Exception.Message)
+    Invoke-CampusSafeStageCleanup -StageDir $CleanupStageDir -UpgradeTargetPath $InstallRoot
     exit $exitCode
 }
 
@@ -423,7 +645,12 @@ if ($null -ne $result.PreservedNotices -and @($result.PreservedNotices).Count -g
 if (-not $NoLaunch) {
     $trayExe = Join-Path $result.RootPath 'Tray\CampusTray.exe'
     if ([IO.File]::Exists($trayExe)) {
-        if ($interactive) {
+        if ($OneClickUpgrade) {
+            $effRestore = ([bool]$result.HadWorkerRunning) -or ($cliRestoreWorkerFlag -eq $true)
+            $trayArg = if ($effRestore) { '-StartWorker' } else { '-NoAutoStartWorker' }
+            Start-Process -FilePath $trayExe -ArgumentList $trayArg -WorkingDirectory $result.RootPath | Out-Null
+            Write-Output ('已启动新版校园网助手（' + $(if ($effRestore) { '并恢复后台自动连接' } else { '保持后台自动连接已停止状态' }) + '）。')
+        } elseif ($interactive) {
             Start-Process -FilePath $trayExe -ArgumentList '-ShowWindow' -WorkingDirectory $result.RootPath | Out-Null
             Write-Output '已启动校园网助手主窗口，请在“账号管理”中保存校园网账号密码。'
         } else {
@@ -432,4 +659,5 @@ if (-not $NoLaunch) {
         }
     }
 }
+Invoke-CampusSafeStageCleanup -StageDir $CleanupStageDir -UpgradeTargetPath $result.RootPath
 exit 0

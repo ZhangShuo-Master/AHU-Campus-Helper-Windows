@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -17,11 +18,90 @@ using System.Threading.Tasks;
 
 namespace AHU.CampusNetwork.Tray
 {
+    internal enum UpgradeStage
+    {
+        CheckingManifest,
+        Downloading,
+        VerifyingPackage,
+        ExtractingAndValidating,
+        HandingOff
+    }
+
+    internal sealed class UpgradeProgress
+    {
+        internal UpgradeStage Stage;
+        internal long BytesReceived;
+        internal long TotalBytes;
+    }
+
+    internal sealed class UpgradeEligibility
+    {
+        internal bool Allowed;
+        internal bool IsDevBuild;
+        internal bool IsSourceDirectory;
+        internal string Reason;
+    }
+
+    internal sealed class StagedRelease
+    {
+        internal Version Version;
+        internal Version BinaryVersion;
+        internal string StageBase;
+        internal string ZipPath;
+        internal string PackageRoot;
+        internal string PayloadRoot;
+        internal string SetupExePath;
+    }
+
     internal sealed class ReleasePackage
     {
         // GitHub numeric account ID of ZhangShuo-Master. Never trust a display name or a URL from release notes.
         private const long Publisher = 279239150;
         private const string Origin = "https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/download/";
+        internal const long MaxExtractedBytes = 128L * 1024 * 1024;
+        internal const int MaxExtractedEntries = 256;
+        internal const long MaxSingleEntryBytes = 64L * 1024 * 1024;
+        private static readonly Regex SemVerPattern = new Regex(@"\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z", RegexOptions.Compiled);
+        private static readonly Regex StageLeafPattern = new Regex(@"\AAHU-UpdateStage-[0-9a-f]{32}\z", RegexOptions.Compiled);
+        private static readonly HashSet<string> ReservedWindowsNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
+        private static readonly string[] RequiredUpgradeRelatives = new[]
+        {
+            "安装.cmd",
+            "卸载.cmd",
+            "使用说明.txt",
+            "scripts\\启动托盘.cmd",
+            "scripts\\CampusSetup.exe",
+            "scripts\\Install-Release.ps1",
+            "scripts\\Uninstall-Release.ps1",
+            "payload\\CampusNetwork.psm1",
+            "payload\\CampusStorage.psm1",
+            "payload\\CampusConfig.psm1",
+            "payload\\CampusDetection.psm1",
+            "payload\\CampusAuthentication.psm1",
+            "payload\\CampusCommands.psm1",
+            "payload\\CampusWorker.psm1",
+            "payload\\CampusDiagnostics.psm1",
+            "payload\\CampusInstall.psm1",
+            "payload\\Login.ps1",
+            "payload\\Worker.ps1",
+            "payload\\Invoke-CampusAuthentication.ps1",
+            "payload\\Runtime.ps1",
+            "payload\\Set-CampusCredential.ps1",
+            "payload\\bin\\CampusPortal.exe",
+            "payload\\bin\\Microsoft.Web.WebView2.Core.dll",
+            "payload\\bin\\WebView2-LICENSE.txt",
+            "payload\\bin\\x86\\WebView2Loader.dll",
+            "payload\\bin\\x64\\WebView2Loader.dll",
+            "payload\\bin\\arm64\\WebView2Loader.dll",
+            "payload\\bin\\CampusNetwork.Core.dll",
+            "payload\\Tray\\CampusTray.exe",
+            "payload\\Tray\\CampusNetwork.Core.dll"
+        };
         internal readonly Version Version;
         internal readonly string Name;
         internal long Size { get { return archive.Size; } }
@@ -200,7 +280,9 @@ namespace AHU.CampusNetwork.Tray
                 {
                     string name = entry.FullName.Replace('\\', '/');
                     if (!name.StartsWith(prefix, StringComparison.Ordinal) || name.Contains(":") ||
-                        name.Contains("/../") || name.Contains("/./") || name.Contains("//") || !names.Add(name))
+                        name.Contains("/../") || name.EndsWith("/..", StringComparison.Ordinal) ||
+                        name.Contains("/./") || name.EndsWith("/.", StringComparison.Ordinal) ||
+                        name.Contains("//") || !names.Add(name))
                         throw new InvalidDataException();
                 }
             }
@@ -280,6 +362,547 @@ namespace AHU.CampusNetwork.Tray
                 finally
                 {
                     if (temp != null) try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        private static bool IsReparsePoint(string path)
+        {
+            try
+            {
+                if (!File.Exists(path) && !Directory.Exists(path)) return false;
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch { return true; }
+        }
+
+        internal static bool HasReparsePointInPath(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path)) return true;
+            try
+            {
+                string full = Path.GetFullPath(path).TrimEnd('\\', '/');
+                string rootPart = Path.GetPathRoot(full);
+                if (String.IsNullOrEmpty(rootPart)) return true;
+                string rel = full.Substring(rootPart.Length).Trim('\\', '/');
+                string current = rootPart.TrimEnd('\\', '/') + "\\";
+                if (!String.IsNullOrEmpty(rel))
+                {
+                    string[] segments = rel.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < segments.Length; i++)
+                    {
+                        current = Path.Combine(current, segments[i]);
+                        if (File.Exists(current) || Directory.Exists(current))
+                        {
+                            if (IsReparsePoint(current)) return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            catch { return true; }
+        }
+
+        private static bool HasSourceMarkers(string directory)
+        {
+            if (String.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return false;
+            return File.Exists(Path.Combine(directory, "Build-All.ps1")) ||
+                File.Exists(Path.Combine(directory, "Package-Release.ps1")) ||
+                Directory.Exists(Path.Combine(directory, ".git")) ||
+                File.Exists(Path.Combine(directory, ".git")) ||
+                Directory.Exists(Path.Combine(directory, "src\\Tray")) ||
+                File.Exists(Path.Combine(directory, "build\\Build-CampusTray.ps1"));
+        }
+
+        internal static bool IsSourceDirectory(string installRoot)
+        {
+            if (String.IsNullOrWhiteSpace(installRoot)) return false;
+            try
+            {
+                string norm = Path.GetFullPath(installRoot).TrimEnd('\\', '/');
+                if (HasSourceMarkers(norm)) return true;
+                string leaf = Path.GetFileName(norm);
+                if (String.Equals(leaf, "src", StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(leaf, "release", StringComparison.OrdinalIgnoreCase))
+                {
+                    DirectoryInfo parent = Directory.GetParent(norm);
+                    if (parent != null && HasSourceMarkers(parent.FullName)) return true;
+                }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        internal static UpgradeEligibility CheckUpgradeEligibility(string installRoot, Version currentVersion, Version targetVersion = null)
+        {
+            if (currentVersion == null)
+            {
+                return new UpgradeEligibility
+                {
+                    Allowed = false,
+                    IsDevBuild = true,
+                    Reason = "当前为开发构建（无正式版本号），已禁用一键升级，不会改动开发或源码目录。"
+                };
+            }
+            if (targetVersion != null && targetVersion <= currentVersion)
+            {
+                return new UpgradeEligibility
+                {
+                    Allowed = false,
+                    Reason = "目标版本不高于当前版本，已拦截降级或重复升级。"
+                };
+            }
+            if (String.IsNullOrWhiteSpace(installRoot))
+            {
+                return new UpgradeEligibility
+                {
+                    Allowed = false,
+                    Reason = "无法识别当前安装目录，已禁用一键升级。"
+                };
+            }
+            string norm;
+            try { norm = Path.GetFullPath(installRoot).TrimEnd('\\', '/'); }
+            catch
+            {
+                return new UpgradeEligibility
+                {
+                    Allowed = false,
+                    Reason = "当前安装目录路径无效，已禁用一键升级。"
+                };
+            }
+            if (!Directory.Exists(norm))
+            {
+                return new UpgradeEligibility
+                {
+                    Allowed = false,
+                    Reason = "当前安装目录不存在，已禁用一键升级。"
+                };
+            }
+            if (HasReparsePointInPath(norm))
+            {
+                return new UpgradeEligibility
+                {
+                    Allowed = false,
+                    Reason = "当前安装目录包含符号链接或重解析点，已禁用一键升级。"
+                };
+            }
+            if (IsSourceDirectory(norm))
+            {
+                return new UpgradeEligibility
+                {
+                    Allowed = false,
+                    IsSourceDirectory = true,
+                    Reason = "检测到当前运行在源码目录，已禁用一键升级以保护源码仓库不被修改。"
+                };
+            }
+            if (!File.Exists(Path.Combine(norm, "Tray\\CampusTray.exe")) ||
+                !File.Exists(Path.Combine(norm, "Worker.ps1")) ||
+                !File.Exists(Path.Combine(norm, "CampusInstall.psm1")))
+            {
+                return new UpgradeEligibility
+                {
+                    Allowed = false,
+                    Reason = "当前未运行在完整的已安装目录中，已禁用一键升级；您仍可下载安装包后手动运行“安装.cmd”。"
+                };
+            }
+            return new UpgradeEligibility { Allowed = true, Reason = "" };
+        }
+
+        // Read-only PE + CLR header validation without loading untrusted binaries into the AppDomain.
+        internal static bool IsValidDotNetPe(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path) || IsReparsePoint(path)) return false;
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length < 256 || fs.Length > MaxSingleEntryBytes) return false;
+                    using (var br = new BinaryReader(fs, Encoding.ASCII, true))
+                    {
+                        if (br.ReadUInt16() != 0x5A4D) return false; // "MZ"
+                        fs.Seek(0x3C, SeekOrigin.Begin);
+                        int peOffset = br.ReadInt32();
+                        if (peOffset < 0x40 || peOffset > fs.Length - 248) return false;
+                        fs.Seek(peOffset, SeekOrigin.Begin);
+                        if (br.ReadUInt32() != 0x00004550) return false; // "PE\0\0"
+                        fs.Seek(peOffset + 24, SeekOrigin.Begin);
+                        ushort magic = br.ReadUInt16();
+                        int rvaCountOffset;
+                        int clrDirOffset;
+                        if (magic == 0x010B) // PE32
+                        {
+                            rvaCountOffset = peOffset + 24 + 92;
+                            clrDirOffset = peOffset + 24 + 208;
+                        }
+                        else if (magic == 0x020B) // PE32+
+                        {
+                            rvaCountOffset = peOffset + 24 + 108;
+                            clrDirOffset = peOffset + 24 + 224;
+                        }
+                        else return false;
+                        if (clrDirOffset + 8 > fs.Length) return false;
+                        fs.Seek(rvaCountOffset, SeekOrigin.Begin);
+                        uint numberOfRvaAndSizes = br.ReadUInt32();
+                        if (numberOfRvaAndSizes <= 14) return false;
+                        fs.Seek(clrDirOffset, SeekOrigin.Begin);
+                        uint clrRva = br.ReadUInt32();
+                        uint clrSize = br.ReadUInt32();
+                        return clrRva != 0 && clrSize >= 72;
+                    }
+                }
+            }
+            catch { return false; }
+        }
+
+        // Pure Win32 resource read (FileVersionInfo) + PE/CLR check: executes no code and keeps no handle open.
+        internal static Version ReadBinaryReleaseVersion(string exePath)
+        {
+            if (!IsValidDotNetPe(exePath)) return null;
+            try
+            {
+                string raw = (FileVersionInfo.GetVersionInfo(exePath).ProductVersion ?? "").Trim();
+                if (!SemVerPattern.IsMatch(raw)) return null;
+                Version parsed;
+                return Version.TryParse(raw, out parsed) ? parsed : null;
+            }
+            catch { return null; }
+        }
+
+        internal static bool IsOwnedStageDirectoryPath(string candidatePath, string expectedTempRoot = null)
+        {
+            if (String.IsNullOrWhiteSpace(candidatePath)) return false;
+            try
+            {
+                string tempBase = Path.GetFullPath(String.IsNullOrWhiteSpace(expectedTempRoot) ? Path.GetTempPath() : expectedTempRoot).TrimEnd('\\', '/');
+                string norm = Path.GetFullPath(candidatePath).TrimEnd('\\', '/');
+                if (norm.Length <= tempBase.Length + 1) return false;
+                if (!norm.StartsWith(tempBase + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+                string leaf = Path.GetFileName(norm);
+                if (String.IsNullOrEmpty(leaf) || !StageLeafPattern.IsMatch(leaf)) return false;
+                if (File.Exists(norm)) return false;
+                if (Directory.Exists(norm) && IsReparsePoint(norm)) return false;
+                if (HasReparsePointInPath(norm)) return false;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static bool DeleteNonReparseTree(string dir)
+        {
+            if (!Directory.Exists(dir)) return true;
+            if (IsReparsePoint(dir)) return false;
+            bool allClean = true;
+            try
+            {
+                foreach (string file in Directory.GetFiles(dir))
+                {
+                    if (IsReparsePoint(file)) { allClean = false; continue; }
+                    try
+                    {
+                        FileAttributes attrs = File.GetAttributes(file);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                        File.Delete(file);
+                    }
+                    catch { allClean = false; }
+                }
+                foreach (string sub in Directory.GetDirectories(dir))
+                {
+                    if (IsReparsePoint(sub)) { allClean = false; continue; }
+                    if (!DeleteNonReparseTree(sub)) allClean = false;
+                }
+                if (allClean)
+                {
+                    try { Directory.Delete(dir, false); }
+                    catch { allClean = false; }
+                }
+            }
+            catch { allClean = false; }
+            return allClean && !Directory.Exists(dir);
+        }
+
+        internal static bool TryCleanupStageDirectory(string stageBase, string expectedTempRoot = null)
+        {
+            if (!IsOwnedStageDirectoryPath(stageBase, expectedTempRoot)) return false;
+            if (!Directory.Exists(stageBase)) return true;
+            return DeleteNonReparseTree(Path.GetFullPath(stageBase).TrimEnd('\\', '/'));
+        }
+
+        internal static int CleanupStaleStageDirectories(string expectedTempRoot = null, TimeSpan? minAge = null)
+        {
+            int cleaned = 0;
+            try
+            {
+                string tempBase = Path.GetFullPath(String.IsNullOrWhiteSpace(expectedTempRoot) ? Path.GetTempPath() : expectedTempRoot).TrimEnd('\\', '/');
+                if (!Directory.Exists(tempBase) || HasReparsePointInPath(tempBase)) return 0;
+                TimeSpan threshold = minAge ?? TimeSpan.FromMinutes(30);
+                DateTime nowUtc = DateTime.UtcNow;
+                foreach (string dir in Directory.GetDirectories(tempBase, "AHU-UpdateStage-*"))
+                {
+                    if (!IsOwnedStageDirectoryPath(dir, tempBase)) continue;
+                    bool empty = false;
+                    try { empty = Directory.GetFileSystemEntries(dir).Length == 0; }
+                    catch { continue; }
+                    if (!empty)
+                    {
+                        DateTime lastWrite;
+                        try { lastWrite = Directory.GetLastWriteTimeUtc(dir); }
+                        catch { continue; }
+                        if (nowUtc - lastWrite < threshold) continue;
+                    }
+                    if (TryCleanupStageDirectory(dir, tempBase)) cleaned++;
+                }
+            }
+            catch { }
+            return cleaned;
+        }
+
+        private static string ValidateAndNormalizeEntryPath(string rawEntryName, string expectedPrefix, out bool isDirectory)
+        {
+            isDirectory = false;
+            if (String.IsNullOrEmpty(rawEntryName) || rawEntryName.IndexOf('\0') >= 0 || rawEntryName.IndexOf(':') >= 0)
+                throw new InvalidDataException("压缩包内包含非法路径字符。");
+            string normalized = rawEntryName.Replace('\\', '/');
+            if (!normalized.StartsWith(expectedPrefix, StringComparison.Ordinal) ||
+                normalized.StartsWith("/", StringComparison.Ordinal) ||
+                normalized.Contains("//"))
+                throw new InvalidDataException("压缩包路径越界或目录结构不合法。");
+
+            isDirectory = normalized.EndsWith("/", StringComparison.Ordinal);
+            string trimmed = isDirectory ? normalized.Substring(0, normalized.Length - 1) : normalized;
+            if (String.IsNullOrEmpty(trimmed)) throw new InvalidDataException("压缩包包含空路径项。");
+
+            char[] invalidNameChars = Path.GetInvalidFileNameChars();
+            string[] segments = trimmed.Split('/');
+            for (int i = 0; i < segments.Length; i++)
+            {
+                string seg = segments[i];
+                if (String.IsNullOrEmpty(seg) || seg == "." || seg == ".." ||
+                    seg.EndsWith(".", StringComparison.Ordinal) || seg.EndsWith(" ", StringComparison.Ordinal) ||
+                    seg.IndexOfAny(invalidNameChars) >= 0)
+                    throw new InvalidDataException("压缩包包含不合法路径段。");
+                int dotIdx = seg.IndexOf('.');
+                string baseName = dotIdx >= 0 ? seg.Substring(0, dotIdx) : seg;
+                if (ReservedWindowsNames.Contains(baseName))
+                    throw new InvalidDataException("压缩包包含 Windows 保留设备名路径。");
+            }
+            return String.Join("\\", segments);
+        }
+
+        private static void ExtractVerifiedArchive(string zipPath, string stageBase, string expectedFolderName,
+            CancellationToken token, long maxExtractedBytes, int maxExtractedEntries)
+        {
+            string stageBaseFull = Path.GetFullPath(stageBase).TrimEnd('\\', '/');
+            string stageBasePrefix = stageBaseFull + "\\";
+            string expectedZipPrefix = expectedFolderName + "/";
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long totalExtracted = 0;
+            int entryCount = 0;
+
+            using (var zipStream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read, false))
+            {
+                byte[] buffer = new byte[65536];
+                foreach (var entry in archive.Entries)
+                {
+                    token.ThrowIfCancellationRequested();
+                    entryCount++;
+                    if (entryCount > maxExtractedEntries)
+                        throw new InvalidDataException("安装包内文件数量超出安全上限。");
+
+                    bool isDir;
+                    string relWinPath = ValidateAndNormalizeEntryPath(entry.FullName, expectedZipPrefix, out isDir);
+                    if (!seenPaths.Add(relWinPath))
+                        throw new InvalidDataException("安装包内存在重复或大小写冲突的路径。");
+
+                    string destination = Path.GetFullPath(Path.Combine(stageBaseFull, relWinPath));
+                    int maxDestLen = isDir ? 247 : 259;
+                    if (!destination.StartsWith(stageBasePrefix, StringComparison.OrdinalIgnoreCase) ||
+                        destination.Length > maxDestLen)
+                        throw new InvalidDataException("安装包解压目标路径越界或超长。");
+
+                    if (isDir)
+                    {
+                        if (entry.Length != 0) throw new InvalidDataException("目录项长度异常。");
+                        Directory.CreateDirectory(destination);
+                        if (HasReparsePointInPath(destination))
+                            throw new InvalidDataException("暂存目录出现重解析点，已中止解压。");
+                        continue;
+                    }
+
+                    if (entry.Length < 0 || entry.Length > MaxSingleEntryBytes)
+                        throw new InvalidDataException("安装包单文件大小超出安全上限。");
+
+                    string parentDir = Path.GetDirectoryName(destination);
+                    if (String.IsNullOrEmpty(parentDir) ||
+                        (!String.Equals(parentDir, stageBaseFull, StringComparison.OrdinalIgnoreCase) &&
+                         !parentDir.StartsWith(stageBasePrefix, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("解压父目录越界。");
+                    Directory.CreateDirectory(parentDir);
+                    if (HasReparsePointInPath(parentDir))
+                        throw new InvalidDataException("暂存目录出现重解析点，已中止解压。");
+                    if (File.Exists(destination) || Directory.Exists(destination))
+                        throw new InvalidDataException("暂存目标路径发生冲突。");
+
+                    long entryActual = 0;
+                    using (var input = entry.Open())
+                    using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
+                    {
+                        for (;;)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            int read = input.Read(buffer, 0, buffer.Length);
+                            if (read == 0) break;
+                            entryActual += read;
+                            totalExtracted += read;
+                            if (entryActual > MaxSingleEntryBytes || totalExtracted > maxExtractedBytes)
+                                throw new InvalidDataException("安装包解压总大小超出安全上限。");
+                            output.Write(buffer, 0, read);
+                        }
+                    }
+                }
+            }
+        }
+
+        private sealed class SyncProgress<T> : IProgress<T>
+        {
+            private readonly Action<T> callback;
+            internal SyncProgress(Action<T> callback) { this.callback = callback; }
+            public void Report(T value) { callback(value); }
+        }
+
+        internal async Task<StagedRelease> DownloadAndStage(
+            Version currentVersion,
+            IProgress<UpgradeProgress> progress,
+            CancellationToken cancel,
+            HttpMessageHandler handler = null,
+            string tempRoot = null,
+            long maxExtractedBytes = MaxExtractedBytes,
+            int maxExtractedEntries = MaxExtractedEntries)
+        {
+            if (currentVersion == null || Version <= currentVersion)
+                throw new InvalidDataException("目标版本不高于当前版本，已拦截降级或重复升级。");
+
+            string effectiveTempRoot = Path.GetFullPath(String.IsNullOrWhiteSpace(tempRoot) ? Path.GetTempPath() : tempRoot).TrimEnd('\\', '/');
+            if (!Directory.Exists(effectiveTempRoot) || HasReparsePointInPath(effectiveTempRoot))
+                throw new InvalidDataException("隔离暂存根目录不可用或包含重解析点。");
+
+            string stageBase = Path.Combine(effectiveTempRoot, "AHU-UpdateStage-" + Guid.NewGuid().ToString("N"));
+            if (!IsOwnedStageDirectoryPath(stageBase, effectiveTempRoot))
+                throw new InvalidDataException("隔离暂存目录命名校验失败。");
+
+            string tempPart = null;
+            bool succeeded = false;
+            try
+            {
+                Directory.CreateDirectory(stageBase);
+                if (HasReparsePointInPath(stageBase))
+                    throw new InvalidDataException("隔离暂存目录包含重解析点。");
+
+                using (var client = new HttpClient(handler ?? new HttpClientHandler
+                {
+                    SslProtocols = System.Security.Authentication.SslProtocols.Tls12,
+                    AllowAutoRedirect = false,
+                    UseDefaultCredentials = false,
+                    UseCookies = false
+                }))
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+                {
+                    timeout.CancelAfter(TimeSpan.FromMinutes(3));
+                    var token = timeout.Token;
+                    client.DefaultRequestHeaders.UserAgent.ParseAdd("AHU-Campus-Helper-Windows");
+
+                    if (progress != null)
+                        progress.Report(new UpgradeProgress { Stage = UpgradeStage.CheckingManifest, BytesReceived = 0, TotalBytes = archive.Size });
+
+                    await VerifyManifest(client, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+
+                    string zipTarget = Path.Combine(stageBase, Name);
+                    string candidate = Path.Combine(stageBase, ".ahu-" + Guid.NewGuid().ToString("N") + ".part");
+                    IProgress<long> byteProgress = progress == null ? null : new SyncProgress<long>(count =>
+                    {
+                        progress.Report(new UpgradeProgress
+                        {
+                            Stage = count >= archive.Size ? UpgradeStage.VerifyingPackage : UpgradeStage.Downloading,
+                            BytesReceived = count,
+                            TotalBytes = archive.Size
+                        });
+                    });
+
+                    try
+                    {
+                        using (var file = new FileStream(candidate, FileMode.CreateNew, FileAccess.ReadWrite,
+                            FileShare.None, 65536, FileOptions.Asynchronous))
+                        {
+                            tempPart = candidate;
+                            await CopyVerified(client, archive, file, byteProgress, token).ConfigureAwait(false);
+                            token.ThrowIfCancellationRequested();
+                            if (progress != null)
+                                progress.Report(new UpgradeProgress { Stage = UpgradeStage.VerifyingPackage, BytesReceived = archive.Size, TotalBytes = archive.Size });
+                            CheckLayout(file);
+                        }
+                        token.ThrowIfCancellationRequested();
+                        File.Move(tempPart, zipTarget);
+                        tempPart = null;
+
+                        if (progress != null)
+                            progress.Report(new UpgradeProgress { Stage = UpgradeStage.ExtractingAndValidating, BytesReceived = archive.Size, TotalBytes = archive.Size });
+
+                        string packageFolderName = Path.GetFileNameWithoutExtension(Name);
+                        ExtractVerifiedArchive(zipTarget, stageBase, packageFolderName, token, maxExtractedBytes, maxExtractedEntries);
+                        token.ThrowIfCancellationRequested();
+
+                        string packageRoot = Path.Combine(stageBase, packageFolderName);
+                        string payloadRoot = Path.Combine(packageRoot, "payload");
+                        if (packageRoot.Length > 229 || payloadRoot.Length > 223)
+                            throw new InvalidDataException("暂存安装包路径超出 Windows 260 字符预算。");
+
+                        foreach (string rel in RequiredUpgradeRelatives)
+                        {
+                            string reqPath = Path.Combine(packageRoot, rel);
+                            if (!File.Exists(reqPath) || IsReparsePoint(reqPath))
+                                throw new InvalidDataException("解压后的安装包缺少关键组件：" + rel);
+                        }
+
+                        string setupExePath = Path.Combine(packageRoot, "scripts\\CampusSetup.exe");
+                        if (!IsValidDotNetPe(setupExePath))
+                            throw new InvalidDataException("解压后的升级程序不是有效的可执行文件。");
+
+                        string newTrayPath = Path.Combine(payloadRoot, "Tray\\CampusTray.exe");
+                        Version binaryVer = ReadBinaryReleaseVersion(newTrayPath);
+                        if (binaryVer == null || binaryVer != Version || binaryVer <= currentVersion)
+                            throw new InvalidDataException("新安装包二进制版本号与目标正式版不匹配或存在降级风险。");
+
+                        succeeded = true;
+                        return new StagedRelease
+                        {
+                            Version = Version,
+                            BinaryVersion = binaryVer,
+                            StageBase = stageBase,
+                            ZipPath = zipTarget,
+                            PackageRoot = packageRoot,
+                            PayloadRoot = payloadRoot,
+                            SetupExePath = setupExePath
+                        };
+                    }
+                    catch (Exception)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        if (timeout.IsCancellationRequested) throw new TimeoutException();
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                if (tempPart != null)
+                {
+                    try { File.Delete(tempPart); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+                if (!succeeded)
+                {
+                    TryCleanupStageDirectory(stageBase, effectiveTempRoot);
                 }
             }
         }

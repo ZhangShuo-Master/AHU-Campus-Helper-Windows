@@ -286,6 +286,9 @@ namespace AHU.CampusNetwork.Tray
         private static DispatcherTimer refreshTimer;
         private static DispatcherTimer testCmdTimer;
         internal static bool exitRequested;
+        private static bool workerAutoRestartSuppressed;
+        internal static string InstallRoot { get { return root; } }
+        internal static string CleanPsModulePath { get { return cleanPsModulePath; } }
         private static int userInteractionDepth;
         private static int externalShowPending;
         private static int diagShowCount;
@@ -425,6 +428,8 @@ namespace AHU.CampusNetwork.Tray
             }
 
             bool showRequested = ShouldShowMainWindowOnLaunch(args);
+            bool noAutoStartWorker = HasSwitch(args, "-NoAutoStartWorker", "/NoAutoStartWorker");
+            bool forceStartWorker = !noAutoStartWorker && HasSwitch(args, "-StartWorker", "/StartWorker");
             string mutexName = BuildUserRootScopedName("Tray", root);
             string showEventName = BuildUserRootScopedName("TrayShow", root);
             string ackEventName = BuildUserRootScopedName("TrayShowAck", root);
@@ -450,7 +455,7 @@ namespace AHU.CampusNetwork.Tray
                 {
                     var wpf = new Application();
                     wpf.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                    Run(showRequested, showEvent, ackEvent, exitEvent);
+                    Run(showRequested, showEvent, ackEvent, exitEvent, forceStartWorker, noAutoStartWorker);
                 }
                 finally
                 {
@@ -1895,15 +1900,17 @@ namespace AHU.CampusNetwork.Tray
             return menu;
         }
 
-        private static void Run(bool showOnStartup, EventWaitHandle showEvent, EventWaitHandle ackEvent, EventWaitHandle exitEvent)
+        private static void Run(bool showOnStartup, EventWaitHandle showEvent, EventWaitHandle ackEvent, EventWaitHandle exitEvent, bool forceStartWorker = false, bool noAutoStartWorker = false)
         {
             exitRequested = false;
+            workerAutoRestartSuppressed = noAutoStartWorker;
             Interlocked.Exchange(ref externalShowPending, 0);
             Interlocked.Exchange(ref diagShowCount, 0);
             Interlocked.Exchange(ref diagExternalWakeCount, 0);
             currentShowOnStartup = showOnStartup;
             diagOutputPath = Environment.GetEnvironmentVariable("CAMPUS_TRAY_DIAG_PATH");
             diagTestCmdPath = Environment.GetEnvironmentVariable("CAMPUS_TRAY_TEST_CMD_PATH");
+            try { System.Threading.Tasks.Task.Run(() => ReleasePackage.CleanupStaleStageDirectories()); } catch { }
 
             ManualResetEvent stopListenEvent = new ManualResetEvent(false);
             Thread listenerThread = null;
@@ -1931,7 +1938,15 @@ namespace AHU.CampusNetwork.Tray
             }
             try
             {
-                if (File.Exists(configPath))
+                if (noAutoStartWorker)
+                {
+                    // Keep background Worker stopped when restoring a pre-upgrade stopped state.
+                }
+                else if (forceStartWorker)
+                {
+                    StartWorkerIfNotRunning();
+                }
+                else if (File.Exists(configPath))
                 {
                     var config = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(configPath));
                     var app = config.ContainsKey("app") ? config["app"] as Dictionary<string, object> : null;
@@ -3180,8 +3195,11 @@ namespace AHU.CampusNetwork.Tray
             DateTime heartbeat = ReadLatestHeartbeatUtc(state);
             Dictionary<string, object> cfg = config ?? TryReadConfigDictionary();
             double staleThreshold = GetHeartbeatStaleThresholdSeconds(state, cfg);
+            if (GetBool(state, "running", false) && ProcessIdentityMatches(state))
+                workerAutoRestartSuppressed = false;
             if (!Convert.ToBoolean(state["running"])) return "后台自动连接已停止，不自动重启。";
             if (GetString(state, "lastCommandOutcome") == "Stopped") return "已确认停止，不自动重启。";
+            if (workerAutoRestartSuppressed) return "升级前后台自动连接已停止，保持未启动状态。";
             if (InWakeGrace(state, now, cfg)) return "系统刚从休眠唤醒，正在等待网络恢复。";
             if (ShouldRestartWorker(state, heartbeat, now, cfg))
             {
@@ -3869,8 +3887,20 @@ namespace AHU.CampusNetwork.Tray
             StartWorker();
         }
 
+        internal static bool IsWorkerCurrentlyRunning()
+        {
+            try
+            {
+                if (String.IsNullOrEmpty(statePath) || !File.Exists(statePath)) return false;
+                var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                return GetBool(state, "running", false) && ProcessIdentityMatches(state);
+            }
+            catch { return false; }
+        }
+
         internal static void StartWorker()
         {
+            workerAutoRestartSuppressed = false;
             string powerShell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
             ProcessStartInfo psi = new ProcessStartInfo(powerShell, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Path.Combine(root, "Worker.ps1") + "\"")
             {
