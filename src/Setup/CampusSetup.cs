@@ -652,9 +652,9 @@ namespace AHU.CampusNetwork.Setup
                 var res = ps.Invoke();
                 if (res != null && res.Count > 0 && res[0] != null)
                 {
-                    return Convert.ToString(res[0].BaseObject, CultureInfo.InvariantCulture) ?? "1.0.17";
+                    return Convert.ToString(res[0].BaseObject, CultureInfo.InvariantCulture) ?? "1.0.19";
                 }
-                return "1.0.17";
+                return "1.0.19";
             }
         }
 
@@ -1366,7 +1366,7 @@ Uninstall-CampusAutoLogin @Params
         {
             options = ctx;
             precheck = pkgCheck;
-            appVersion = "1.0.17";
+            appVersion = "1.0.19";
             discoveredInstalls = new List<DiscoveredInstallInfo>();
             CurrentPageName = "Config";
             FinalExitCode = 0;

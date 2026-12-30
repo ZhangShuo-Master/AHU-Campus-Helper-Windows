@@ -179,7 +179,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.18.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含 30 个白名单文件（`CampusNetwork.Core.dll`、`CampusPortal.exe`、`CampusTray.exe`、`scripts\CampusSetup.exe` WPF 安装向导、运行与安装卸载脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`），不包含任何真实凭据、账本、归属清单或私有日志。
+输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.19.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含 30 个白名单文件（`CampusNetwork.Core.dll`、`CampusPortal.exe`、`CampusTray.exe`、`scripts\CampusSetup.exe` WPF 安装向导、运行与安装卸载脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`），不包含任何真实凭据、账本、归属清单或私有日志。
 
 普通用户解压后直接双击 `安装.cmd` 即可打开中文 WPF 安装与升级向导，无需拉取源码、手动修改执行策略或手工编译：
 - 新装可选 D 盘等任意本地可写父目录，自动创建 `AHU-Campus-Helper-Windows` 专属子目录（默认父目录 `%LOCALAPPDATA%`），校验保护位置、重解析点、非空无关目录冲突与磁盘空间，保护父目录原有权限；所有程序组件、DPAPI 凭据、配置、WebView2 临时缓存（`cache\`）、归属清单（`install-manifest.json`）与升级备份同根存放。

@@ -2433,7 +2433,7 @@ try {
             # =========================================================================
             $mockUninstReg = ([IO.File]::ReadAllText((Join-Path $s3MockDir 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).AHUCampusHelper
             Assert-Equal 'Windows Installed Apps entry owned by migrated custom root' $true (Test-CampusUninstallRegistryOwned -Entry $mockUninstReg -RootPath $migTargetRoot)
-            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.18' '1.0.18' ([string]$mockUninstReg.DisplayVersion)
+            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.19' '1.0.19' ([string]$mockUninstReg.DisplayVersion)
             Assert-Equal 'Windows Installed Apps InstallLocation exact' $migTargetRoot ([string]$mockUninstReg.InstallLocation)
             Assert-Equal 'Windows Installed Apps DisplayIcon points to CampusTray.exe,0' ((Join-Path $migTargetRoot 'Tray\CampusTray.exe') + ',0') ([string]$mockUninstReg.DisplayIcon)
 
