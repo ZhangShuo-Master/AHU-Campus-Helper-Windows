@@ -2149,6 +2149,7 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
     Assert-Equal 'legacy missing fields default to balanced' 10 $legacyRead.Worker.wifiRadioCheckSeconds
     Assert-Equal 'legacy missing heartbeat defaults to 15' 15 $legacyRead.Worker.heartbeatIntervalSeconds
     Assert-Equal 'legacy missing uiRefresh defaults to 5' 5 $legacyRead.App.uiRefreshIntervalSeconds
+    Assert-Equal 'legacy missing themeMode defaults to system' 'system' $legacyRead.App.themeMode
 
     $badIntervalConfigs = @(
         '{"schemaVersion":1,"worker":{"intervalPreset":"turbo"}}',
@@ -2164,7 +2165,8 @@ $command | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
         '{"schemaVersion":1,"worker":{"heartbeatIntervalSeconds":4}}',
         '{"schemaVersion":1,"worker":{"heartbeatIntervalSeconds":61}}',
         '{"schemaVersion":1,"worker":{},"app":{"uiRefreshIntervalSeconds":1}}',
-        '{"schemaVersion":1,"worker":{},"app":{"uiRefreshIntervalSeconds":61}}'
+        '{"schemaVersion":1,"worker":{},"app":{"uiRefreshIntervalSeconds":61}}',
+        '{"schemaVersion":1,"worker":{},"app":{"themeMode":"neon"}}'
     )
     foreach ($badIv in $badIntervalConfigs) {
         [IO.File]::WriteAllText($ivCfgPath, $badIv, [Text.UTF8Encoding]::new($false))

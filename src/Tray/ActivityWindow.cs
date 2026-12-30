@@ -219,14 +219,8 @@ namespace AHU.CampusNetwork.Tray
     internal sealed class ActivityWindow : Window
     {
         private readonly string root;
-        private readonly ComboBox filter = new ComboBox { Width = 120, MinHeight = 29 };
-        private readonly DataGrid grid = new DataGrid {
-            IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false, CanUserSortColumns = false,
-            HeadersVisibility = DataGridHeadersVisibility.Column, GridLinesVisibility = DataGridGridLinesVisibility.Horizontal,
-            HorizontalGridLinesBrush = UiTheme.DividerBrush, BorderBrush = UiTheme.DividerBrush,
-            RowBackground = System.Windows.Media.Brushes.White, AlternatingRowBackground = UiTheme.SubtleBg,
-            MinRowHeight = 34, FontSize = 13, ClipboardCopyMode = DataGridClipboardCopyMode.IncludeHeader
-        };
+        private readonly ComboBox filter = new ComboBox { Width = 128, MinHeight = 30 };
+        private readonly DataGrid grid;
         private readonly TextBlock summary = UiTheme.CreateHintText("");
         private List<ActivityEntry> rows = new List<ActivityEntry>();
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -236,6 +230,8 @@ namespace AHU.CampusNetwork.Tray
         {
             this.root = root;
             UiTheme.ApplyWindowDefaults(this, "连接记录 - AHU 校园网助手", 820, 520, 560, 340);
+            grid = ActivityPageView.CreateStyledActivityGrid();
+            UiTheme.StyleInputControl(filter);
             var panel = new DockPanel { Margin = new Thickness(18) };
             var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             var refresh = UiTheme.CreateCompactButton("刷新");
@@ -254,11 +250,9 @@ namespace AHU.CampusNetwork.Tray
             summary.Margin = new Thickness(0, 10, 0, 0);
             DockPanel.SetDock(summary, Dock.Bottom);
             panel.Children.Add(summary);
-            AddColumn("本地时间", "Time", 160);
-            AddColumn("类型", "Category", 90);
-            AddColumn("来源", "Source", 56);
-            AddColumn("事件", "Message", 0);
-            panel.Children.Add(grid);
+            var gridCard = ThemeSystem.CreateCard(grid, new Thickness(0), new Thickness(0), 10);
+            gridCard.ClipToBounds = true;
+            panel.Children.Add(gridCard);
             Content = panel;
             UpdateRefreshIntervalSeconds(Program.GetConfiguredUiRefreshSeconds());
             Loaded += (s, e) => { Reload(); timer.Start(); };
@@ -273,15 +267,6 @@ namespace AHU.CampusNetwork.Tray
             int clamped = Math.Max(2, Math.Min(60, seconds));
             TimeSpan next = TimeSpan.FromSeconds(clamped);
             if (timer.Interval != next) timer.Interval = next;
-        }
-
-        private void AddColumn(string title, string property, int width)
-        {
-            var style = new Style(typeof(TextBlock));
-            style.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
-            style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(6, 5, 6, 5)));
-            grid.Columns.Add(new DataGridTextColumn { Header = title, Binding = new Binding(property), ElementStyle = style,
-                Width = width == 0 ? new DataGridLength(1, DataGridLengthUnitType.Star) : new DataGridLength(width) });
         }
 
         private void Reload()

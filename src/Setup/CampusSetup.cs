@@ -8,16 +8,19 @@ using System.Linq;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
 namespace AHU.CampusNetwork.Setup
@@ -41,27 +44,228 @@ namespace AHU.CampusNetwork.Setup
 
     internal static class SetupTheme
     {
+        private const int DwmwaUseImmersiveDarkModeBefore20H1 = 19;
+        private const int DwmwaUseImmersiveDarkMode = 20;
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
         internal static readonly FontFamily UiFont = new FontFamily("Microsoft YaHei UI, Segoe UI, SimSun");
-        internal static readonly FontFamily MonoFont = new FontFamily("Consolas, Microsoft YaHei UI");
+        internal static readonly FontFamily MonoFont = new FontFamily("Consolas, Cascadia Code, Microsoft YaHei UI");
 
-        internal static readonly SolidColorBrush WindowBg = BrushFromHex("#F3F5F8");
-        internal static readonly SolidColorBrush CardBg = BrushFromHex("#FFFFFF");
-        internal static readonly SolidColorBrush CardBorder = BrushFromHex("#E1E6ED");
-        internal static readonly SolidColorBrush SubtleBg = BrushFromHex("#F6F8FA");
-        internal static readonly SolidColorBrush DividerBrush = BrushFromHex("#EAEEF2");
+        private static readonly object syncLock = new object();
+        private static readonly List<WeakReference> trackedWindows = new List<WeakReference>();
+        private static readonly Dictionary<string, SolidColorBrush> currentBrushes = new Dictionary<string, SolidColorBrush>();
+        private static bool isManualOverride;
 
-        internal static readonly SolidColorBrush TextPrimary = BrushFromHex("#1F2328");
-        internal static readonly SolidColorBrush TextSecondary = BrushFromHex("#57606A");
-        internal static readonly SolidColorBrush TextMuted = BrushFromHex("#6E7781");
+        internal static bool IsDark { get; private set; }
+        internal static event Action ThemeChanged;
 
-        internal static readonly SolidColorBrush Accent = BrushFromHex("#0067C0");
-        internal static readonly SolidColorBrush AccentHover = BrushFromHex("#005A9E");
-        internal static readonly SolidColorBrush AccentPressed = BrushFromHex("#004578");
-        internal static readonly SolidColorBrush AccentDisabled = BrushFromHex("#9EC3E6");
+        internal static SolidColorBrush WindowBg { get { return GetBrush("Brush.WindowBg"); } }
+        internal static SolidColorBrush CardBg { get { return GetBrush("Brush.CardBg"); } }
+        internal static SolidColorBrush CardBorder { get { return GetBrush("Brush.Border"); } }
+        internal static SolidColorBrush SubtleBg { get { return GetBrush("Brush.CardSubtle"); } }
+        internal static SolidColorBrush DividerBrush { get { return GetBrush("Brush.Divider"); } }
 
-        internal static readonly SolidColorBrush SecondaryBorder = BrushFromHex("#CFD7E0");
-        internal static readonly SolidColorBrush SecondaryHoverBg = BrushFromHex("#F2F5F8");
-        internal static readonly SolidColorBrush SecondaryPressedBg = BrushFromHex("#E6ECF2");
+        internal static SolidColorBrush TextPrimary { get { return GetBrush("Brush.TextPrimary"); } }
+        internal static SolidColorBrush TextSecondary { get { return GetBrush("Brush.TextSecondary"); } }
+        internal static SolidColorBrush TextMuted { get { return GetBrush("Brush.TextMuted"); } }
+
+        internal static SolidColorBrush Accent { get { return GetBrush("Brush.Accent"); } }
+        internal static SolidColorBrush AccentHover { get { return GetBrush("Brush.AccentHover"); } }
+        internal static SolidColorBrush AccentPressed { get { return GetBrush("Brush.AccentPressed"); } }
+        internal static SolidColorBrush AccentDisabled { get { return GetBrush("Brush.AccentDisabled"); } }
+
+        internal static SolidColorBrush SecondaryBorder { get { return GetBrush("Brush.BorderStrong"); } }
+        internal static SolidColorBrush SecondaryHoverBg { get { return GetBrush("Brush.SecondaryHover"); } }
+        internal static SolidColorBrush SecondaryPressedBg { get { return GetBrush("Brush.SecondaryPressed"); } }
+
+        static SetupTheme()
+        {
+            IsDark = ReadWindowsUsesDark();
+            RebuildPalette(IsDark);
+            try { SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged; }
+            catch { }
+        }
+
+        private static bool ReadWindowsUsesDark()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    if (key != null)
+                    {
+                        object v = key.GetValue("AppsUseLightTheme");
+                        if (v is int) return ((int)v) == 0;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (isManualOverride) return;
+            if (e.Category != UserPreferenceCategory.General && e.Category != UserPreferenceCategory.Color) return;
+            bool next = ReadWindowsUsesDark();
+            if (next == IsDark) return;
+            Action apply = () => SetDark(next, false);
+            Dispatcher disp = Application.Current != null ? Application.Current.Dispatcher : null;
+            if (disp != null && !disp.CheckAccess())
+            {
+                try { disp.BeginInvoke(apply); } catch { }
+            }
+            else apply();
+        }
+
+        internal static void ToggleDarkMode()
+        {
+            SetDark(!IsDark, true);
+        }
+
+        internal static void SetDark(bool dark, bool manual)
+        {
+            if (manual) isManualOverride = true;
+            IsDark = dark;
+            RebuildPalette(IsDark);
+            var live = new List<Window>();
+            lock (syncLock)
+            {
+                for (int i = trackedWindows.Count - 1; i >= 0; i--)
+                {
+                    Window w = trackedWindows[i].Target as Window;
+                    if (w == null) trackedWindows.RemoveAt(i);
+                    else live.Add(w);
+                }
+            }
+            for (int i = 0; i < live.Count; i++)
+            {
+                try
+                {
+                    PopulateResources(live[i].Resources);
+                    ApplyDwmDark(live[i], IsDark);
+                }
+                catch { }
+            }
+            Action h = ThemeChanged;
+            if (h != null)
+            {
+                try { h(); } catch { }
+            }
+        }
+
+        private static void RebuildPalette(bool dark)
+        {
+            currentBrushes.Clear();
+            if (!dark)
+            {
+                currentBrushes["Brush.WindowBg"] = BrushFromHex("#F3F6FA");
+                currentBrushes["Brush.StepBg"] = BrushFromHex("#EEF2F8");
+                currentBrushes["Brush.CardBg"] = BrushFromHex("#FFFFFF");
+                currentBrushes["Brush.CardSubtle"] = BrushFromHex("#F6F8FB");
+                currentBrushes["Brush.Border"] = BrushFromHex("#E2E8F0");
+                currentBrushes["Brush.BorderStrong"] = BrushFromHex("#CBD5E1");
+                currentBrushes["Brush.Divider"] = BrushFromHex("#EDF1F6");
+                currentBrushes["Brush.TextPrimary"] = BrushFromHex("#18202C");
+                currentBrushes["Brush.TextSecondary"] = BrushFromHex("#475569");
+                currentBrushes["Brush.TextMuted"] = BrushFromHex("#64748B");
+                currentBrushes["Brush.Accent"] = BrushFromHex("#0067C0");
+                currentBrushes["Brush.AccentHover"] = BrushFromHex("#0058A6");
+                currentBrushes["Brush.AccentPressed"] = BrushFromHex("#004578");
+                currentBrushes["Brush.AccentDisabled"] = BrushFromHex("#93C0E8");
+                currentBrushes["Brush.AccentSoft"] = BrushFromHex("#EBF4FF");
+                currentBrushes["Brush.AccentBorder"] = BrushFromHex("#BFDBFE");
+                currentBrushes["Brush.SecondaryBg"] = BrushFromHex("#FFFFFF");
+                currentBrushes["Brush.SecondaryHover"] = BrushFromHex("#F1F5F9");
+                currentBrushes["Brush.SecondaryPressed"] = BrushFromHex("#E2E8F0");
+                currentBrushes["Brush.InputBg"] = BrushFromHex("#FFFFFF");
+                currentBrushes["Brush.ToggleOff"] = BrushFromHex("#CBD5E1");
+                currentBrushes["Brush.ToggleOffHover"] = BrushFromHex("#94A3B8");
+                currentBrushes["Brush.CodeBg"] = BrushFromHex("#0F172A");
+                currentBrushes["Brush.CodeText"] = BrushFromHex("#E2E8F0");
+                currentBrushes["Brush.CodeBorder"] = BrushFromHex("#1E293B");
+                currentBrushes["Brush.ScrollThumb"] = BrushFromHex("#CBD5E1");
+                currentBrushes["Brush.ScrollThumbHover"] = BrushFromHex("#94A3B8");
+                currentBrushes["Brush.Success"] = BrushFromHex("#107C10");
+                currentBrushes["Brush.SuccessBg"] = BrushFromHex("#ECFDF3");
+                currentBrushes["Brush.SuccessBorder"] = BrushFromHex("#ABEFC6");
+                currentBrushes["Brush.SuccessText"] = BrushFromHex("#067647");
+                currentBrushes["Brush.Info"] = BrushFromHex("#0067C0");
+                currentBrushes["Brush.InfoBg"] = BrushFromHex("#EFF8FF");
+                currentBrushes["Brush.InfoBorder"] = BrushFromHex("#B2DDFF");
+                currentBrushes["Brush.InfoText"] = BrushFromHex("#175CD3");
+                currentBrushes["Brush.Warn"] = BrushFromHex("#D97706");
+                currentBrushes["Brush.WarnBg"] = BrushFromHex("#FFFAEB");
+                currentBrushes["Brush.WarnBorder"] = BrushFromHex("#FEDF89");
+                currentBrushes["Brush.WarnText"] = BrushFromHex("#B54708");
+                currentBrushes["Brush.Danger"] = BrushFromHex("#D92D20");
+                currentBrushes["Brush.DangerBg"] = BrushFromHex("#FEF3F2");
+                currentBrushes["Brush.DangerBorder"] = BrushFromHex("#FECDCA");
+                currentBrushes["Brush.DangerText"] = BrushFromHex("#B42318");
+                currentBrushes["Brush.Neutral"] = BrushFromHex("#526071");
+                currentBrushes["Brush.NeutralBg"] = BrushFromHex("#F1F5F9");
+                currentBrushes["Brush.NeutralBorder"] = BrushFromHex("#CBD5E1");
+                currentBrushes["Brush.NeutralText"] = BrushFromHex("#334155");
+            }
+            else
+            {
+                currentBrushes["Brush.WindowBg"] = BrushFromHex("#13171F");
+                currentBrushes["Brush.StepBg"] = BrushFromHex("#1B202A");
+                currentBrushes["Brush.CardBg"] = BrushFromHex("#1E2430");
+                currentBrushes["Brush.CardSubtle"] = BrushFromHex("#252C3B");
+                currentBrushes["Brush.Border"] = BrushFromHex("#2C3445");
+                currentBrushes["Brush.BorderStrong"] = BrushFromHex("#3B465C");
+                currentBrushes["Brush.Divider"] = BrushFromHex("#262E3D");
+                currentBrushes["Brush.TextPrimary"] = BrushFromHex("#F1F5F9");
+                currentBrushes["Brush.TextSecondary"] = BrushFromHex("#A3B1C6");
+                currentBrushes["Brush.TextMuted"] = BrushFromHex("#8594AC");
+                currentBrushes["Brush.Accent"] = BrushFromHex("#1A76D2");
+                currentBrushes["Brush.AccentHover"] = BrushFromHex("#2B85DF");
+                currentBrushes["Brush.AccentPressed"] = BrushFromHex("#145EA8");
+                currentBrushes["Brush.AccentDisabled"] = BrushFromHex("#2A4B6E");
+                currentBrushes["Brush.AccentSoft"] = BrushFromHex("#1B314C");
+                currentBrushes["Brush.AccentBorder"] = BrushFromHex("#2D5B8F");
+                currentBrushes["Brush.SecondaryBg"] = BrushFromHex("#252C3B");
+                currentBrushes["Brush.SecondaryHover"] = BrushFromHex("#2F384A");
+                currentBrushes["Brush.SecondaryPressed"] = BrushFromHex("#39445A");
+                currentBrushes["Brush.InputBg"] = BrushFromHex("#151A23");
+                currentBrushes["Brush.ToggleOff"] = BrushFromHex("#475569");
+                currentBrushes["Brush.ToggleOffHover"] = BrushFromHex("#64748B");
+                currentBrushes["Brush.CodeBg"] = BrushFromHex("#0B0F17");
+                currentBrushes["Brush.CodeText"] = BrushFromHex("#CBD5E1");
+                currentBrushes["Brush.CodeBorder"] = BrushFromHex("#222B3B");
+                currentBrushes["Brush.ScrollThumb"] = BrushFromHex("#3B465C");
+                currentBrushes["Brush.ScrollThumbHover"] = BrushFromHex("#52607A");
+                currentBrushes["Brush.Success"] = BrushFromHex("#34D399");
+                currentBrushes["Brush.SuccessBg"] = BrushFromHex("#123128");
+                currentBrushes["Brush.SuccessBorder"] = BrushFromHex("#1E5C47");
+                currentBrushes["Brush.SuccessText"] = BrushFromHex("#6EE7B7");
+                currentBrushes["Brush.Info"] = BrushFromHex("#60A5FA");
+                currentBrushes["Brush.InfoBg"] = BrushFromHex("#162B47");
+                currentBrushes["Brush.InfoBorder"] = BrushFromHex("#285284");
+                currentBrushes["Brush.InfoText"] = BrushFromHex("#93C5FD");
+                currentBrushes["Brush.Warn"] = BrushFromHex("#FBBF24");
+                currentBrushes["Brush.WarnBg"] = BrushFromHex("#362A13");
+                currentBrushes["Brush.WarnBorder"] = BrushFromHex("#6A4F1B");
+                currentBrushes["Brush.WarnText"] = BrushFromHex("#FCD34D");
+                currentBrushes["Brush.Danger"] = BrushFromHex("#F87171");
+                currentBrushes["Brush.DangerBg"] = BrushFromHex("#381B21");
+                currentBrushes["Brush.DangerBorder"] = BrushFromHex("#722C36");
+                currentBrushes["Brush.DangerText"] = BrushFromHex("#FCA5A5");
+                currentBrushes["Brush.Neutral"] = BrushFromHex("#94A3B8");
+                currentBrushes["Brush.NeutralBg"] = BrushFromHex("#232A38");
+                currentBrushes["Brush.NeutralBorder"] = BrushFromHex("#364154");
+                currentBrushes["Brush.NeutralText"] = BrushFromHex("#CBD5E1");
+            }
+        }
+
+        internal static SolidColorBrush GetBrush(string key)
+        {
+            SolidColorBrush b;
+            return currentBrushes.TryGetValue(key, out b) ? b : Brushes.Transparent;
+        }
 
         internal static SolidColorBrush BrushFromHex(string hex)
         {
@@ -70,55 +274,600 @@ namespace AHU.CampusNetwork.Setup
             return brush;
         }
 
+        private static void PopulateResources(ResourceDictionary dict)
+        {
+            if (dict == null) return;
+            foreach (var kv in currentBrushes) dict[kv.Key] = kv.Value;
+            if (!dict.Contains(typeof(ScrollBar))) dict[typeof(ScrollBar)] = CreateSlimScrollBarStyle();
+        }
+
+        internal static void RegisterWindow(Window window)
+        {
+            if (window == null) return;
+            PopulateResources(window.Resources);
+            window.SetResourceReference(Control.BackgroundProperty, "Brush.WindowBg");
+            window.SetResourceReference(Control.ForegroundProperty, "Brush.TextPrimary");
+            window.FontFamily = UiFont;
+            window.FontSize = 13;
+            window.UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(window, TextFormattingMode.Display);
+
+            lock (syncLock)
+            {
+                trackedWindows.RemoveAll(wr => !wr.IsAlive);
+                trackedWindows.Add(new WeakReference(window));
+            }
+            EventHandler onInit = null;
+            onInit = (s, e) => { ApplyDwmDark(window, IsDark); window.SourceInitialized -= onInit; };
+            window.SourceInitialized += onInit;
+            ApplyDwmDark(window, IsDark);
+        }
+
+        private static void ApplyDwmDark(Window window, bool dark)
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(window).Handle;
+                if (hwnd == IntPtr.Zero) return;
+                int v = dark ? 1 : 0;
+                if (DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref v, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkModeBefore20H1, ref v, sizeof(int));
+            }
+            catch { }
+        }
+
         internal static void GetToneBrushes(WizardTone tone, out SolidColorBrush accent, out SolidColorBrush softBg, out SolidColorBrush border, out SolidColorBrush text)
         {
             switch (tone)
             {
                 case WizardTone.Success:
-                    accent = BrushFromHex("#107C10");
-                    softBg = BrushFromHex("#EAF6EC");
-                    border = BrushFromHex("#B7DFC0");
-                    text = BrushFromHex("#0E630E");
+                    accent = GetBrush("Brush.Success");
+                    softBg = GetBrush("Brush.SuccessBg");
+                    border = GetBrush("Brush.SuccessBorder");
+                    text = GetBrush("Brush.SuccessText");
                     return;
                 case WizardTone.Info:
-                    accent = BrushFromHex("#0067C0");
-                    softBg = BrushFromHex("#EBF5FF");
-                    border = BrushFromHex("#B8D9FA");
-                    text = BrushFromHex("#005299");
+                    accent = GetBrush("Brush.Info");
+                    softBg = GetBrush("Brush.InfoBg");
+                    border = GetBrush("Brush.InfoBorder");
+                    text = GetBrush("Brush.InfoText");
                     return;
                 case WizardTone.Warning:
-                    accent = BrushFromHex("#B45309");
-                    softBg = BrushFromHex("#FEF5E7");
-                    border = BrushFromHex("#F3D19B");
-                    text = BrushFromHex("#92400E");
+                    accent = GetBrush("Brush.Warn");
+                    softBg = GetBrush("Brush.WarnBg");
+                    border = GetBrush("Brush.WarnBorder");
+                    text = GetBrush("Brush.WarnText");
                     return;
                 case WizardTone.Danger:
-                    accent = BrushFromHex("#C42B1C");
-                    softBg = BrushFromHex("#FDECEA");
-                    border = BrushFromHex("#F3B8B2");
-                    text = BrushFromHex("#9B1C10");
+                    accent = GetBrush("Brush.Danger");
+                    softBg = GetBrush("Brush.DangerBg");
+                    border = GetBrush("Brush.DangerBorder");
+                    text = GetBrush("Brush.DangerText");
                     return;
                 default:
-                    accent = BrushFromHex("#57606A");
-                    softBg = BrushFromHex("#EEF1F5");
-                    border = BrushFromHex("#D0D7DE");
-                    text = BrushFromHex("#424A53");
+                    accent = GetBrush("Brush.Neutral");
+                    softBg = GetBrush("Brush.NeutralBg");
+                    border = GetBrush("Brush.NeutralBorder");
+                    text = GetBrush("Brush.NeutralText");
                     return;
             }
         }
 
         internal static Border CreateCard(UIElement child, Thickness padding, Thickness margin)
         {
-            return new Border
+            var b = new Border
             {
-                Background = CardBg,
-                BorderBrush = CardBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(10),
                 Padding = padding,
                 Margin = margin,
                 Child = child
             };
+            b.SetResourceReference(Border.BackgroundProperty, "Brush.CardBg");
+            b.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+            return b;
+        }
+
+        internal static Border CreateFooterSurface()
+        {
+            var b = new Border
+            {
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(22, 12, 22, 12)
+            };
+            b.SetResourceReference(Border.BackgroundProperty, "Brush.CardBg");
+            b.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+            return b;
+        }
+
+        internal static Border CreateBrandHeaderBanner(
+            ImageSource icon,
+            string title,
+            string subtitle,
+            string badgeText,
+            bool warmUninstallPalette,
+            bool compact,
+            out TextBlock subtitleOut,
+            out TextBlock badgeOut)
+        {
+            var grad = new LinearGradientBrush { StartPoint = new Point(0, 0.2), EndPoint = new Point(1, 0.8) };
+            if (warmUninstallPalette)
+            {
+                grad.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString("#7C2D12"), 0.0));
+                grad.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString("#B45309"), 0.55));
+                grad.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString("#D97706"), 1.0));
+            }
+            else
+            {
+                grad.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString("#0039D6"), 0.0));
+                grad.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString("#0067C0"), 0.55));
+                grad.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString("#0089F7"), 1.0));
+            }
+
+            var headerGrid = new Grid();
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            if (icon != null)
+            {
+                var iconImg = new Image
+                {
+                    Source = icon,
+                    Width = compact ? 30 : 34,
+                    Height = compact ? 30 : 34
+                };
+                RenderOptions.SetBitmapScalingMode(iconImg, BitmapScalingMode.HighQuality);
+                var iconFrame = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(4),
+                    Margin = new Thickness(0, 0, 12, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = iconImg
+                };
+                Grid.SetColumn(iconFrame, 0);
+                headerGrid.Children.Add(iconFrame);
+            }
+
+            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = compact ? 15.5 : 16.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White
+            });
+            subtitleOut = new TextBlock
+            {
+                Text = subtitle,
+                FontSize = compact ? 11.5 : 12,
+                Foreground = new SolidColorBrush(Color.FromArgb(232, 255, 255, 255)),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            titleStack.Children.Add(subtitleOut);
+            Grid.SetColumn(titleStack, 1);
+            headerGrid.Children.Add(titleStack);
+
+            var rightPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            badgeOut = new TextBlock
+            {
+                Text = badgeText,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.White
+            };
+            var pill = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(95, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(10, 3, 10, 3),
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = badgeOut
+            };
+            rightPanel.Children.Add(pill);
+
+            var themeBtn = new Button
+            {
+                Content = IsDark ? "浅色" : "深色",
+                ToolTip = "切换界面浅色 / 深色主题",
+                Cursor = System.Windows.Input.Cursors.Hand,
+                FontFamily = UiFont,
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.White,
+                Background = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(8, 3, 8, 3),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var tpl = new ControlTemplate(typeof(Button));
+            var bdf = new FrameworkElementFactory(typeof(Border));
+            bdf.Name = "tbd";
+            bdf.SetValue(Border.CornerRadiusProperty, new CornerRadius(11));
+            bdf.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            bdf.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+            bdf.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+            bdf.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+            var cpf = new FrameworkElementFactory(typeof(ContentPresenter));
+            cpf.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cpf.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bdf.AppendChild(cpf);
+            tpl.VisualTree = bdf;
+            var hov = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hov.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(65, 255, 255, 255)), "tbd"));
+            tpl.Triggers.Add(hov);
+            themeBtn.Template = tpl;
+            themeBtn.Click += (s, e) => ToggleDarkMode();
+            ThemeChanged += () => { themeBtn.Content = IsDark ? "浅色" : "深色"; };
+            rightPanel.Children.Add(themeBtn);
+
+            Grid.SetColumn(rightPanel, 2);
+            headerGrid.Children.Add(rightPanel);
+
+            return new Border
+            {
+                Background = grad,
+                Padding = compact ? new Thickness(20, 11, 20, 11) : new Thickness(22, 15, 22, 15),
+                Child = headerGrid
+            };
+        }
+
+        internal static Border CreateStepBar(string[] labels, bool compact, out Border[] dots, out TextBlock[] nums, out TextBlock[] texts)
+        {
+            dots = new Border[labels.Length];
+            nums = new TextBlock[labels.Length];
+            texts = new TextBlock[labels.Length];
+
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                if (i > 0)
+                {
+                    var line = new Border { Width = 24, Height = 1.5, Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+                    line.SetResourceReference(Border.BackgroundProperty, "Brush.BorderStrong");
+                    row.Children.Add(line);
+                }
+                var item = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                nums[i] = new TextBlock
+                {
+                    Text = (i + 1).ToString(CultureInfo.InvariantCulture),
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                dots[i] = new Border
+                {
+                    Width = 19,
+                    Height = 19,
+                    CornerRadius = new CornerRadius(9.5),
+                    BorderThickness = new Thickness(1),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = nums[i]
+                };
+                texts[i] = new TextBlock
+                {
+                    Text = labels[i],
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                item.Children.Add(dots[i]);
+                item.Children.Add(texts[i]);
+                row.Children.Add(item);
+            }
+
+            var bar = new Border
+            {
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = compact ? new Thickness(20, 6, 20, 6) : new Thickness(22, 9, 22, 9),
+                Child = row
+            };
+            bar.SetResourceReference(Border.BackgroundProperty, "Brush.StepBg");
+            bar.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+            return bar;
+        }
+
+        internal static void UpdateStepBar(int activeIdx, bool isError, Border[] dots, TextBlock[] nums, TextBlock[] texts)
+        {
+            if (dots == null) return;
+            for (int i = 0; i < dots.Length; i++)
+            {
+                if (i < activeIdx)
+                {
+                    dots[i].SetResourceReference(Border.BackgroundProperty, "Brush.SuccessBg");
+                    dots[i].SetResourceReference(Border.BorderBrushProperty, "Brush.SuccessBorder");
+                    nums[i].SetResourceReference(TextBlock.ForegroundProperty, "Brush.SuccessText");
+                    nums[i].Text = "✓";
+                    texts[i].SetResourceReference(TextBlock.ForegroundProperty, "Brush.SuccessText");
+                    texts[i].FontWeight = FontWeights.SemiBold;
+                }
+                else if (i == activeIdx)
+                {
+                    string bg = isError ? "Brush.Danger" : "Brush.Accent";
+                    string fg = isError ? "Brush.DangerText" : "Brush.InfoText";
+                    dots[i].SetResourceReference(Border.BackgroundProperty, bg);
+                    dots[i].SetResourceReference(Border.BorderBrushProperty, bg);
+                    nums[i].Foreground = Brushes.White;
+                    nums[i].Text = isError ? "!" : (i + 1).ToString(CultureInfo.InvariantCulture);
+                    texts[i].SetResourceReference(TextBlock.ForegroundProperty, fg);
+                    texts[i].FontWeight = FontWeights.Bold;
+                }
+                else
+                {
+                    dots[i].SetResourceReference(Border.BackgroundProperty, "Brush.CardBg");
+                    dots[i].SetResourceReference(Border.BorderBrushProperty, "Brush.BorderStrong");
+                    nums[i].SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+                    nums[i].Text = (i + 1).ToString(CultureInfo.InvariantCulture);
+                    texts[i].SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+                    texts[i].FontWeight = FontWeights.Normal;
+                }
+            }
+        }
+
+        internal static readonly Style FluentModeCardStyle = CreateModeCardRadioStyle();
+        internal static readonly Style FluentToggleCheckStyle = CreateToggleCheckStyle();
+        internal static readonly Style FluentProgressBarStyle = CreateProgressBarStyle();
+
+        private static Style CreateModeCardRadioStyle()
+        {
+            const string xaml =
+                "<Style xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+                "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" " +
+                "xmlns:sys=\"clr-namespace:System;assembly=mscorlib\" TargetType=\"{x:Type RadioButton}\">" +
+                "<Setter Property=\"FontFamily\" Value=\"Microsoft YaHei UI, Segoe UI, SimSun\"/>" +
+                "<Setter Property=\"FontSize\" Value=\"12.5\"/>" +
+                "<Setter Property=\"Foreground\" Value=\"{DynamicResource Brush.TextPrimary}\"/>" +
+                "<Setter Property=\"Cursor\" Value=\"Hand\"/>" +
+                "<Setter Property=\"Padding\" Value=\"12,9,12,9\"/>" +
+                "<Setter Property=\"HorizontalContentAlignment\" Value=\"Stretch\"/>" +
+                "<Setter Property=\"Template\"><Setter.Value><ControlTemplate TargetType=\"{x:Type RadioButton}\">" +
+                "<Border x:Name=\"card\" CornerRadius=\"8\" Background=\"{DynamicResource Brush.CardBg}\" BorderBrush=\"{DynamicResource Brush.Border}\" BorderThickness=\"1.5\" Padding=\"{TemplateBinding Padding}\">" +
+                "<Grid>" +
+                "<Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
+                "<Border x:Name=\"dotOuter\" Grid.Column=\"0\" Width=\"16\" Height=\"16\" CornerRadius=\"8\" BorderThickness=\"1.5\" BorderBrush=\"{DynamicResource Brush.BorderStrong}\" Background=\"{DynamicResource Brush.InputBg}\" Margin=\"0,2,10,0\" VerticalAlignment=\"Top\">" +
+                "<Border x:Name=\"dotInner\" Width=\"8\" Height=\"8\" CornerRadius=\"4\" Background=\"{DynamicResource Brush.Accent}\" Visibility=\"Collapsed\"/>" +
+                "</Border>" +
+                "<ContentPresenter Grid.Column=\"1\" VerticalAlignment=\"Center\" HorizontalAlignment=\"Stretch\" RecognizesAccessKey=\"False\">" +
+                "<ContentPresenter.Resources>" +
+                "<DataTemplate DataType=\"{x:Type sys:String}\"><TextBlock Text=\"{Binding}\" TextWrapping=\"Wrap\" LineHeight=\"19\"/></DataTemplate>" +
+                "</ContentPresenter.Resources>" +
+                "</ContentPresenter>" +
+                "</Grid></Border>" +
+                "<ControlTemplate.Triggers>" +
+                "<MultiTrigger><MultiTrigger.Conditions><Condition Property=\"IsMouseOver\" Value=\"True\"/><Condition Property=\"IsChecked\" Value=\"False\"/></MultiTrigger.Conditions>" +
+                "<Setter TargetName=\"card\" Property=\"Background\" Value=\"{DynamicResource Brush.CardSubtle}\"/>" +
+                "<Setter TargetName=\"card\" Property=\"BorderBrush\" Value=\"{DynamicResource Brush.BorderStrong}\"/>" +
+                "</MultiTrigger>" +
+                "<Trigger Property=\"IsChecked\" Value=\"True\">" +
+                "<Setter TargetName=\"card\" Property=\"Background\" Value=\"{DynamicResource Brush.AccentSoft}\"/>" +
+                "<Setter TargetName=\"card\" Property=\"BorderBrush\" Value=\"{DynamicResource Brush.Accent}\"/>" +
+                "<Setter TargetName=\"dotOuter\" Property=\"BorderBrush\" Value=\"{DynamicResource Brush.Accent}\"/>" +
+                "<Setter TargetName=\"dotInner\" Property=\"Visibility\" Value=\"Visible\"/>" +
+                "</Trigger>" +
+                "<Trigger Property=\"IsEnabled\" Value=\"False\">" +
+                "<Setter TargetName=\"card\" Property=\"Opacity\" Value=\"0.55\"/>" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate></Setter.Value></Setter></Style>";
+            return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
+        }
+
+        private static Style CreateToggleCheckStyle()
+        {
+            const string xaml =
+                "<Style xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+                "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" " +
+                "xmlns:sys=\"clr-namespace:System;assembly=mscorlib\" TargetType=\"{x:Type CheckBox}\">" +
+                "<Setter Property=\"FontFamily\" Value=\"Microsoft YaHei UI, Segoe UI, SimSun\"/>" +
+                "<Setter Property=\"FontSize\" Value=\"12.5\"/>" +
+                "<Setter Property=\"Foreground\" Value=\"{DynamicResource Brush.TextPrimary}\"/>" +
+                "<Setter Property=\"Cursor\" Value=\"Hand\"/>" +
+                "<Setter Property=\"HorizontalContentAlignment\" Value=\"Stretch\"/>" +
+                "<Setter Property=\"Template\"><Setter.Value><ControlTemplate TargetType=\"{x:Type CheckBox}\">" +
+                "<Grid Background=\"Transparent\">" +
+                "<Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
+                "<Border x:Name=\"track\" Grid.Column=\"0\" Width=\"36\" Height=\"20\" CornerRadius=\"10\" Background=\"{DynamicResource Brush.ToggleOff}\" Padding=\"2.5\" Margin=\"0,0,10,0\" VerticalAlignment=\"Top\">" +
+                "<Border x:Name=\"knob\" Width=\"15\" Height=\"15\" CornerRadius=\"7.5\" Background=\"White\" HorizontalAlignment=\"Left\"/>" +
+                "</Border>" +
+                "<ContentPresenter Grid.Column=\"1\" VerticalAlignment=\"Center\" HorizontalAlignment=\"Stretch\" RecognizesAccessKey=\"False\">" +
+                "<ContentPresenter.Resources>" +
+                "<DataTemplate DataType=\"{x:Type sys:String}\"><TextBlock Text=\"{Binding}\" TextWrapping=\"Wrap\" LineHeight=\"19\"/></DataTemplate>" +
+                "</ContentPresenter.Resources>" +
+                "</ContentPresenter>" +
+                "</Grid>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property=\"IsChecked\" Value=\"True\">" +
+                "<Setter TargetName=\"track\" Property=\"Background\" Value=\"{DynamicResource Brush.Accent}\"/>" +
+                "<Setter TargetName=\"knob\" Property=\"HorizontalAlignment\" Value=\"Right\"/>" +
+                "</Trigger>" +
+                "<Trigger Property=\"IsEnabled\" Value=\"False\">" +
+                "<Setter TargetName=\"track\" Property=\"Opacity\" Value=\"0.55\"/>" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate></Setter.Value></Setter></Style>";
+            return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
+        }
+
+        private static Style CreateProgressBarStyle()
+        {
+            var style = new Style(typeof(ProgressBar));
+            style.Setters.Add(new Setter(FrameworkElement.HeightProperty, 10.0));
+            style.Setters.Add(new Setter(Control.BackgroundProperty, new DynamicResourceExtension("Brush.Divider")));
+            style.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension("Brush.Accent")));
+
+            var template = new ControlTemplate(typeof(ProgressBar));
+            var grid = new FrameworkElementFactory(typeof(Grid));
+            var track = new FrameworkElementFactory(typeof(Border));
+            track.Name = "PART_Track";
+            track.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            track.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            grid.AppendChild(track);
+
+            var ind = new FrameworkElementFactory(typeof(Border));
+            ind.Name = "PART_Indicator";
+            ind.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+            ind.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            ind.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.ForegroundProperty));
+            grid.AppendChild(ind);
+
+            template.VisualTree = grid;
+            style.Setters.Add(new Setter(Control.TemplateProperty, template));
+            return style;
+        }
+
+        private static Style CreateSlimScrollBarStyle()
+        {
+            const string xaml =
+                "<Style xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+                "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" TargetType=\"{x:Type ScrollBar}\">" +
+                "<Setter Property=\"Background\" Value=\"Transparent\"/>" +
+                "<Setter Property=\"Width\" Value=\"9\"/><Setter Property=\"MinWidth\" Value=\"9\"/>" +
+                "<Setter Property=\"Template\"><Setter.Value><ControlTemplate TargetType=\"{x:Type ScrollBar}\">" +
+                "<Track x:Name=\"PART_Track\" IsDirectionReversed=\"True\">" +
+                "<Track.DecreaseRepeatButton><RepeatButton Command=\"ScrollBar.PageUpCommand\" Opacity=\"0\" Focusable=\"False\"/></Track.DecreaseRepeatButton>" +
+                "<Track.IncreaseRepeatButton><RepeatButton Command=\"ScrollBar.PageDownCommand\" Opacity=\"0\" Focusable=\"False\"/></Track.IncreaseRepeatButton>" +
+                "<Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType=\"{x:Type Thumb}\">" +
+                "<Border x:Name=\"tb\" CornerRadius=\"4\" Margin=\"2\" Background=\"{DynamicResource Brush.ScrollThumb}\"/>" +
+                "<ControlTemplate.Triggers><Trigger Property=\"IsMouseOver\" Value=\"True\">" +
+                "<Setter TargetName=\"tb\" Property=\"Background\" Value=\"{DynamicResource Brush.ScrollThumbHover}\"/>" +
+                "</Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>" +
+                "</Track></ControlTemplate></Setter.Value></Setter></Style>";
+            return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
+        }
+
+        internal static void StyleInputBox(TextBox box)
+        {
+            box.SetResourceReference(Control.BackgroundProperty, "Brush.InputBg");
+            box.SetResourceReference(Control.ForegroundProperty, "Brush.TextPrimary");
+            box.SetResourceReference(Control.BorderBrushProperty, "Brush.BorderStrong");
+            box.SetResourceReference(TextBoxBase.CaretBrushProperty, "Brush.TextPrimary");
+            box.BorderThickness = new Thickness(1);
+            var tpl = new ControlTemplate(typeof(TextBox));
+            var bd = new FrameworkElementFactory(typeof(Border));
+            bd.Name = "bd";
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            bd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+            bd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+            var sv = new FrameworkElementFactory(typeof(ScrollViewer));
+            sv.Name = "PART_ContentHost";
+            bd.AppendChild(sv);
+            tpl.VisualTree = bd;
+            var foc = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+            foc.Setters.Add(new Setter(Border.BorderBrushProperty, new DynamicResourceExtension("Brush.Accent"), "bd"));
+            tpl.Triggers.Add(foc);
+            box.Template = tpl;
+        }
+
+        internal static void StyleTerminalBox(TextBox box)
+        {
+            box.SetResourceReference(Control.BackgroundProperty, "Brush.CodeBg");
+            box.SetResourceReference(Control.ForegroundProperty, "Brush.CodeText");
+            box.SetResourceReference(Control.BorderBrushProperty, "Brush.CodeBorder");
+            box.BorderThickness = new Thickness(1);
+            box.FontFamily = MonoFont;
+        }
+
+        internal static void ApplyToneDynamic(Border banner, TextBlock textBlock, WizardTone tone, string text)
+        {
+            string bgKey, borderKey, fgKey;
+            switch (tone)
+            {
+                case WizardTone.Success: bgKey = "Brush.SuccessBg"; borderKey = "Brush.SuccessBorder"; fgKey = "Brush.SuccessText"; break;
+                case WizardTone.Info: bgKey = "Brush.InfoBg"; borderKey = "Brush.InfoBorder"; fgKey = "Brush.InfoText"; break;
+                case WizardTone.Warning: bgKey = "Brush.WarnBg"; borderKey = "Brush.WarnBorder"; fgKey = "Brush.WarnText"; break;
+                case WizardTone.Danger: bgKey = "Brush.DangerBg"; borderKey = "Brush.DangerBorder"; fgKey = "Brush.DangerText"; break;
+                default: bgKey = "Brush.NeutralBg"; borderKey = "Brush.NeutralBorder"; fgKey = "Brush.NeutralText"; break;
+            }
+            if (banner != null)
+            {
+                banner.SetResourceReference(Border.BackgroundProperty, bgKey);
+                banner.SetResourceReference(Border.BorderBrushProperty, borderKey);
+            }
+            if (textBlock != null)
+            {
+                textBlock.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+                if (text != null) textBlock.Text = text;
+            }
+        }
+
+        internal static void BindDynamicTree(DependencyObject root)
+        {
+            if (root == null) return;
+            foreach (object childObj in LogicalTreeHelper.GetChildren(root))
+            {
+                var child = childObj as DependencyObject;
+                if (child == null) continue;
+                var tb = child as TextBlock;
+                if (tb != null && tb.Foreground is SolidColorBrush)
+                {
+                    Color c = ((SolidColorBrush)tb.Foreground).Color;
+                    if (c == Color.FromRgb(0x18, 0x20, 0x2C) || c == Color.FromRgb(0x1F, 0x23, 0x28) || c == Color.FromRgb(0xF1, 0xF5, 0xF9))
+                        tb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+                    else if (c == Color.FromRgb(0x47, 0x55, 0x69) || c == Color.FromRgb(0x57, 0x60, 0x6A) || c == Color.FromRgb(0xA3, 0xB1, 0xC6))
+                        tb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextSecondary");
+                    else if (c == Color.FromRgb(0x64, 0x74, 0x8B) || c == Color.FromRgb(0x6E, 0x77, 0x81) || c == Color.FromRgb(0x85, 0x94, 0xAC))
+                        tb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+                    else if (c == Color.FromRgb(0x00, 0x67, 0xC0) || c == Color.FromRgb(0x17, 0x5C, 0xD3) || c == Color.FromRgb(0x1A, 0x76, 0xD2) || c == Color.FromRgb(0x93, 0xC5, 0xFD))
+                        tb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.InfoText");
+                    else if (c == Color.FromRgb(0x06, 0x76, 0x47) || c == Color.FromRgb(0x6E, 0xE7, 0xB7))
+                        tb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.SuccessText");
+                    else if (c == Color.FromRgb(0xB5, 0x47, 0x08) || c == Color.FromRgb(0xFC, 0xD3, 0x4D))
+                        tb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.WarnText");
+                }
+                var tbox = child as TextBox;
+                if (tbox != null && tbox.IsReadOnly && tbox.Background is SolidColorBrush)
+                {
+                    Color bg = ((SolidColorBrush)tbox.Background).Color;
+                    if (bg == Color.FromRgb(0xF6, 0xF8, 0xFB) || bg == Color.FromRgb(0xFF, 0xFF, 0xFF) ||
+                        bg == Color.FromRgb(0x25, 0x2C, 0x3B) || bg == Color.FromRgb(0x1E, 0x24, 0x30))
+                        StyleReadOnlyBox(tbox);
+                }
+                var bd = child as Border;
+                if (bd != null && bd.Background is SolidColorBrush)
+                {
+                    Color bg = ((SolidColorBrush)bd.Background).Color;
+                    if (bg == Color.FromRgb(0xF6, 0xF8, 0xFB) || bg == Color.FromRgb(0x25, 0x2C, 0x3B))
+                    {
+                        bd.SetResourceReference(Border.BackgroundProperty, "Brush.CardSubtle");
+                        bd.SetResourceReference(Border.BorderBrushProperty, "Brush.Divider");
+                    }
+                    else if (bg == Color.FromRgb(0xEC, 0xFD, 0xF3) || bg == Color.FromRgb(0x12, 0x31, 0x28))
+                    {
+                        bd.SetResourceReference(Border.BackgroundProperty, "Brush.SuccessBg");
+                        bd.SetResourceReference(Border.BorderBrushProperty, "Brush.SuccessBorder");
+                    }
+                    else if (bg == Color.FromRgb(0xEF, 0xF8, 0xFF) || bg == Color.FromRgb(0x16, 0x2B, 0x47))
+                    {
+                        bd.SetResourceReference(Border.BackgroundProperty, "Brush.InfoBg");
+                        bd.SetResourceReference(Border.BorderBrushProperty, "Brush.InfoBorder");
+                    }
+                    else if (bg == Color.FromRgb(0xFF, 0xFA, 0xEB) || bg == Color.FromRgb(0x36, 0x2A, 0x13))
+                    {
+                        bd.SetResourceReference(Border.BackgroundProperty, "Brush.WarnBg");
+                        bd.SetResourceReference(Border.BorderBrushProperty, "Brush.WarnBorder");
+                    }
+                }
+                BindDynamicTree(child);
+            }
+        }
+
+        internal static void StyleReadOnlyBox(TextBox box)
+        {
+            box.SetResourceReference(Control.BackgroundProperty, "Brush.CardSubtle");
+            box.SetResourceReference(Control.ForegroundProperty, "Brush.TextPrimary");
+            box.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
+            box.BorderThickness = new Thickness(1);
         }
 
         internal static Button CreateButton(string text, bool isPrimary, double minWidth)
@@ -131,18 +880,27 @@ namespace AHU.CampusNetwork.Setup
                 Padding = new Thickness(16, 5, 16, 5),
                 FontFamily = UiFont,
                 FontSize = 13,
-                FontWeight = isPrimary ? FontWeights.SemiBold : FontWeights.Normal,
+                FontWeight = isPrimary ? FontWeights.SemiBold : FontWeights.Medium,
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Background = isPrimary ? Accent : CardBg,
-                Foreground = isPrimary ? Brushes.White : TextPrimary,
-                BorderBrush = isPrimary ? Accent : SecondaryBorder,
                 BorderThickness = new Thickness(1)
             };
+            if (isPrimary)
+            {
+                btn.Foreground = Brushes.White;
+                btn.SetResourceReference(Control.BackgroundProperty, "Brush.Accent");
+                btn.SetResourceReference(Control.BorderBrushProperty, "Brush.Accent");
+            }
+            else
+            {
+                btn.SetResourceReference(Control.ForegroundProperty, "Brush.TextPrimary");
+                btn.SetResourceReference(Control.BackgroundProperty, "Brush.SecondaryBg");
+                btn.SetResourceReference(Control.BorderBrushProperty, "Brush.BorderStrong");
+            }
 
             var template = new ControlTemplate(typeof(Button));
             var borderFactory = new FrameworkElementFactory(typeof(Border));
             borderFactory.Name = "BtnBorder";
-            borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+            borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
             borderFactory.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
             borderFactory.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
             borderFactory.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
@@ -155,16 +913,19 @@ namespace AHU.CampusNetwork.Setup
             template.VisualTree = borderFactory;
 
             var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, isPrimary ? AccentHover : SecondaryHoverBg, "BtnBorder"));
+            hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension(isPrimary ? "Brush.AccentHover" : "Brush.SecondaryHover"), "BtnBorder"));
+            if (isPrimary) hoverTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, new DynamicResourceExtension("Brush.AccentHover"), "BtnBorder"));
             template.Triggers.Add(hoverTrigger);
 
-            var pressTrigger = new Trigger { Property = System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty, Value = true };
-            pressTrigger.Setters.Add(new Setter(Border.BackgroundProperty, isPrimary ? AccentPressed : SecondaryPressedBg, "BtnBorder"));
+            var pressTrigger = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
+            pressTrigger.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension(isPrimary ? "Brush.AccentPressed" : "Brush.SecondaryPressed"), "BtnBorder"));
+            if (isPrimary) pressTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, new DynamicResourceExtension("Brush.AccentPressed"), "BtnBorder"));
             template.Triggers.Add(pressTrigger);
 
             var disableTrigger = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-            disableTrigger.Setters.Add(new Setter(Border.BackgroundProperty, isPrimary ? AccentDisabled : SubtleBg, "BtnBorder"));
-            disableTrigger.Setters.Add(new Setter(Control.ForegroundProperty, isPrimary ? Brushes.White : TextMuted));
+            disableTrigger.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension(isPrimary ? "Brush.AccentDisabled" : "Brush.CardSubtle"), "BtnBorder"));
+            if (isPrimary) disableTrigger.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
+            else disableTrigger.Setters.Add(new Setter(Control.ForegroundProperty, new DynamicResourceExtension("Brush.TextMuted")));
             template.Triggers.Add(disableTrigger);
 
             btn.Template = template;
@@ -652,9 +1413,9 @@ namespace AHU.CampusNetwork.Setup
                 var res = ps.Invoke();
                 if (res != null && res.Count > 0 && res[0] != null)
                 {
-                    return Convert.ToString(res[0].BaseObject, CultureInfo.InvariantCulture) ?? "1.0.19";
+                    return Convert.ToString(res[0].BaseObject, CultureInfo.InvariantCulture) ?? "1.0.20";
                 }
-                return "1.0.19";
+                return "1.0.20";
             }
         }
 
@@ -1295,6 +2056,9 @@ Uninstall-CampusAutoLogin @Params
 
         private TextBlock HeaderSubtitleText;
         private TextBlock VersionBadgeText;
+        private Border[] StepDots;
+        private TextBlock[] StepNums;
+        private TextBlock[] StepTexts;
 
         private Grid ConfigPage;
         private Grid ProgressPage;
@@ -1366,23 +2130,18 @@ Uninstall-CampusAutoLogin @Params
         {
             options = ctx;
             precheck = pkgCheck;
-            appVersion = "1.0.19";
+            appVersion = "1.0.20";
             discoveredInstalls = new List<DiscoveredInstallInfo>();
             CurrentPageName = "Config";
             FinalExitCode = 0;
 
             Title = "AHU 校园网助手 安装与升级向导";
-            Width = 660;
-            Height = 640;
-            MinWidth = 580;
-            MinHeight = 520;
-            Background = SetupTheme.WindowBg;
-            Foreground = SetupTheme.TextPrimary;
-            FontFamily = SetupTheme.UiFont;
-            FontSize = 13;
-            UseLayoutRounding = true;
+            Width = 680;
+            Height = 660;
+            MinWidth = 600;
+            MinHeight = 540;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            SetupTheme.RegisterWindow(this);
 
             TryApplyWindowIcon();
             BuildVisualTree();
@@ -1428,79 +2187,29 @@ Uninstall-CampusAutoLogin @Params
         {
             var rootGrid = new Grid();
             rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            // Header bar
-            var headerBorder = new Border
-            {
-                Background = SetupTheme.CardBg,
-                BorderBrush = SetupTheme.CardBorder,
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(22, 16, 22, 16)
-            };
-            var headerGrid = new Grid();
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            if (Icon != null)
-            {
-                var iconImg = new Image
-                {
-                    Source = Icon,
-                    Width = 38,
-                    Height = 38,
-                    Margin = new Thickness(0, 0, 14, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                RenderOptions.SetBitmapScalingMode(iconImg, BitmapScalingMode.HighQuality);
-                Grid.SetColumn(iconImg, 0);
-                headerGrid.Children.Add(iconImg);
-            }
-
-            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = "AHU 校园网助手 安装与升级向导",
-                FontSize = 17,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = SetupTheme.TextPrimary
-            });
-            HeaderSubtitleText = new TextBlock
-            {
-                Text = "当前用户免管理员权限安装 · 支持自选路径、安全升级与无损迁移",
-                FontSize = 12,
-                Foreground = SetupTheme.TextSecondary,
-                Margin = new Thickness(0, 3, 0, 0)
-            };
-            titleStack.Children.Add(HeaderSubtitleText);
-            Grid.SetColumn(titleStack, 1);
-            headerGrid.Children.Add(titleStack);
-
-            SolidColorBrush infoAccent, infoBg, infoBorder, infoText;
-            SetupTheme.GetToneBrushes(WizardTone.Info, out infoAccent, out infoBg, out infoBorder, out infoText);
-            VersionBadgeText = new TextBlock
-            {
-                Text = "v" + appVersion,
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = infoText
-            };
-            var verPill = new Border
-            {
-                Background = infoBg,
-                BorderBrush = infoBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(10, 3, 10, 3),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = VersionBadgeText
-            };
-            Grid.SetColumn(verPill, 2);
-            headerGrid.Children.Add(verPill);
-            headerBorder.Child = headerGrid;
+            var headerBorder = SetupTheme.CreateBrandHeaderBanner(
+                Icon,
+                "AHU 校园网助手 安装与升级向导",
+                "当前用户免管理员权限安装 · 支持自选路径、安全升级与无损迁移",
+                "v" + appVersion,
+                false,
+                false,
+                out HeaderSubtitleText,
+                out VersionBadgeText);
             Grid.SetRow(headerBorder, 0);
             rootGrid.Children.Add(headerBorder);
+
+            var stepBar = SetupTheme.CreateStepBar(
+                new[] { "方式与目录", "执行安装", "完成启动" },
+                false,
+                out StepDots,
+                out StepNums,
+                out StepTexts);
+            Grid.SetRow(stepBar, 1);
+            rootGrid.Children.Add(stepBar);
 
             var pageHost = new Grid();
             ConfigPage = BuildConfigPage();
@@ -1512,10 +2221,11 @@ Uninstall-CampusAutoLogin @Params
             pageHost.Children.Add(ProgressPage);
             pageHost.Children.Add(ErrorPage);
             pageHost.Children.Add(FinishPage);
-            Grid.SetRow(pageHost, 1);
+            Grid.SetRow(pageHost, 2);
             rootGrid.Children.Add(pageHost);
 
             Content = rootGrid;
+            SetupTheme.BindDynamicTree(rootGrid);
             SwitchToPage("Config");
         }
 
@@ -1556,6 +2266,7 @@ Uninstall-CampusAutoLogin @Params
             ModeInPlaceRadio = new RadioButton
             {
                 GroupName = "InstallMode",
+                Style = SetupTheme.FluentModeCardStyle,
                 Content = "原地升级现有安装（推荐，保留原安装位置、已存账号与当前选项）",
                 Margin = new Thickness(0, 3, 0, 6),
                 FontWeight = FontWeights.SemiBold
@@ -1563,43 +2274,49 @@ Uninstall-CampusAutoLogin @Params
             ModeMigrateRadio = new RadioButton
             {
                 GroupName = "InstallMode",
+                Style = SetupTheme.FluentModeCardStyle,
                 Content = "迁移现有安装到新位置（保留多账号、Wi-Fi 目标、配置与日志，验证后切换入口）",
                 Margin = new Thickness(0, 3, 0, 6)
             };
             ModeFreshRadio = new RadioButton
             {
                 GroupName = "InstallMode",
+                Style = SetupTheme.FluentModeCardStyle,
                 Content = "全新安装到下方所选位置",
                 Margin = new Thickness(0, 3, 0, 6)
             };
             ModeLegacyRadio = new RadioButton
             {
                 GroupName = "InstallMode",
+                Style = SetupTheme.FluentModeCardStyle,
                 Content = "升级或迁移更早旧版 CampusAutoLogin（需明确确认后才操作旧版）",
                 Margin = new Thickness(0, 3, 0, 4)
             };
 
-            LegacySubPanel = new StackPanel { Margin = new Thickness(22, 4, 0, 6), Visibility = Visibility.Collapsed };
+            LegacySubPanel = new StackPanel { Margin = new Thickness(18, 6, 0, 6), Visibility = Visibility.Collapsed };
             LegacyInPlaceSubRadio = new RadioButton
             {
                 GroupName = "LegacySubMode",
+                Style = SetupTheme.FluentModeCardStyle,
                 Content = "原地升级旧版 %LOCALAPPDATA%\\CampusAutoLogin 目录",
                 IsChecked = true,
-                Margin = new Thickness(0, 2, 0, 4)
+                Margin = new Thickness(0, 2, 0, 5)
             };
             LegacyMigrateSubRadio = new RadioButton
             {
                 GroupName = "LegacySubMode",
+                Style = SetupTheme.FluentModeCardStyle,
                 Content = "将旧版 CampusAutoLogin 迁移到下方新专属目录（自动切换旧任务与自启项）",
                 Margin = new Thickness(0, 2, 0, 6)
             };
             LegacyConfirmCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "我已确认要升级或迁移旧版 CampusAutoLogin 的账号、配置与计划任务",
-                Foreground = SetupTheme.BrushFromHex("#92400E"),
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 2, 0, 2)
+                Margin = new Thickness(0, 4, 0, 2)
             };
+            LegacyConfirmCheckBox.SetResourceReference(Control.ForegroundProperty, "Brush.WarnText");
             LegacySubPanel.Children.Add(LegacyInPlaceSubRadio);
             LegacySubPanel.Children.Add(LegacyMigrateSubRadio);
             LegacySubPanel.Children.Add(LegacyConfirmCheckBox);
@@ -1638,14 +2355,13 @@ Uninstall-CampusAutoLogin @Params
 
             ParentPathTextBox = new TextBox
             {
-                Height = 32,
+                Height = 34,
                 VerticalContentAlignment = VerticalAlignment.Center,
-                Padding = new Thickness(8, 3, 8, 3),
+                Padding = new Thickness(10, 4, 10, 4),
                 FontFamily = SetupTheme.MonoFont,
-                FontSize = 12.5,
-                BorderBrush = SetupTheme.SecondaryBorder,
-                BorderThickness = new Thickness(1)
+                FontSize = 12.5
             };
+            SetupTheme.StyleInputBox(ParentPathTextBox);
             Grid.SetColumn(ParentPathTextBox, 0);
             inputGrid.Children.Add(ParentPathTextBox);
 
@@ -1740,33 +2456,38 @@ Uninstall-CampusAutoLogin @Params
 
             DesktopShortcutCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "创建桌面快捷方式（默认勾选，使用高清校标图标直接打开主窗口）",
                 IsChecked = true,
-                Margin = new Thickness(0, 3, 0, 7)
+                Margin = new Thickness(0, 4, 0, 8)
             };
             StartMenuShortcutCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "创建开始菜单入口（含“AHU 校园网助手”与“卸载 AHU 校园网助手”）",
                 IsChecked = true,
-                Margin = new Thickness(0, 3, 0, 7)
+                Margin = new Thickness(0, 4, 0, 8)
             };
             RegisterTaskCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "注册系统登录时运行一次校园网认证的计划任务",
                 IsChecked = true,
-                Margin = new Thickness(0, 3, 0, 7)
+                Margin = new Thickness(0, 4, 0, 8)
             };
             StartWithWindowsCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "登录 Windows 时自动启动托盘界面（静默驻留任务栏托盘，不弹窗）",
                 IsChecked = false,
-                Margin = new Thickness(0, 3, 0, 7)
+                Margin = new Thickness(0, 4, 0, 8)
             };
             LaunchAfterFinishCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "安装完成后立即启动并打开校园网助手主窗口",
                 IsChecked = !options.ForceNoLaunch,
-                Margin = new Thickness(0, 3, 0, 2)
+                Margin = new Thickness(0, 4, 0, 2)
             };
 
             optStack.Children.Add(DesktopShortcutCheckBox);
@@ -1841,11 +2562,11 @@ Uninstall-CampusAutoLogin @Params
 
             InstallProgressBar = new ProgressBar
             {
+                Style = SetupTheme.FluentProgressBarStyle,
                 Minimum = 0,
                 Maximum = 100,
                 Value = 0,
-                Height = 16,
-                Foreground = SetupTheme.Accent
+                Height = 10
             };
             Grid.SetColumn(InstallProgressBar, 0);
             barGrid.Children.Add(InstallProgressBar);
@@ -1877,13 +2598,10 @@ Uninstall-CampusAutoLogin @Params
                 Height = 220,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Background = SetupTheme.SubtleBg,
-                BorderBrush = SetupTheme.DividerBrush,
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 8, 10, 8),
-                FontFamily = SetupTheme.MonoFont,
-                FontSize = 12
+                Padding = new Thickness(12, 10, 12, 10),
+                FontSize = 11.5
             };
+            SetupTheme.StyleTerminalBox(ProgressLogBox);
             cardInner.Children.Add(ProgressLogBox);
 
             stack.Children.Add(SetupTheme.CreateCard(cardInner, new Thickness(18, 16, 18, 16), new Thickness(0)));
@@ -2091,6 +2809,7 @@ Uninstall-CampusAutoLogin @Params
 
             FinishLaunchCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "关闭向导时立即打开校园网助手主窗口（可在“账号管理”中保存或检查校园网账号）",
                 IsChecked = !options.ForceNoLaunch,
                 Margin = new Thickness(0, 12, 0, 2),
@@ -2129,13 +2848,7 @@ Uninstall-CampusAutoLogin @Params
 
         private static Border CreateFooterBar()
         {
-            return new Border
-            {
-                Background = SetupTheme.CardBg,
-                BorderBrush = SetupTheme.CardBorder,
-                BorderThickness = new Thickness(0, 1, 0, 0),
-                Padding = new Thickness(22, 12, 22, 12)
-            };
+            return SetupTheme.CreateFooterSurface();
         }
 
         private void SwitchToPage(string pageName)
@@ -2145,6 +2858,8 @@ Uninstall-CampusAutoLogin @Params
             ProgressPage.Visibility = pageName == "Progress" ? Visibility.Visible : Visibility.Collapsed;
             ErrorPage.Visibility = pageName == "Error" ? Visibility.Visible : Visibility.Collapsed;
             FinishPage.Visibility = pageName == "Finish" ? Visibility.Visible : Visibility.Collapsed;
+            int stepIdx = pageName == "Config" ? 0 : (pageName == "Finish" ? 2 : 1);
+            SetupTheme.UpdateStepBar(stepIdx, pageName == "Error", StepDots, StepNums, StepTexts);
         }
 
         private void ShowPackagePrecheckError()
@@ -2417,12 +3132,7 @@ Uninstall-CampusAutoLogin @Params
 
         private static void ApplyBannerTone(Border border, TextBlock label, WizardTone tone, string message)
         {
-            SolidColorBrush acc, bg, brd, txt;
-            SetupTheme.GetToneBrushes(tone, out acc, out bg, out brd, out txt);
-            border.Background = bg;
-            border.BorderBrush = brd;
-            label.Foreground = txt;
-            label.Text = message;
+            SetupTheme.ApplyToneDynamic(border, label, tone, message);
         }
 
         private void OnBrowseClicked(object sender, RoutedEventArgs e)
@@ -2655,14 +3365,8 @@ Uninstall-CampusAutoLogin @Params
 
         private void ShowErrorState(WizardTone tone, string headline, string badge, string detail, bool canGoBack, bool showReleaseLink)
         {
-            SolidColorBrush acc, bg, brd, txt;
-            SetupTheme.GetToneBrushes(tone, out acc, out bg, out brd, out txt);
-            ErrorBannerCard.Background = bg;
-            ErrorBannerCard.BorderBrush = brd;
-            ErrorHeadlineText.Foreground = txt;
-            ErrorCodeBadgeText.Foreground = txt;
-            ErrorHeadlineText.Text = headline;
-            ErrorCodeBadgeText.Text = badge;
+            SetupTheme.ApplyToneDynamic(ErrorBannerCard, ErrorHeadlineText, tone, headline);
+            SetupTheme.ApplyToneDynamic(null, ErrorCodeBadgeText, tone, badge);
             ErrorDetailBox.Text = detail;
             BackToConfigButton.Visibility = canGoBack ? Visibility.Visible : Visibility.Collapsed;
             OpenReleaseUrlButton.Visibility = showReleaseLink ? Visibility.Visible : Visibility.Collapsed;
@@ -2715,6 +3419,9 @@ Uninstall-CampusAutoLogin @Params
 
         private TextBlock HeaderSubtitleText;
         private TextBlock VersionBadgeText;
+        private Border[] StepDots;
+        private TextBlock[] StepNums;
+        private TextBlock[] StepTexts;
 
         private Grid ConfigPage;
         private Grid ProgressPage;
@@ -2781,17 +3488,12 @@ Uninstall-CampusAutoLogin @Params
             FinalExitCode = 0;
 
             Title = "卸载 AHU 校园网助手";
-            Width = 660;
-            Height = 650;
-            MinWidth = 580;
-            MinHeight = 530;
-            Background = SetupTheme.WindowBg;
-            Foreground = SetupTheme.TextPrimary;
-            FontFamily = SetupTheme.UiFont;
-            FontSize = 13;
-            UseLayoutRounding = true;
+            Width = 680;
+            Height = 670;
+            MinWidth = 600;
+            MinHeight = 540;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            SetupTheme.RegisterWindow(this);
 
             TryApplyIcon();
             BuildUninstallVisualTree();
@@ -2840,78 +3542,29 @@ Uninstall-CampusAutoLogin @Params
         {
             var rootGrid = new Grid();
             rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            var headerBorder = new Border
-            {
-                Background = SetupTheme.CardBg,
-                BorderBrush = SetupTheme.CardBorder,
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(22, 16, 22, 16)
-            };
-            var headerGrid = new Grid();
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            if (Icon != null)
-            {
-                var iconImg = new Image
-                {
-                    Source = Icon,
-                    Width = 38,
-                    Height = 38,
-                    Margin = new Thickness(0, 0, 14, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                RenderOptions.SetBitmapScalingMode(iconImg, BitmapScalingMode.HighQuality);
-                Grid.SetColumn(iconImg, 0);
-                headerGrid.Children.Add(iconImg);
-            }
-
-            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = "卸载 AHU 校园网助手",
-                FontSize = 17,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = SetupTheme.TextPrimary
-            });
-            HeaderSubtitleText = new TextBlock
-            {
-                Text = "精确核验归属后清理应用文件、缓存、备份与注册信息 · 绝不误删无关文件",
-                FontSize = 12,
-                Foreground = SetupTheme.TextSecondary,
-                Margin = new Thickness(0, 3, 0, 0)
-            };
-            titleStack.Children.Add(HeaderSubtitleText);
-            Grid.SetColumn(titleStack, 1);
-            headerGrid.Children.Add(titleStack);
-
-            SolidColorBrush warnAccent, warnBg, warnBorder, warnText;
-            SetupTheme.GetToneBrushes(WizardTone.Warning, out warnAccent, out warnBg, out warnBorder, out warnText);
-            VersionBadgeText = new TextBlock
-            {
-                Text = "安全卸载",
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = warnText
-            };
-            var verPill = new Border
-            {
-                Background = warnBg,
-                BorderBrush = warnBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(10, 3, 10, 3),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = VersionBadgeText
-            };
-            Grid.SetColumn(verPill, 2);
-            headerGrid.Children.Add(verPill);
-            headerBorder.Child = headerGrid;
+            var headerBorder = SetupTheme.CreateBrandHeaderBanner(
+                Icon,
+                "卸载 AHU 校园网助手",
+                "精确核验归属后清理应用文件、缓存、备份与注册信息 · 绝不误删无关文件",
+                "安全卸载",
+                true,
+                false,
+                out HeaderSubtitleText,
+                out VersionBadgeText);
             Grid.SetRow(headerBorder, 0);
             rootGrid.Children.Add(headerBorder);
+
+            var stepBar = SetupTheme.CreateStepBar(
+                new[] { "核验与选项", "执行卸载", "卸载完成" },
+                false,
+                out StepDots,
+                out StepNums,
+                out StepTexts);
+            Grid.SetRow(stepBar, 1);
+            rootGrid.Children.Add(stepBar);
 
             var pageHost = new Grid();
             ConfigPage = BuildConfigPage();
@@ -2923,32 +3576,22 @@ Uninstall-CampusAutoLogin @Params
             pageHost.Children.Add(ProgressPage);
             pageHost.Children.Add(ErrorPage);
             pageHost.Children.Add(FinishPage);
-            Grid.SetRow(pageHost, 1);
+            Grid.SetRow(pageHost, 2);
             rootGrid.Children.Add(pageHost);
 
             Content = rootGrid;
+            SetupTheme.BindDynamicTree(rootGrid);
             SwitchPage("Config");
         }
 
         private static Border CreateFooter()
         {
-            return new Border
-            {
-                Background = SetupTheme.CardBg,
-                BorderBrush = SetupTheme.CardBorder,
-                BorderThickness = new Thickness(0, 1, 0, 0),
-                Padding = new Thickness(22, 12, 22, 12)
-            };
+            return SetupTheme.CreateFooterSurface();
         }
 
         private static void ApplyTone(Border banner, TextBlock textBlock, WizardTone tone, string text)
         {
-            SolidColorBrush accent, softBg, border, fg;
-            SetupTheme.GetToneBrushes(tone, out accent, out softBg, out border, out fg);
-            banner.Background = softBg;
-            banner.BorderBrush = border;
-            textBlock.Foreground = fg;
-            textBlock.Text = text ?? "";
+            SetupTheme.ApplyToneDynamic(banner, textBlock, tone, text);
         }
 
         private Grid BuildConfigPage()
@@ -3067,6 +3710,7 @@ Uninstall-CampusAutoLogin @Params
             ModeCompleteRadio = new RadioButton
             {
                 GroupName = "UninstallModeGroup",
+                Style = SetupTheme.FluentModeCardStyle,
                 Content = "完整彻底卸载（推荐）— 清除全部程序文件、缓存、回滚备份、校园网账号密码、Wi-Fi 加密副本、设置、日志与本实例系统入口",
                 IsChecked = true,
                 Margin = new Thickness(0, 0, 0, 8),
@@ -3078,6 +3722,7 @@ Uninstall-CampusAutoLogin @Params
             ModeRetainRadio = new RadioButton
             {
                 GroupName = "UninstallModeGroup",
+                Style = SetupTheme.FluentModeCardStyle,
                 Content = "移除程序与系统入口，但按下方勾选保留个人账号/设置或诊断日志（供日后重装直接沿用）",
                 IsChecked = false,
                 Margin = new Thickness(0, 0, 0, 6),
@@ -3088,11 +3733,12 @@ Uninstall-CampusAutoLogin @Params
 
             RetainOptionsPanel = new StackPanel
             {
-                Margin = new Thickness(24, 2, 0, 8),
+                Margin = new Thickness(18, 4, 0, 8),
                 Visibility = Visibility.Collapsed
             };
             KeepAccountCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "保留校园网账号密码（DPAPI 加密凭据）、校园 Wi-Fi 加密副本与个性化设置（credential.xml / wifi-target.bin / config.json）",
                 IsChecked = true,
                 Margin = new Thickness(0, 2, 0, 6)
@@ -3103,6 +3749,7 @@ Uninstall-CampusAutoLogin @Params
 
             KeepLogsCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "保留连接记录与诊断日志（campus-*.log*）",
                 IsChecked = true,
                 Margin = new Thickness(0, 0, 0, 4)
@@ -3142,6 +3789,7 @@ Uninstall-CampusAutoLogin @Params
 
             ConfirmUninstallCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "我已核对上方实际卸载目录与删除范围，确认执行安全卸载",
                 FontWeight = FontWeights.SemiBold,
                 IsChecked = false,
@@ -3227,13 +3875,11 @@ Uninstall-CampusAutoLogin @Params
 
             UninstallProgressBar = new ProgressBar
             {
+                Style = SetupTheme.FluentProgressBarStyle,
                 Minimum = 0,
                 Maximum = 100,
                 Value = 0,
-                Height = 10,
-                Foreground = SetupTheme.Accent,
-                Background = SetupTheme.SubtleBg,
-                BorderBrush = SetupTheme.CardBorder
+                Height = 10
             };
             cardStack.Children.Add(UninstallProgressBar);
 
@@ -3244,12 +3890,10 @@ Uninstall-CampusAutoLogin @Params
                 IsReadOnly = true,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                FontFamily = SetupTheme.MonoFont,
                 FontSize = 11.5,
-                Background = SetupTheme.SubtleBg,
-                BorderBrush = SetupTheme.CardBorder,
-                Padding = new Thickness(10, 8, 10, 8)
+                Padding = new Thickness(12, 10, 12, 10)
             };
+            SetupTheme.StyleTerminalBox(ProgressLogBox);
             cardStack.Children.Add(ProgressLogBox);
 
             stack.Children.Add(SetupTheme.CreateCard(cardStack, new Thickness(18, 16, 18, 16), new Thickness(0)));
@@ -3435,6 +4079,8 @@ Uninstall-CampusAutoLogin @Params
             ProgressPage.Visibility = name == "Progress" ? Visibility.Visible : Visibility.Collapsed;
             ErrorPage.Visibility = name == "Error" ? Visibility.Visible : Visibility.Collapsed;
             FinishPage.Visibility = name == "Finish" ? Visibility.Visible : Visibility.Collapsed;
+            int stepIdx = name == "Config" ? 0 : (name == "Finish" ? 2 : 1);
+            SetupTheme.UpdateStepBar(stepIdx, name == "Error", StepDots, StepNums, StepTexts);
         }
 
         private void InitializeUninstallEnvironment()
@@ -3627,14 +4273,8 @@ Uninstall-CampusAutoLogin @Params
 
         private void ShowUninstallErrorState(string headline, string codeBadge, string detail, bool allowRetry)
         {
-            SolidColorBrush accent, softBg, border, fg;
-            SetupTheme.GetToneBrushes(WizardTone.Danger, out accent, out softBg, out border, out fg);
-            ErrorBannerCard.Background = softBg;
-            ErrorBannerCard.BorderBrush = border;
-            ErrorHeadlineText.Foreground = fg;
-            ErrorHeadlineText.Text = headline ?? "卸载未完成";
-            ErrorCodeBadgeText.Foreground = fg;
-            ErrorCodeBadgeText.Text = codeBadge ?? "";
+            SetupTheme.ApplyToneDynamic(ErrorBannerCard, ErrorHeadlineText, WizardTone.Danger, headline ?? "卸载未完成");
+            SetupTheme.ApplyToneDynamic(null, ErrorCodeBadgeText, WizardTone.Danger, codeBadge ?? "");
             ErrorDetailBox.Text = detail ?? "";
             RetryFromErrorButton.Visibility = allowRetry ? Visibility.Visible : Visibility.Collapsed;
             SwitchPage("Error");
@@ -4068,6 +4708,9 @@ Uninstall-CampusAutoLogin @Params
 
         internal TextBlock HeaderSubtitleText;
         private TextBlock VersionBadgeText;
+        private Border[] StepDots;
+        private TextBlock[] StepNums;
+        private TextBlock[] StepTexts;
 
         private Grid ProgressPage;
         private Grid ErrorPage;
@@ -4122,13 +4765,8 @@ Uninstall-CampusAutoLogin @Params
             Height = 560;
             MinWidth = 560;
             MinHeight = 460;
-            Background = SetupTheme.WindowBg;
-            Foreground = SetupTheme.TextPrimary;
-            FontFamily = SetupTheme.UiFont;
-            FontSize = 13;
-            UseLayoutRounding = true;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            SetupTheme.RegisterWindow(this);
 
             TryApplyIcon();
             BuildVisualTree();
@@ -4176,92 +4814,36 @@ Uninstall-CampusAutoLogin @Params
 
         private static Border CreateFooterBar()
         {
-            return new Border
-            {
-                Background = SetupTheme.CardBg,
-                BorderBrush = SetupTheme.CardBorder,
-                BorderThickness = new Thickness(0, 1, 0, 0),
-                Padding = new Thickness(22, 12, 22, 12)
-            };
+            return SetupTheme.CreateFooterSurface();
         }
 
         private void BuildVisualTree()
         {
             var rootGrid = new Grid();
             rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            var headerBorder = new Border
-            {
-                Background = SetupTheme.CardBg,
-                BorderBrush = SetupTheme.CardBorder,
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(22, 16, 22, 16)
-            };
-            var headerGrid = new Grid();
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            if (Icon != null)
-            {
-                var iconImg = new Image
-                {
-                    Source = Icon,
-                    Width = 38,
-                    Height = 38,
-                    Margin = new Thickness(0, 0, 14, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                RenderOptions.SetBitmapScalingMode(iconImg, BitmapScalingMode.HighQuality);
-                Grid.SetColumn(iconImg, 0);
-                headerGrid.Children.Add(iconImg);
-            }
-
-            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = "AHU 校园网助手 一键原地升级",
-                FontSize = 17,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = SetupTheme.TextPrimary
-            });
-            HeaderSubtitleText = new TextBlock
-            {
-                Text = "保留原安装位置、多账号凭据、加密 Wi-Fi 配置、设置与系统入口 · 失败自动无损回滚",
-                FontSize = 12,
-                Foreground = SetupTheme.TextSecondary,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 3, 12, 0)
-            };
-            titleStack.Children.Add(HeaderSubtitleText);
-            Grid.SetColumn(titleStack, 1);
-            headerGrid.Children.Add(titleStack);
-
-            SolidColorBrush infoAccent, infoBg, infoBorder, infoText;
-            SetupTheme.GetToneBrushes(WizardTone.Info, out infoAccent, out infoBg, out infoBorder, out infoText);
-            VersionBadgeText = new TextBlock
-            {
-                Text = String.IsNullOrWhiteSpace(options.ExpectedVersion) ? "一键升级" : ("v" + options.ExpectedVersion),
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = infoText
-            };
-            var verPill = new Border
-            {
-                Background = infoBg,
-                BorderBrush = infoBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(10, 3, 10, 3),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = VersionBadgeText
-            };
-            Grid.SetColumn(verPill, 2);
-            headerGrid.Children.Add(verPill);
-            headerBorder.Child = headerGrid;
+            var headerBorder = SetupTheme.CreateBrandHeaderBanner(
+                Icon,
+                "AHU 校园网助手 一键原地升级",
+                "保留原安装位置、多账号凭据、加密 Wi-Fi 配置、设置与系统入口 · 失败自动无损回滚",
+                String.IsNullOrWhiteSpace(options.ExpectedVersion) ? "一键升级" : ("v" + options.ExpectedVersion),
+                false,
+                true,
+                out HeaderSubtitleText,
+                out VersionBadgeText);
             Grid.SetRow(headerBorder, 0);
             rootGrid.Children.Add(headerBorder);
+
+            var stepBar = SetupTheme.CreateStepBar(
+                new[] { "核验备妥", "原地升级", "恢复运行" },
+                true,
+                out StepDots,
+                out StepNums,
+                out StepTexts);
+            Grid.SetRow(stepBar, 1);
+            rootGrid.Children.Add(stepBar);
 
             var pageHost = new Grid();
             ProgressPage = BuildProgressPage();
@@ -4271,10 +4853,11 @@ Uninstall-CampusAutoLogin @Params
             pageHost.Children.Add(ProgressPage);
             pageHost.Children.Add(ErrorPage);
             pageHost.Children.Add(FinishPage);
-            Grid.SetRow(pageHost, 1);
+            Grid.SetRow(pageHost, 2);
             rootGrid.Children.Add(pageHost);
 
             Content = rootGrid;
+            SetupTheme.BindDynamicTree(rootGrid);
             SwitchToPage("Progress");
         }
 
@@ -4307,11 +4890,11 @@ Uninstall-CampusAutoLogin @Params
 
             UpgradeProgressBar = new ProgressBar
             {
+                Style = SetupTheme.FluentProgressBarStyle,
                 Minimum = 0,
                 Maximum = 100,
                 Value = 0,
-                Height = 16,
-                Foreground = SetupTheme.Accent
+                Height = 10
             };
             Grid.SetColumn(UpgradeProgressBar, 0);
             barGrid.Children.Add(UpgradeProgressBar);
@@ -4331,10 +4914,10 @@ Uninstall-CampusAutoLogin @Params
             ProgressStageText = new TextBlock
             {
                 Text = "正在准备升级环境...",
-                FontSize = 12.5,
+                FontSize = 12,
                 Foreground = SetupTheme.TextSecondary,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, 12)
+                Margin = new Thickness(0, 0, 0, 8)
             };
             Grid.SetRow(ProgressStageText, 2);
             cardInner.Children.Add(ProgressStageText);
@@ -4346,17 +4929,14 @@ Uninstall-CampusAutoLogin @Params
                 TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalAlignment = VerticalAlignment.Stretch,
-                Background = SetupTheme.SubtleBg,
-                BorderBrush = SetupTheme.DividerBrush,
-                BorderThickness = new Thickness(1),
                 Padding = new Thickness(10, 8, 10, 8),
-                FontFamily = SetupTheme.MonoFont,
-                FontSize = 12
+                FontSize = 11.5
             };
+            SetupTheme.StyleTerminalBox(ProgressLogBox);
             Grid.SetRow(ProgressLogBox, 3);
             cardInner.Children.Add(ProgressLogBox);
 
-            var card = SetupTheme.CreateCard(cardInner, new Thickness(18, 16, 18, 16), new Thickness(22, 20, 22, 16));
+            var card = SetupTheme.CreateCard(cardInner, new Thickness(16, 12, 16, 12), new Thickness(18, 12, 18, 10));
             Grid.SetRow(card, 0);
             page.Children.Add(card);
 
@@ -4445,6 +5025,7 @@ Uninstall-CampusAutoLogin @Params
 
             RestoreOldTrayCheckBox = new CheckBox
             {
+                Style = SetupTheme.FluentToggleCheckStyle,
                 Content = "关闭时恢复启动旧版校园网助手（保持升级前的后台自动连接状态）",
                 IsChecked = !options.ForceNoLaunch,
                 Visibility = Visibility.Collapsed,
@@ -4582,6 +5163,8 @@ Uninstall-CampusAutoLogin @Params
             ProgressPage.Visibility = pageName == "Progress" ? Visibility.Visible : Visibility.Collapsed;
             ErrorPage.Visibility = pageName == "Error" ? Visibility.Visible : Visibility.Collapsed;
             FinishPage.Visibility = pageName == "Finish" ? Visibility.Visible : Visibility.Collapsed;
+            int stepIdx = pageName == "Finish" ? 2 : 1;
+            SetupTheme.UpdateStepBar(stepIdx, pageName == "Error", StepDots, StepNums, StepTexts);
         }
 
         private void AppendLog(int pct, string msg, bool allowCancel)
@@ -4933,14 +5516,8 @@ Uninstall-CampusAutoLogin @Params
 
         private void ShowErrorState(WizardTone tone, string headline, string badge, string detail, bool allowRetry)
         {
-            SolidColorBrush acc, bg, brd, txt;
-            SetupTheme.GetToneBrushes(tone, out acc, out bg, out brd, out txt);
-            ErrorBannerCard.Background = bg;
-            ErrorBannerCard.BorderBrush = brd;
-            ErrorHeadlineText.Foreground = txt;
-            ErrorCodeBadgeText.Foreground = txt;
-            ErrorHeadlineText.Text = headline;
-            ErrorCodeBadgeText.Text = badge;
+            SetupTheme.ApplyToneDynamic(ErrorBannerCard, ErrorHeadlineText, tone, headline);
+            SetupTheme.ApplyToneDynamic(null, ErrorCodeBadgeText, tone, badge);
             ErrorDetailBox.Text = detail;
             RetryUpgradeButton.Visibility = allowRetry ? Visibility.Visible : Visibility.Collapsed;
             SwitchToPage("Error");

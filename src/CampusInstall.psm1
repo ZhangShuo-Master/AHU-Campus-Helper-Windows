@@ -78,7 +78,7 @@ function Get-CampusAppVersion {
             }
         } catch { }
     }
-    return '1.0.19'
+    return '1.0.20'
 }
 
 function Get-CampusDedicatedFolderName {
@@ -4100,6 +4100,8 @@ function Test-CampusConfigContentOwned {
                     if ($ap.Value -isnot [bool]) { return $false }
                 } elseif ($ap.Name -ceq 'uiRefreshIntervalSeconds') {
                     if (-not (Test-CampusConfigIntegerRange $ap.Value 2 60)) { return $false }
+                } elseif ($ap.Name -ceq 'themeMode') {
+                    if ($ap.Value -isnot [string] -or ($ap.Value -notin @('system', 'light', 'dark'))) { return $false }
                 } else {
                     return $false
                 }
@@ -7655,7 +7657,8 @@ function Install-CampusAutoLogin {
     "closeToTray": true,
     "showNotifications": true,
     "checkForUpdates": true,
-    "uiRefreshIntervalSeconds": 5
+    "uiRefreshIntervalSeconds": 5,
+    "themeMode": "system"
   },
   "logging": { "retentionDays": 14, "maxFileSizeMb": 5 }
 }

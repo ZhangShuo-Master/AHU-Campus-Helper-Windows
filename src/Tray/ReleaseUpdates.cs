@@ -207,7 +207,11 @@ namespace AHU.CampusNetwork.Tray
     {
         private static ReleaseUpdates updates;
         private static ReleaseInfo balloonRelease;
+        private static ReleaseInfo latestDiscoveredRelease;
         private static UpdateWindow updateWindow;
+
+        internal static ReleaseUpdates UpdatesService { get { return updates; } }
+        internal static ReleaseInfo LatestDiscoveredRelease { get { return latestDiscoveredRelease; } }
 
         private static void ShowStatusBalloon(int duration, string title, string text, WinForms.ToolTipIcon icon)
         {
@@ -219,7 +223,8 @@ namespace AHU.CampusNetwork.Tray
         {
             var release = balloonRelease;
             balloonRelease = null;
-            if (release != null && !exitRequested && !IsUserInteractionActive) OpenUpdates(null, release);
+            if (release != null && !exitRequested && !IsUserInteractionActive)
+                ShowStatusPage("updates", release);
         }
 
         // Reuse the tray's existing refresh and live worker snapshot. Never start a worker or a probe here.
@@ -241,6 +246,11 @@ namespace AHU.CampusNetwork.Tray
                     return;
                 }
                 var result = await updates.Check(false);
+                if (result != null && updates.InstalledVersion != null && result.Number > updates.InstalledVersion)
+                {
+                    latestDiscoveredRelease = result;
+                    NotifyMainWindowUpdateAvailable(result);
+                }
                 if (exitRequested || tray == null || !updates.ShouldNotify(result) ||
                     !ReleaseUpdates.Enabled(TryReadConfigDictionary(), requireNotifications: true)) return;
                 balloonRelease = result;
@@ -381,7 +391,7 @@ namespace AHU.CampusNetwork.Tray
     {
         private readonly ReleaseUpdates updates;
         private readonly TextBlock status = UiTheme.CreateSectionTitle("正在检查更新…");
-        private readonly TextBlock notes = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = UiTheme.TextSecondary };
+        private readonly TextBlock notes = new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 20 };
         private readonly Button skip = UiTheme.CreateSecondaryButton("跳过此版本");
         private readonly Button later = UiTheme.CreateSecondaryButton("明天提醒");
         private readonly Button page = UiTheme.CreateSecondaryButton("发布页");
@@ -390,7 +400,7 @@ namespace AHU.CampusNetwork.Tray
         private readonly Button download = UiTheme.CreatePrimaryButton("下载安装包");
         private readonly Button upgrade = UiTheme.CreatePrimaryButton("立即更新");
         private readonly TextBlock transfer = UiTheme.CreateHintText("");
-        private readonly ProgressBar progress = new ProgressBar { Height = 6, Maximum = 100,
+        private readonly ProgressBar progress = new ProgressBar { Style = ThemeSystem.FluentProgressBarStyle, Height = 8, Maximum = 100,
             Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
         private CancellationTokenSource active;
         private UpgradeEligibility upgradeEligibility;
@@ -735,6 +745,7 @@ namespace AHU.CampusNetwork.Tray
         {
             updates = service;
             UiTheme.ApplyWindowDefaults(this, "软件更新 - AHU 校园网助手", 620, 470, 500, 380);
+            notes.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextSecondary");
             var root = new DockPanel { Margin = new Thickness(20) };
             var bar = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
             DockPanel.SetDock(bar, Dock.Bottom);

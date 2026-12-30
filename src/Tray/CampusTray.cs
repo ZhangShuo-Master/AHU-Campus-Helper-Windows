@@ -65,74 +65,58 @@ namespace AHU.CampusNetwork.Tray
         public string WifiStatusText { get; set; }
         public string TrayTooltipText { get; set; }
         public string TechnicalDetailsText { get; set; }
+
+        // Extended metadata for Fluent 4-node pipeline, Bento cards, Diagnostics KV & Tray Flyout
+        public bool WorkerRunning { get; set; }
+        public string RawNetworkStage { get; set; }
+        public string RawDetectionKind { get; set; }
+        public string RawAuthOutcome { get; set; }
+        public string RawWlanStatus { get; set; }
+        public string RawWlanRadioState { get; set; }
+        public string HeartbeatLocalText { get; set; }
+        public string NextCheckLocalText { get; set; }
+        public string DefaultUserName { get; set; }
+        public string TargetWifiName { get; set; }
+        public bool AutoEnableWifi { get; set; }
+        public bool CheckAfterResume { get; set; }
+        public int EffectiveHeartbeatSeconds { get; set; }
+        public string PresetLabel { get; set; }
+        public string PresetDetailText { get; set; }
+        public int SavedAccountCount { get; set; }
     }
 
     internal static class UiTheme
     {
-        internal static readonly FontFamily UiFont = new FontFamily("Microsoft YaHei UI, Segoe UI, SimSun");
-        internal static readonly FontFamily MonoFont = new FontFamily("Consolas, Microsoft YaHei UI");
+        internal static FontFamily UiFont { get { return ThemeSystem.UiFont; } }
+        internal static FontFamily MonoFont { get { return ThemeSystem.MonoFont; } }
 
-        internal static readonly SolidColorBrush WindowBg = BrushFromHex("#F3F5F8");
-        internal static readonly SolidColorBrush CardBg = BrushFromHex("#FFFFFF");
-        internal static readonly SolidColorBrush CardBorder = BrushFromHex("#E1E6ED");
-        internal static readonly SolidColorBrush SubtleBg = BrushFromHex("#F6F8FA");
-        internal static readonly SolidColorBrush DividerBrush = BrushFromHex("#EAEEF2");
+        internal static SolidColorBrush WindowBg { get { return ThemeSystem.GetBrush("Brush.WindowBg"); } }
+        internal static SolidColorBrush CardBg { get { return ThemeSystem.GetBrush("Brush.CardBg"); } }
+        internal static SolidColorBrush CardBorder { get { return ThemeSystem.GetBrush("Brush.Border"); } }
+        internal static SolidColorBrush SubtleBg { get { return ThemeSystem.GetBrush("Brush.CardSubtle"); } }
+        internal static SolidColorBrush DividerBrush { get { return ThemeSystem.GetBrush("Brush.Divider"); } }
 
-        internal static readonly SolidColorBrush TextPrimary = BrushFromHex("#1F2328");
-        internal static readonly SolidColorBrush TextSecondary = BrushFromHex("#57606A");
-        internal static readonly SolidColorBrush TextMuted = BrushFromHex("#6E7781");
+        internal static SolidColorBrush TextPrimary { get { return ThemeSystem.GetBrush("Brush.TextPrimary"); } }
+        internal static SolidColorBrush TextSecondary { get { return ThemeSystem.GetBrush("Brush.TextSecondary"); } }
+        internal static SolidColorBrush TextMuted { get { return ThemeSystem.GetBrush("Brush.TextMuted"); } }
 
-        internal static readonly SolidColorBrush Accent = BrushFromHex("#0067C0");
-        internal static readonly SolidColorBrush AccentHover = BrushFromHex("#005A9E");
-        internal static readonly SolidColorBrush AccentPressed = BrushFromHex("#004578");
-        internal static readonly SolidColorBrush AccentDisabled = BrushFromHex("#9EC3E6");
+        internal static SolidColorBrush Accent { get { return ThemeSystem.GetBrush("Brush.Accent"); } }
+        internal static SolidColorBrush AccentHover { get { return ThemeSystem.GetBrush("Brush.AccentHover"); } }
+        internal static SolidColorBrush AccentPressed { get { return ThemeSystem.GetBrush("Brush.AccentPressed"); } }
+        internal static SolidColorBrush AccentDisabled { get { return ThemeSystem.GetBrush("Brush.AccentDisabled"); } }
 
-        internal static readonly SolidColorBrush SecondaryBorder = BrushFromHex("#CFD7E0");
-        internal static readonly SolidColorBrush SecondaryHoverBg = BrushFromHex("#F2F5F8");
-        internal static readonly SolidColorBrush SecondaryPressedBg = BrushFromHex("#E6ECF2");
+        internal static SolidColorBrush SecondaryBorder { get { return ThemeSystem.GetBrush("Brush.BorderStrong"); } }
+        internal static SolidColorBrush SecondaryHoverBg { get { return ThemeSystem.GetBrush("Brush.SecondaryHover"); } }
+        internal static SolidColorBrush SecondaryPressedBg { get { return ThemeSystem.GetBrush("Brush.SecondaryPressed"); } }
 
         internal static SolidColorBrush BrushFromHex(string hex)
         {
-            var brush = (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
-            if (brush != null && brush.CanFreeze) brush.Freeze();
-            return brush;
+            return ThemeSystem.FreezeBrush(hex);
         }
 
         internal static void GetToneBrushes(StatusTone tone, out SolidColorBrush accent, out SolidColorBrush softBg, out SolidColorBrush border, out SolidColorBrush text)
         {
-            switch (tone)
-            {
-                case StatusTone.Success:
-                    accent = BrushFromHex("#107C10");
-                    softBg = BrushFromHex("#EAF6EC");
-                    border = BrushFromHex("#B7DFC0");
-                    text = BrushFromHex("#0E630E");
-                    return;
-                case StatusTone.Info:
-                    accent = BrushFromHex("#0067C0");
-                    softBg = BrushFromHex("#EBF5FF");
-                    border = BrushFromHex("#B8D9FA");
-                    text = BrushFromHex("#005299");
-                    return;
-                case StatusTone.Warning:
-                    accent = BrushFromHex("#B45309");
-                    softBg = BrushFromHex("#FEF5E7");
-                    border = BrushFromHex("#F3D19B");
-                    text = BrushFromHex("#92400E");
-                    return;
-                case StatusTone.Danger:
-                    accent = BrushFromHex("#C42B1C");
-                    softBg = BrushFromHex("#FDECEA");
-                    border = BrushFromHex("#F3B8B2");
-                    text = BrushFromHex("#9B1C10");
-                    return;
-                default:
-                    accent = BrushFromHex("#57606A");
-                    softBg = BrushFromHex("#EEF1F5");
-                    border = BrushFromHex("#D0D7DE");
-                    text = BrushFromHex("#424A53");
-                    return;
-            }
+            ThemeSystem.GetToneBrushes(tone, out accent, out softBg, out border, out text);
         }
 
         internal static void ApplyWindowDefaults(Window window, string title, double width, double height, double minWidth, double minHeight)
@@ -142,82 +126,23 @@ namespace AHU.CampusNetwork.Tray
             window.Height = height;
             window.MinWidth = minWidth;
             window.MinHeight = minHeight;
-            window.Background = WindowBg;
-            window.Foreground = TextPrimary;
-            window.FontFamily = UiFont;
-            window.FontSize = 13;
-            window.UseLayoutRounding = true;
             window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            TextOptions.SetTextFormattingMode(window, TextFormattingMode.Display);
+            ThemeSystem.RegisterWindow(window);
         }
 
         internal static Border CreateCard(UIElement child, Thickness padding, Thickness margin)
         {
-            return new Border
-            {
-                Background = CardBg,
-                BorderBrush = CardBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = padding,
-                Margin = margin,
-                Child = child
-            };
+            return ThemeSystem.CreateCard(child, padding, margin, 10);
         }
 
         internal static Style CreateButtonStyle(bool primary, bool compact)
         {
-            var style = new Style(typeof(Button));
-            style.Setters.Add(new Setter(Control.FontFamilyProperty, UiFont));
-            style.Setters.Add(new Setter(Control.FontSizeProperty, compact ? 12.0 : 13.0));
-            style.Setters.Add(new Setter(Control.FontWeightProperty, primary ? FontWeights.SemiBold : FontWeights.Normal));
-            style.Setters.Add(new Setter(Control.ForegroundProperty, primary ? Brushes.White : TextPrimary));
-            style.Setters.Add(new Setter(Control.BackgroundProperty, primary ? (Brush)Accent : CardBg));
-            style.Setters.Add(new Setter(Control.BorderBrushProperty, primary ? (Brush)Accent : SecondaryBorder));
-            style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
-            style.Setters.Add(new Setter(Control.PaddingProperty, compact ? new Thickness(10, 4, 10, 4) : new Thickness(14, 7, 14, 7)));
-            style.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
-            style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Center));
-            style.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
-
-            var template = new ControlTemplate(typeof(Button));
-            var borderFactory = new FrameworkElementFactory(typeof(Border));
-            borderFactory.Name = "bd";
-            borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-            borderFactory.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
-            borderFactory.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
-            borderFactory.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
-            borderFactory.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
-
-            var contentFactory = new FrameworkElementFactory(typeof(ContentPresenter));
-            contentFactory.SetValue(FrameworkElement.HorizontalAlignmentProperty, new TemplateBindingExtension(Control.HorizontalContentAlignmentProperty));
-            contentFactory.SetValue(FrameworkElement.VerticalAlignmentProperty, new TemplateBindingExtension(Control.VerticalContentAlignmentProperty));
-            contentFactory.SetValue(ContentPresenter.RecognizesAccessKeyProperty, true);
-            borderFactory.AppendChild(contentFactory);
-            template.VisualTree = borderFactory;
-
-            var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, primary ? (Brush)AccentHover : SecondaryHoverBg, "bd"));
-            if (primary) hoverTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, AccentHover, "bd"));
-            template.Triggers.Add(hoverTrigger);
-
-            var pressedTrigger = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
-            pressedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, primary ? (Brush)AccentPressed : SecondaryPressedBg, "bd"));
-            if (primary) pressedTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, AccentPressed, "bd"));
-            template.Triggers.Add(pressedTrigger);
-
-            var disabledTrigger = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-            disabledTrigger.Setters.Add(new Setter(Border.BackgroundProperty, primary ? (Brush)AccentDisabled : SubtleBg, "bd"));
-            disabledTrigger.Setters.Add(new Setter(Control.ForegroundProperty, primary ? Brushes.White : TextMuted));
-            template.Triggers.Add(disabledTrigger);
-
-            style.Setters.Add(new Setter(Control.TemplateProperty, template));
-            return style;
+            return ThemeSystem.CreateButtonStyle(primary ? "primary" : "secondary", compact);
         }
 
-        internal static readonly Style PrimaryButtonStyle = CreateButtonStyle(true, false);
-        internal static readonly Style SecondaryButtonStyle = CreateButtonStyle(false, false);
-        internal static readonly Style CompactSecondaryButtonStyle = CreateButtonStyle(false, true);
+        internal static Style PrimaryButtonStyle { get { return ThemeSystem.PrimaryButtonStyle; } }
+        internal static Style SecondaryButtonStyle { get { return ThemeSystem.SecondaryButtonStyle; } }
+        internal static Style CompactSecondaryButtonStyle { get { return ThemeSystem.CompactSecondaryButtonStyle; } }
 
         internal static Button CreatePrimaryButton(string text)
         {
@@ -231,42 +156,22 @@ namespace AHU.CampusNetwork.Tray
 
         internal static Button CreateCompactButton(string text)
         {
-            return new Button { Content = text, Style = CompactSecondaryButtonStyle, MinHeight = 26 };
+            return new Button { Content = text, Style = CompactSecondaryButtonStyle, MinHeight = 28 };
         }
 
         internal static void StyleInputControl(Control control)
         {
-            control.Background = CardBg;
-            control.BorderBrush = SecondaryBorder;
-            control.BorderThickness = new Thickness(1);
-            control.Padding = new Thickness(8, 5, 8, 5);
-            control.MinHeight = 30;
-            control.VerticalContentAlignment = VerticalAlignment.Center;
-            control.FontFamily = UiFont;
-            control.FontSize = 13;
+            ThemeSystem.StyleInputControl(control);
         }
 
         internal static TextBlock CreateSectionTitle(string text)
         {
-            return new TextBlock
-            {
-                Text = text,
-                FontSize = 14,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = TextPrimary,
-                Margin = new Thickness(0, 0, 0, 8)
-            };
+            return ThemeSystem.CreateSectionTitle(text);
         }
 
         internal static TextBlock CreateHintText(string text)
         {
-            return new TextBlock
-            {
-                Text = text,
-                FontSize = 11.5,
-                Foreground = TextSecondary,
-                TextWrapping = TextWrapping.Wrap
-            };
+            return ThemeSystem.CreateHintText(text);
         }
     }
 
@@ -282,6 +187,7 @@ namespace AHU.CampusNetwork.Tray
         private static string cleanPsModulePath;
         private static WinForms.NotifyIcon tray;
         private static StatusWindow statusWindow;
+        private static TrayFlyoutWindow trayFlyout;
         private static ActivityWindow activityWindow;
         private static DispatcherTimer refreshTimer;
         private static DispatcherTimer testCmdTimer;
@@ -1151,12 +1057,23 @@ namespace AHU.CampusNetwork.Tray
                 ActivityWindow.TestHistory(root, results);
                 results["statusScrollableAndResizable"] = status.MainScrollViewer != null && status.ResizeMode == ResizeMode.CanResize;
 
-                // Real WPF layout check: IntervalsButton between AccountButton and SettingsButton; no clipping at default (740), narrow (480), or high-DPI-like (520 + 1.25x font/narrow)
-                int accIdx = status.ActionWrapPanel.Children.IndexOf(status.AccountButton);
-                int ivIdx = status.ActionWrapPanel.Children.IndexOf(status.IntervalsButton);
-                int setIdx = status.ActionWrapPanel.Children.IndexOf(status.SettingsButton);
-                bool btnOrderOk = accIdx >= 0 && ivIdx == accIdx + 1 && setIdx == ivIdx + 1 &&
-                    Convert.ToString(status.IntervalsButton.Content) == "检测间隔";
+                // Real WPF layout check: focused 3-action bar + Bento nav triggers + 7-page single-window navigation + no clipping at default (940), compact (740), or high-DPI (740 + font 16)
+                bool btnOrderOk = status.ActionWrapPanel.Children.Count == 3 &&
+                    status.AccountButton != null && status.IntervalsButton != null && status.SettingsButton != null;
+                bool allPagesOk = true;
+                foreach (string pageKey in new[] { "accounts", "activity", "intervals", "settings", "diagnostics", "updates", "overview" })
+                {
+                    status.NavigateTo(pageKey);
+                    if (status.ActivePageKey != pageKey) allPagesOk = false;
+                }
+                ThemeSystem.SetPreference(ThemePreference.Dark);
+                bool darkThemeOk = ThemeSystem.IsDark && ThemeSystem.GetBrush("Brush.WindowBg").Color.R < 40;
+                ThemeSystem.SetPreference(ThemePreference.Light);
+                bool lightThemeOk = !ThemeSystem.IsDark && ThemeSystem.GetBrush("Brush.WindowBg").Color.R > 220;
+                ThemeSystem.SetPreference(ThemePreference.System);
+                results["themeSystemSwitching"] = darkThemeOk && lightThemeOk;
+                results["singleWindowNavigation"] = allPagesOk;
+
                 Func<Window, WrapPanel, bool> verifyWrapNoClip = (win, wrap) =>
                 {
                     win.UpdateLayout();
@@ -1173,16 +1090,16 @@ namespace AHU.CampusNetwork.Tray
                     return true;
                 };
                 status.Show();
-                status.Width = 740; status.Height = 540;
+                status.Width = 940; status.Height = 640;
                 bool layoutDefaultOk = verifyWrapNoClip(status, status.ActionWrapPanel);
-                status.Width = 480; status.Height = 420;
+                status.Width = 740; status.Height = 500;
                 bool layoutNarrowOk = verifyWrapNoClip(status, status.ActionWrapPanel);
-                // Simulate high-DPI density pressure (narrow logical width 480 + larger UI font size 16)
+                // Simulate high-DPI density pressure (compact logical width 740 + larger UI font size 16)
                 double origFontSize = status.FontSize;
                 status.FontSize = 16;
                 bool layoutHighDpiOk = verifyWrapNoClip(status, status.ActionWrapPanel);
                 status.FontSize = origFontSize;
-                status.Width = 740; status.Height = 540;
+                status.Width = 940; status.Height = 640;
 
                 // Also verify IntervalsWindow and SettingsWindow real WPF layout at default, narrow, and high-DPI simulated font
                 Func<TextBlock, bool> verifyTextNoClip = (tb) =>
@@ -1301,12 +1218,12 @@ namespace AHU.CampusNetwork.Tray
                     !oefPrimary.Contains("外网") &&
                     !oefPrimary.Contains("外部网络");
 
-                // Verify StatusWindow real WPF layout with the longer OnlineExternalFailure copy & note at default, narrow, and high-DPI
-                status.Width = 740; status.Height = 540;
+                // Verify StatusWindow real WPF layout with the longer OnlineExternalFailure copy & note at default, compact, and high-DPI
+                status.Width = 940; status.Height = 640;
                 status.UpdateLayout();
                 bool statusOefDefaultOk = verifyTextNoClip(status.HeadlineText) && verifyTextNoClip(status.GuidanceText) &&
                     verifyWrapNoClip(status, status.ActionWrapPanel);
-                status.Width = 480; status.Height = 420;
+                status.Width = 740; status.Height = 500;
                 status.UpdateLayout();
                 bool statusOefNarrowOk = verifyTextNoClip(status.HeadlineText) && verifyTextNoClip(status.GuidanceText) &&
                     verifyWrapNoClip(status, status.ActionWrapPanel);
@@ -1315,7 +1232,7 @@ namespace AHU.CampusNetwork.Tray
                 bool statusOefHighDpiOk = verifyTextNoClip(status.HeadlineText) && verifyTextNoClip(status.GuidanceText) &&
                     verifyWrapNoClip(status, status.ActionWrapPanel);
                 status.FontSize = origFontSize;
-                status.Width = 740; status.Height = 540;
+                status.Width = 940; status.Height = 640;
                 results["publicInternetLayoutNoClip"] = ivDefaultOk && ivNarrowOk && ivHighDpiOk &&
                     setDefaultOk && setNarrowOk && setHighDpiOk &&
                     statusOefDefaultOk && statusOefNarrowOk && statusOefHighDpiOk;
@@ -1384,6 +1301,25 @@ namespace AHU.CampusNetwork.Tray
                 results["statusRejectedGuidesAccountChange"] =
                     status.HeadlineText.Text.Contains("已暂停") && !status.HeadlineText.Text.Contains("密码") &&
                     status.GuidanceText.Text.Contains("账号管理");
+
+                // Manual Pause (automaticPaused=true even if paused=false) immediately renders paused & Resume action
+                var manualPauseState = new Dictionary<string, object>
+                {
+                    { "running", true }, { "lastCommandAction", "Pause" }, { "lastCommandOutcome", "Paused" },
+                    { "networkStage", "ExternalAvailable" }, { "lastDetectionKind", "InternetAvailable" },
+                    { "lastAuthOutcome", "DetectionOnly" }, { "paused", false }, { "automaticPaused", true },
+                    { "instanceId", "ui-test-mpause" }, { "heartbeatUtc", nowIso }, { "lastCheckUtc", nowIso },
+                    { "nextCheckUtc", DateTime.UtcNow.AddSeconds(600).ToString("o") }, { "nextAllowedUtc", "" },
+                    { "lastReason", "OfflineButExternalReady" }, { "wlanStatus", "Idle" }, { "wlanReason", "None" },
+                    { "wlanRadioState", "On" }, { "wlanFailures", 0 }, { "wlanNextAttemptUtc", "" },
+                    { "lastCommandId", "ui-cmd-mpause" }, { "pid", Process.GetCurrentProcess().Id },
+                    { "startedUtc", Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("o") }, { "lastWakeUtc", "" }
+                };
+                var manualPauseVm = BuildStatusViewModel(manualPauseState, true, true, new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = "test" }, null, "", root);
+                results["manualPauseShowsResume"] =
+                    manualPauseVm.AutoConnectActionKind == "Resume" &&
+                    manualPauseVm.AutoConnectActionLabel == "继续自动连接" &&
+                    manualPauseVm.AutoConnectText.Contains("手动暂停");
 
                 // 5c2. Online (running) -> shows 校园网已登录; WaitingForNetwork / NetworkMismatch / Unknown / Starting -> friendly & never claims 校园网已登录
                 var curProc = Process.GetCurrentProcess();
@@ -1471,15 +1407,19 @@ namespace AHU.CampusNetwork.Tray
                 statusWindow = status;
                 status.Close();
                 OnTrayMouseClick(null, new WinForms.MouseEventArgs(WinForms.MouseButtons.Right, 1, 0, 0, 0));
-                results["trayRightClickKeepsStatusClosed"] = statusWindow == null;
+                results["trayRightClickKeepsStatusClosed"] = statusWindow == null && (trayFlyout == null || !trayFlyout.IsVisible);
                 var leftClick = new WinForms.MouseEventArgs(WinForms.MouseButtons.Left, 1, 0, 0, 0);
                 OnTrayMouseClick(null, leftClick);
+                bool flyoutOpened = trayFlyout != null && trayFlyout.IsVisible;
+                trayFlyout.OpenMainButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                results["trayFlyoutInteraction"] = flyoutOpened && !trayFlyout.IsVisible && statusWindow != null && statusWindow.IsVisible;
                 results["closeReopen"] = statusWindow != null && statusWindow.IsVisible;
                 var reopened = statusWindow;
                 reopened.WindowState = WindowState.Minimized;
-                OnTrayMouseClick(null, leftClick);
+                OnTrayMouseDoubleClick(null, new WinForms.MouseEventArgs(WinForms.MouseButtons.Left, 2, 0, 0, 0));
                 results["trayLeftClickRestores"] = ReferenceEquals(statusWindow, reopened) &&
                     reopened.IsVisible && reopened.WindowState == WindowState.Normal;
+                if (trayFlyout != null) { try { trayFlyout.Close(); } catch { } trayFlyout = null; }
 
                 // Verify user+root isolation naming, launch switch parsing, hide-to-tray wake, and close-to-null rebuild
                 string sidA = "S-1-5-21-100000000-200000000-300000000-1001";
@@ -1870,7 +1810,7 @@ namespace AHU.CampusNetwork.Tray
         {
             var menu = new WinForms.ContextMenuStrip();
 
-            var openItem = new WinForms.ToolStripMenuItem("打开校园网助手", null, (s, e) => ShowStatus());
+            var openItem = new WinForms.ToolStripMenuItem("打开校园网助手", null, (s, e) => ShowStatusPage("overview"));
             openItem.Font = new System.Drawing.Font(openItem.Font, System.Drawing.FontStyle.Bold);
             menu.Items.Add(openItem);
             menu.Items.Add("检测校园网", null, (s, e) => SendCommandWithFeedback("Detect"));
@@ -1878,11 +1818,11 @@ namespace AHU.CampusNetwork.Tray
             menu.Items.Add("重试校园 Wi-Fi", null, (s, e) => SendCommandWithFeedback("ReconnectWifi"));
 
             menu.Items.Add(new WinForms.ToolStripSeparator());
-            menu.Items.Add("账号管理", null, (s, e) => OpenCredentialDialog());
-            menu.Items.Add("检测间隔", null, (s, e) => OpenIntervalsDialog());
-            menu.Items.Add("设置", null, (s, e) => OpenSettingsDialog());
-            menu.Items.Add("检查更新", null, (s, e) => OpenUpdates(null));
-            menu.Items.Add("连接记录", null, (s, e) => ShowActivity());
+            menu.Items.Add("账号管理", null, (s, e) => ShowStatusPage("accounts"));
+            menu.Items.Add("检测间隔", null, (s, e) => ShowStatusPage("intervals"));
+            menu.Items.Add("设置", null, (s, e) => ShowStatusPage("settings"));
+            menu.Items.Add("检查更新", null, (s, e) => ShowStatusPage("updates"));
+            menu.Items.Add("连接记录", null, (s, e) => ShowStatusPage("activity"));
 
             menu.Items.Add(new WinForms.ToolStripSeparator());
             var autoMenu = new WinForms.ToolStripMenuItem("自动连接");
@@ -1894,10 +1834,73 @@ namespace AHU.CampusNetwork.Tray
             menu.Items.Add(autoMenu);
 
             menu.Items.Add(new WinForms.ToolStripSeparator());
-            menu.Items.Add("仅关闭界面（保留后台自动连接）", null, (s, e) => { exitRequested = true; Application.Current.Shutdown(); });
-            menu.Items.Add("退出并停止自动连接", null, (s, e) => { RequestStopWorker(true); exitRequested = true; Application.Current.Shutdown(); });
+            menu.Items.Add("仅关闭界面（保留后台自动连接）", null, (s, e) => RequestExitApplication(false));
+            menu.Items.Add("退出并停止自动连接", null, (s, e) => RequestExitApplication(true));
 
             return menu;
+        }
+
+        internal static void RequestExitApplication(bool stopWorker)
+        {
+            if (stopWorker) RequestStopWorker(true);
+            exitRequested = true;
+            if (Application.Current != null) Application.Current.Shutdown();
+        }
+
+        internal static void ApplyConfiguredTheme(Dictionary<string, object> config)
+        {
+            ThemePreference pref = ThemePreference.System;
+            try
+            {
+                if (config != null && config.ContainsKey("app"))
+                {
+                    var app = config["app"] as Dictionary<string, object>;
+                    if (app != null && app.ContainsKey("themeMode") && app["themeMode"] != null)
+                        pref = ThemeSystem.ParsePreference(Convert.ToString(app["themeMode"], CultureInfo.InvariantCulture));
+                }
+            }
+            catch { }
+            ThemeSystem.SetPreference(pref);
+        }
+
+        internal static void PersistThemePreferenceQuietly(ThemePreference pref)
+        {
+            if (String.IsNullOrWhiteSpace(root)) return;
+            Mutex saveMutex = null;
+            bool locked = false;
+            try
+            {
+                saveMutex = new Mutex(false, BuildRootScopedMutexName("ConfigSave", root));
+                try { locked = saveMutex.WaitOne(2000); }
+                catch (AbandonedMutexException) { locked = true; }
+                if (!locked) return;
+
+                bool existed;
+                Dictionary<string, object> latest;
+                string loadErr;
+                if (!SettingsWindow.TryLoadExistingConfig(root, out existed, out latest, out loadErr)) return;
+                if (!existed) return; // Don't manufacture a partial config.json if none exists
+                var app = SettingsWindow.EnsureSection(latest, "app");
+                app["themeMode"] = ThemeSystem.FormatPreferenceKey(pref);
+                latest["schemaVersion"] = 1;
+                latest["app"] = app;
+                SettingsWindow.WriteValidatedConfigAtomic(root, latest);
+            }
+            catch { }
+            finally
+            {
+                if (locked && saveMutex != null) { try { saveMutex.ReleaseMutex(); } catch { } }
+                if (saveMutex != null) saveMutex.Dispose();
+            }
+        }
+
+        internal static void NotifyMainWindowUpdateAvailable(ReleaseInfo release)
+        {
+            if (statusWindow != null && !statusWindow.IsPermanentlyClosed)
+            {
+                try { statusWindow.NotifyUpdateDiscovered(release); }
+                catch { }
+            }
         }
 
         private static void Run(bool showOnStartup, EventWaitHandle showEvent, EventWaitHandle ackEvent, EventWaitHandle exitEvent, bool forceStartWorker = false, bool noAutoStartWorker = false)
@@ -1916,12 +1919,15 @@ namespace AHU.CampusNetwork.Tray
             Thread listenerThread = null;
 
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            ApplyConfiguredTheme(TryReadConfigDictionary());
             statusWindow = new StatusWindow(root);
             var menu = BuildTrayMenu();
             var appIcon = System.Drawing.Icon.ExtractAssociatedIcon(WinForms.Application.ExecutablePath);
             tray = new WinForms.NotifyIcon { Icon = appIcon, Text = "校园网助手", Visible = true, ContextMenuStrip = menu };
             tray.MouseClick += OnTrayMouseClick;
+            tray.MouseDoubleClick += OnTrayMouseDoubleClick;
             updates = new ReleaseUpdates(root, ReleaseUpdates.Fetch);
+            statusWindow.AttachUpdatesService(updates, latestDiscoveredRelease);
             tray.BalloonTipClicked += OnUpdateClick;
             int initialRefreshSec = GetConfiguredUiRefreshSeconds();
             refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(initialRefreshSec) };
@@ -2054,13 +2060,16 @@ namespace AHU.CampusNetwork.Tray
                 {
                     tray.BalloonTipClicked -= OnUpdateClick;
                     tray.MouseClick -= OnTrayMouseClick;
+                    tray.MouseDoubleClick -= OnTrayMouseDoubleClick;
                     tray.Visible = false;
                     tray.Dispose();
                 }
                 if (menu != null) menu.Dispose();
                 if (appIcon != null) appIcon.Dispose();
+                if (trayFlyout != null) { try { trayFlyout.Close(); } catch { } trayFlyout = null; }
                 if (activityWindow != null) activityWindow.Close();
                 if (statusWindow != null) statusWindow.Close();
+                ThemeSystem.Shutdown();
             }
         }
 
@@ -2120,6 +2129,17 @@ namespace AHU.CampusNetwork.Tray
                 OnTrayMouseClick(null, new WinForms.MouseEventArgs(WinForms.MouseButtons.Left, 1, 0, 0, 0));
                 WriteRuntimeDiagnosticSnapshot();
             }
+            else if (String.Equals(cmd, "TrayDoubleClick", StringComparison.OrdinalIgnoreCase))
+            {
+                OnTrayMouseDoubleClick(null, new WinForms.MouseEventArgs(WinForms.MouseButtons.Left, 2, 0, 0, 0));
+                WriteRuntimeDiagnosticSnapshot();
+            }
+            else if (String.Equals(cmd, "FlyoutOpenMain", StringComparison.OrdinalIgnoreCase))
+            {
+                if (trayFlyout != null) trayFlyout.HideFlyout();
+                ShowStatusPage("overview");
+                WriteRuntimeDiagnosticSnapshot();
+            }
             else if (String.Equals(cmd, "TrayRightClick", StringComparison.OrdinalIgnoreCase))
             {
                 OnTrayMouseClick(null, new WinForms.MouseEventArgs(WinForms.MouseButtons.Right, 1, 0, 0, 0));
@@ -2156,6 +2176,8 @@ namespace AHU.CampusNetwork.Tray
                     { "windowExists", exists },
                     { "windowInstanceId", exists ? win.InstanceId : "" },
                     { "windowVisible", exists && win.IsVisible },
+                    { "flyoutExists", trayFlyout != null },
+                    { "flyoutVisible", trayFlyout != null && trayFlyout.IsVisible },
                     { "win32Visible", hwnd != IntPtr.Zero && IsWindowVisible(hwnd) },
                     { "windowState", exists ? win.WindowState.ToString() : "Closed" },
                     { "hwnd", hwnd.ToInt64() },
@@ -2200,7 +2222,52 @@ namespace AHU.CampusNetwork.Tray
 
         private static void OnTrayMouseClick(object sender, WinForms.MouseEventArgs e)
         {
-            if (e.Button == WinForms.MouseButtons.Left) ShowStatus();
+            if (e.Button == WinForms.MouseButtons.Left) ToggleTrayFlyout();
+        }
+
+        private static void OnTrayMouseDoubleClick(object sender, WinForms.MouseEventArgs e)
+        {
+            if (e.Button == WinForms.MouseButtons.Left)
+            {
+                if (trayFlyout != null) trayFlyout.HideFlyout();
+                ShowStatus();
+            }
+        }
+
+        internal static void ToggleTrayFlyout()
+        {
+            if (trayFlyout == null)
+                trayFlyout = new TrayFlyoutWindow(root);
+
+            if (trayFlyout.IsVisible)
+            {
+                trayFlyout.HideFlyout();
+                return;
+            }
+            if ((DateTime.UtcNow - trayFlyout.LastHiddenUtc).TotalMilliseconds < 220)
+                return;
+
+            RefreshFlyoutData(trayFlyout);
+            trayFlyout.ShowNearTray();
+        }
+
+        private static void RefreshFlyoutData(TrayFlyoutWindow flyout)
+        {
+            if (flyout == null) return;
+            try
+            {
+                var cred = ReadSavedCredentialSummary(root);
+                var config = TryReadConfigDictionary();
+                if (!File.Exists(statePath))
+                {
+                    flyout.ApplyStatus(BuildStatusViewModel(null, false, true, cred, config, "", root), config);
+                    return;
+                }
+                var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                var vm = BuildStatusViewModel(state, true, true, cred, config, "", root);
+                flyout.ApplyStatus(vm, config);
+            }
+            catch { }
         }
 
         internal static void BringWindowToFront(Window window)
@@ -2246,13 +2313,27 @@ namespace AHU.CampusNetwork.Tray
             ShowStatusCore(false);
         }
 
+        internal static void ShowStatusPage(string pageKey, ReleaseInfo preloadedRelease = null)
+        {
+            if (trayFlyout != null) trayFlyout.HideFlyout();
+            ShowStatusCore(false);
+            if (statusWindow != null && !statusWindow.IsPermanentlyClosed)
+            {
+                if (updates != null) statusWindow.AttachUpdatesService(updates, preloadedRelease ?? latestDiscoveredRelease);
+                statusWindow.NavigateTo(pageKey);
+            }
+        }
+
         private static void ShowStatusCore(bool fromExternalWake)
         {
             Interlocked.Increment(ref diagShowCount);
             if (fromExternalWake) Interlocked.Increment(ref diagExternalWakeCount);
 
             if (statusWindow == null || statusWindow.IsPermanentlyClosed)
+            {
                 statusWindow = new StatusWindow(root);
+                if (updates != null) statusWindow.AttachUpdatesService(updates, latestDiscoveredRelease);
+            }
             RefreshStatus(statusWindow);
             BringWindowToFront(statusWindow);
 
@@ -2360,6 +2441,7 @@ namespace AHU.CampusNetwork.Tray
             TimeSpan next = TimeSpan.FromSeconds(seconds);
             if (refreshTimer != null && refreshTimer.Interval != next) refreshTimer.Interval = next;
             if (activityWindow != null) activityWindow.UpdateRefreshIntervalSeconds(seconds);
+            if (statusWindow != null && !statusWindow.IsPermanentlyClosed) statusWindow.UpdateRefreshIntervalSeconds(seconds);
         }
 
         private static void MonitorWorkerBackground()
@@ -2370,7 +2452,10 @@ namespace AHU.CampusNetwork.Tray
                 ApplyUiRefreshInterval(config);
                 if (!File.Exists(statePath))
                 {
-                    UpdateTrayTooltip("校园网助手 - 后台自动连接未运行");
+                    var credMissing = ReadSavedCredentialSummary(root);
+                    var vmMissing = BuildStatusViewModel(null, false, true, credMissing, config, "", root);
+                    UpdateTrayTooltip(vmMissing.TrayTooltipText);
+                    if (trayFlyout != null && trayFlyout.IsVisible) trayFlyout.ApplyStatus(vmMissing, config);
                     return;
                 }
                 var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
@@ -2378,6 +2463,7 @@ namespace AHU.CampusNetwork.Tray
                 string note = MonitorWorker(state, config);
                 var vm = BuildStatusViewModel(state, true, true, cred, config, note, root);
                 UpdateTrayTooltip(vm.TrayTooltipText);
+                if (trayFlyout != null && trayFlyout.IsVisible) trayFlyout.ApplyStatus(vm, config);
                 NotifyAuthIfNeeded(state);
                 NotifyMonitorIfNeeded(note);
                 NotifyWlanAlertIfNeeded(state);
@@ -2730,24 +2816,60 @@ namespace AHU.CampusNetwork.Tray
                 LastCheckLocalText = "尚未检测",
                 WifiStatusText = "待后台启动后检测",
                 TrayTooltipText = "校园网助手 - 后台自动连接未运行",
-                TechnicalDetailsText = "安装目录：" + rootPath
+                TechnicalDetailsText = "安装目录：" + rootPath,
+                WorkerRunning = false,
+                RawNetworkStage = "",
+                RawDetectionKind = "",
+                RawAuthOutcome = "",
+                RawWlanStatus = "",
+                RawWlanRadioState = "",
+                HeartbeatLocalText = "无",
+                NextCheckLocalText = "无",
+                DefaultUserName = "",
+                TargetWifiName = "",
+                AutoEnableWifi = false,
+                CheckAfterResume = true,
+                EffectiveHeartbeatSeconds = GetEffectiveHeartbeatSeconds(state, config),
+                PresetLabel = "均衡模式",
+                PresetDetailText = "校园网 30 秒 · 公共互联网 180 秒",
+                SavedAccountCount = 0
             };
+
+            if (config != null && config.ContainsKey("worker"))
+            {
+                var wCfg = config["worker"] as Dictionary<string, object>;
+                if (wCfg != null)
+                {
+                    vm.TargetWifiName = GetString(wCfg, "targetWifiProfile");
+                    vm.AutoEnableWifi = GetBool(wCfg, "autoEnableWifiWhenNoBroadband", false);
+                    vm.CheckAfterResume = GetBool(wCfg, "checkAfterResume", true);
+                    string presetKey = IntervalsWindow.ResolvePresetFromWorker(wCfg);
+                    vm.PresetLabel = IntervalsWindow.FormatPresetLabel(presetKey);
+                    int cSec = IntervalsWindow.ReadIntOrDefault(wCfg, "checkIntervalSeconds", 30);
+                    int iSec = IntervalsWindow.ReadIntOrDefault(wCfg, "internetCheckSeconds", 180);
+                    vm.PresetDetailText = "校园网 " + cSec + " 秒 · 公共互联网 " + iSec + " 秒";
+                }
+            }
 
             // Account status (UserName only, NEVER password)
             if (cred == null || cred.Status == CredentialReadStatus.Missing)
             {
                 vm.AccountStatusText = "未设置（请点击“账号管理”保存）";
                 vm.AccountTone = StatusTone.Warning;
+                vm.DefaultUserName = "";
             }
             else if (cred.Status == CredentialReadStatus.Unreadable)
             {
                 vm.AccountStatusText = "无法读取（请重新保存账号密码）";
                 vm.AccountTone = StatusTone.Danger;
+                vm.DefaultUserName = "";
             }
             else
             {
                 vm.AccountStatusText = "默认账号：" + cred.UserName;
                 vm.AccountTone = StatusTone.Success;
+                vm.DefaultUserName = cred.UserName;
+                vm.SavedAccountCount = 1;
             }
 
             if (!stateReadable)
@@ -2795,6 +2917,14 @@ namespace AHU.CampusNetwork.Tray
 
             vm.LastCheckLocalText = FormatLocalDateTimeFriendly(lastCheckUtc, "尚未检测");
             vm.WifiStatusText = FormatWlanStatusLine(state);
+            vm.RawNetworkStage = stage;
+            vm.RawDetectionKind = detKind;
+            vm.RawAuthOutcome = authOutcome;
+            vm.RawWlanStatus = GetString(state, "wlanStatus");
+            vm.RawWlanRadioState = GetString(state, "wlanRadioState");
+            vm.HeartbeatLocalText = hbLocal;
+            vm.NextCheckLocalText = FormatLocalDateTimeFull(nextCheckUtc, "无");
+            vm.WorkerRunning = running && lastCmdOutcome != "Stopped";
 
             // Build technical details strictly for the collapsed troubleshooting panel
             var tech = new List<string>();
@@ -2856,9 +2986,10 @@ namespace AHU.CampusNetwork.Tray
             }
 
             // Auto-connect tile state while running
-            if (paused)
+            bool effectivePaused = paused || autoPaused;
+            if (effectivePaused)
             {
-                bool authRejectedPause = authOutcome == "Rejected" || (!autoPaused && paused);
+                bool authRejectedPause = !autoPaused && (authOutcome == "Rejected" || paused);
                 vm.AutoConnectText = authRejectedPause ? "已暂停（上次认证未通过）" : "已暂停（手动暂停）";
                 vm.AutoConnectTone = StatusTone.Warning;
                 vm.AutoConnectActionLabel = "继续自动连接";
@@ -2935,7 +3066,7 @@ namespace AHU.CampusNetwork.Tray
                         vm.HighlightLoginPrimary = false;
                         vm.TrayTooltipText = "校园网助手 - 请重新保存校园网账号";
                     }
-                    else if (paused || !workerEnabledInConfig)
+                    else if (effectivePaused || !workerEnabledInConfig)
                     {
                         vm.Tone = StatusTone.Warning;
                         vm.Headline = "校园网未登录（自动连接已暂停）";
@@ -3050,6 +3181,7 @@ namespace AHU.CampusNetwork.Tray
                     target.ApplyViewModel(vmMissing);
                     target.RefreshDiagnosticsPreview();
                     UpdateTrayTooltip(vmMissing.TrayTooltipText);
+                    if (trayFlyout != null && trayFlyout.IsVisible) trayFlyout.ApplyStatus(vmMissing, config);
                     return;
                 }
                 var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
@@ -3058,6 +3190,7 @@ namespace AHU.CampusNetwork.Tray
                 target.ApplyViewModel(vm);
                 target.RefreshDiagnosticsPreview();
                 UpdateTrayTooltip(vm.TrayTooltipText);
+                if (trayFlyout != null && trayFlyout.IsVisible) trayFlyout.ApplyStatus(vm, config);
                 NotifyAuthIfNeeded(state);
                 NotifyMonitorIfNeeded(monitorNote);
                 NotifyWlanAlertIfNeeded(state);
@@ -3934,11 +4067,32 @@ namespace AHU.CampusNetwork.Tray
     {
         internal readonly string InstanceId = Guid.NewGuid().ToString("N");
         internal bool IsPermanentlyClosed { get; private set; }
+        internal string ActivePageKey { get; private set; }
+
         private readonly string root;
-        private readonly Border heroAccentBar;
+        private readonly Dictionary<string, Button> navButtons = new Dictionary<string, Button>();
+        private readonly Dictionary<string, Border> navActiveBars = new Dictionary<string, Border>();
+        private readonly Dictionary<string, Viewbox> navIcons = new Dictionary<string, Viewbox>();
+        private readonly Dictionary<string, UIElement> pages = new Dictionary<string, UIElement>();
+        private readonly Dictionary<ThemePreference, Button> sidebarThemeBtns = new Dictionary<ThemePreference, Button>();
+
+        private readonly TextBlock crumbCurrentText;
+        private readonly TextBlock sidebarAccountBadgeText;
+        private readonly Border sidebarAccountBadge;
+        private readonly TextBlock sidebarPresetBadgeText;
+        private readonly Border sidebarUpdateDot;
+        private readonly Border sidebarDaemonDot;
+        private readonly Border sidebarDaemonHalo;
+        private readonly TextBlock sidebarDaemonText;
+        private readonly TextBlock sidebarDaemonSub;
+        private readonly Button sidebarDaemonToggleBtn;
+
+        private readonly Border heroTopStripe;
+        private readonly Border heroIconRing;
         private readonly Border badgeBorder;
         private readonly Border busyBanner;
         private readonly TextBlock busyText;
+        private readonly ConnectionPipelineControl pipelineControl;
         private readonly Button detectButton;
         private readonly Button loginButton;
         private readonly Button wifiRetryButton;
@@ -3949,10 +4103,30 @@ namespace AHU.CampusNetwork.Tray
         private readonly Button autoConnectActionButton;
         private readonly Border autoDot;
         private readonly Border accountDot;
-        private readonly TextBox diagnosticsLogBox;
+        private readonly TextBlock autoCardFootLeft;
+        private readonly TextBlock autoCardFootRight;
+        private readonly TextBlock accountCardFootLeft;
+        private readonly TextBlock wifiCardTitleVal;
+        private readonly TextBlock wifiCardFootRight;
+        private readonly TextBlock presetCardVal;
+        private readonly TextBlock presetCardDetail;
+        private readonly StackPanel recentFeedPanel;
+
+        private readonly AccountsPageView accountsPage;
+        private readonly ActivityPageView activityPage;
+        private readonly IntervalsPageView intervalsPage;
+        private readonly SettingsPageView settingsPage;
+        private readonly DiagnosticsPageView diagnosticsPage;
+        private readonly UpdatesPageView updatesPage;
+
+        private readonly Border toastBorder;
+        private readonly TextBlock toastText;
+        private readonly DispatcherTimer toastTimer;
+
         private string currentAutoActionKind = "StartWorker";
-        private string lastRenderedLogText = "";
         private bool actionInFlight;
+        private StatusViewModel lastVm;
+        private DateTime lastMiniFeedWrite = DateTime.MinValue;
 
         internal readonly ScrollViewer MainScrollViewer;
         internal readonly Button RefreshButton;
@@ -3966,304 +4140,511 @@ namespace AHU.CampusNetwork.Tray
         internal readonly Expander TroubleshootingExpander;
         internal readonly TextBlock TechnicalDetailsText;
 
+        private static readonly Dictionary<string, string> PageTitles = new Dictionary<string, string>
+        {
+            { "overview", "状态概览" },
+            { "accounts", "账号管理" },
+            { "activity", "连接记录" },
+            { "intervals", "检测频率" },
+            { "settings", "应用设置" },
+            { "diagnostics", "故障排查" },
+            { "updates", "软件更新" }
+        };
+
         public StatusWindow(string root)
         {
             this.root = root;
-            UiTheme.ApplyWindowDefaults(this, "AHU 校园网助手", 740, 540, 480, 420);
+            ActivePageKey = "overview";
+            UiTheme.ApplyWindowDefaults(this, "AHU 校园网助手", 940, 640, 740, 500);
             ResizeMode = ResizeMode.CanResize;
 
-            var page = new StackPanel { Margin = new Thickness(20, 18, 20, 20) };
+            // Root 2-Column Shell: [212px Sidebar] | [* Content Area]
+            var shellGrid = new Grid();
+            shellGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(212) });
+            shellGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            // --- 1. Hero Status Card ---
-            var heroGrid = new Grid();
-            heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            // =========================================================
+            // LEFT NAVIGATION SIDEBAR
+            // =========================================================
+            var sidebarDock = new DockPanel { LastChildFill = true };
 
-            heroAccentBar = new Border
+            // Brand Header (Top)
+            var brandRow = new DockPanel { Margin = new Thickness(8, 6, 8, 16) };
+            var logo = FluentIcons.CreateBrandLogo(36);
+            logo.Margin = new Thickness(0, 0, 10, 0);
+            DockPanel.SetDock(logo, Dock.Left);
+            brandRow.Children.Add(logo);
+
+            var brandTextStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var brandTitle = new TextBlock { Text = "AHU 校园网助手", FontSize = 13.5, FontWeight = FontWeights.Bold };
+            brandTitle.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            brandTextStack.Children.Add(brandTitle);
+
+            var brandSubRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+            var verText = new TextBlock { Text = ReleaseUpdates.VersionText, FontSize = 10, FontWeight = FontWeights.SemiBold };
+            verText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.InfoText");
+            var verChip = new Border
             {
-                Width = 4,
-                CornerRadius = new CornerRadius(2),
-                Margin = new Thickness(0, 2, 14, 2),
-                Background = UiTheme.Accent
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(0, 0, 5, 0),
+                Child = verText
             };
-            Grid.SetColumn(heroAccentBar, 0);
-            heroGrid.Children.Add(heroAccentBar);
+            verChip.SetResourceReference(Border.BackgroundProperty, "Brush.AccentSoft");
+            var nativeLbl = new TextBlock { Text = "Windows 原生", FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
+            nativeLbl.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            brandSubRow.Children.Add(verChip);
+            brandSubRow.Children.Add(nativeLbl);
+            brandTextStack.Children.Add(brandSubRow);
+            brandRow.Children.Add(brandTextStack);
+            DockPanel.SetDock(brandRow, Dock.Top);
+            sidebarDock.Children.Add(brandRow);
 
-            var heroBody = new StackPanel();
-            Grid.SetColumn(heroBody, 1);
+            // Sidebar Footer (Bottom: Updates + Theme Switcher + Daemon Pill)
+            var footerStack = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            footerStack.Children.Add(ThemeSystem.CreateDivider(new Thickness(2, 0, 2, 8)));
 
-            var headerRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 6) };
-            BadgeText = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, Text = "待检测" };
-            badgeBorder = new Border
+            sidebarUpdateDot = new Border
             {
+                Width = 8,
+                Height = 8,
+                CornerRadius = new CornerRadius(4),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+                ToolTip = "发现官方新版本"
+            };
+            sidebarUpdateDot.SetResourceReference(Border.BackgroundProperty, "Brush.Accent");
+            footerStack.Children.Add(CreateNavButton("updates", "软件更新", FluentIcons.Update, sidebarUpdateDot));
+
+            // Compact 3-state theme switcher in sidebar footer
+            var themeSegGrid = new Grid { Margin = new Thickness(0, 6, 0, 6) };
+            themeSegGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            themeSegGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            themeSegGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            AddSidebarThemeBtn(themeSegGrid, 0, ThemePreference.Light, "浅色", "Fluent 浅色模式");
+            AddSidebarThemeBtn(themeSegGrid, 1, ThemePreference.Dark, "深色", "Fluent 深色模式");
+            AddSidebarThemeBtn(themeSegGrid, 2, ThemePreference.System, "自动", "跟随 Windows 系统深浅色");
+            var themeBox = ThemeSystem.CreateSubtleBox(themeSegGrid, new Thickness(3), new Thickness(0, 2, 0, 6), 8);
+            footerStack.Children.Add(themeBox);
+
+            // Daemon Status Pill
+            var daemonDock = new DockPanel { LastChildFill = true };
+            sidebarDaemonToggleBtn = new Button
+            {
+                Width = 26,
+                Height = 26,
+                Padding = new Thickness(0),
+                Style = ThemeSystem.CompactSecondaryButtonStyle,
+                ToolTip = "暂停 / 恢复后台自动连接",
+                VerticalAlignment = VerticalAlignment.Center,
+                Content = FluentIcons.CreateIcon(FluentIcons.Pause, 12, "Brush.TextSecondary", 2.0)
+            };
+            sidebarDaemonToggleBtn.Click += (s, e) => TriggerAutoConnectAction();
+            DockPanel.SetDock(sidebarDaemonToggleBtn, Dock.Right);
+            daemonDock.Children.Add(sidebarDaemonToggleBtn);
+
+            sidebarDaemonDot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            sidebarDaemonHalo = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, Child = sidebarDaemonDot };
+            DockPanel.SetDock(sidebarDaemonHalo, Dock.Left);
+            daemonDock.Children.Add(sidebarDaemonHalo);
+
+            var daemonInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
+            sidebarDaemonText = new TextBlock { Text = "自动连接未运行", FontSize = 11.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+            sidebarDaemonText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            sidebarDaemonSub = new TextBlock { Text = "托盘常驻", FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis };
+            sidebarDaemonSub.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            daemonInfo.Children.Add(sidebarDaemonText);
+            daemonInfo.Children.Add(sidebarDaemonSub);
+            daemonDock.Children.Add(daemonInfo);
+
+            footerStack.Children.Add(ThemeSystem.CreateCard(daemonDock, new Thickness(9, 8, 8, 8), new Thickness(0), 9));
+            DockPanel.SetDock(footerStack, Dock.Bottom);
+            sidebarDock.Children.Add(footerStack);
+
+            // Nav Sections (Middle)
+            var navStack = new StackPanel();
+            navStack.Children.Add(CreateNavSectionLabel("日常控制"));
+            navStack.Children.Add(CreateNavButton("overview", "状态概览", FluentIcons.Overview, null));
+
+            sidebarAccountBadgeText = new TextBlock { Text = "0", FontSize = 10.5, FontWeight = FontWeights.SemiBold };
+            sidebarAccountBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextSecondary");
+            sidebarAccountBadge = new Border
+            {
+                CornerRadius = new CornerRadius(9),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(6, 0, 6, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+                Child = sidebarAccountBadgeText
+            };
+            sidebarAccountBadge.SetResourceReference(Border.BackgroundProperty, "Brush.CardSubtle");
+            sidebarAccountBadge.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+            navStack.Children.Add(CreateNavButton("accounts", "账号管理", FluentIcons.Account, sidebarAccountBadge));
+            navStack.Children.Add(CreateNavButton("activity", "连接记录", FluentIcons.History, null));
+
+            var sec2 = CreateNavSectionLabel("策略与配置");
+            sec2.Margin = new Thickness(10, 12, 10, 4);
+            navStack.Children.Add(sec2);
+
+            sidebarPresetBadgeText = new TextBlock { Text = "均衡", FontSize = 10.5, FontWeight = FontWeights.SemiBold };
+            sidebarPresetBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextSecondary");
+            var presetBadge = new Border
+            {
+                CornerRadius = new CornerRadius(9),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(6, 0, 6, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = sidebarPresetBadgeText
+            };
+            presetBadge.SetResourceReference(Border.BackgroundProperty, "Brush.CardSubtle");
+            presetBadge.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+            navStack.Children.Add(CreateNavButton("intervals", "检测频率", FluentIcons.Sliders, presetBadge));
+            navStack.Children.Add(CreateNavButton("settings", "应用设置", FluentIcons.Settings, null));
+            navStack.Children.Add(CreateNavButton("diagnostics", "故障排查", FluentIcons.Diagnostics, null));
+
+            sidebarDock.Children.Add(navStack);
+
+            var sidebarBorder = new Border
+            {
+                BorderThickness = new Thickness(0, 0, 1, 0),
+                Padding = new Thickness(10, 12, 10, 12),
+                Child = sidebarDock
+            };
+            sidebarBorder.SetResourceReference(Border.BackgroundProperty, "Brush.SidebarBg");
+            sidebarBorder.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+            Grid.SetColumn(sidebarBorder, 0);
+            shellGrid.Children.Add(sidebarBorder);
+
+            // =========================================================
+            // RIGHT MAIN CONTENT AREA
+            // =========================================================
+            var rightHost = new Grid();
+            rightHost.SetResourceReference(Panel.BackgroundProperty, "Brush.ContentBg");
+            rightHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rightHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            // Top Breadcrumb Bar
+            var crumbBar = new DockPanel { Margin = new Thickness(24, 10, 24, 9) };
+            var crumbLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var crumbApp = new TextBlock { Text = "AHU 校园网助手", FontSize = 12 };
+            crumbApp.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            var crumbSep = new TextBlock { Text = "  /  ", FontSize = 12 };
+            crumbSep.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            crumbCurrentText = new TextBlock { Text = "状态概览", FontSize = 12, FontWeight = FontWeights.SemiBold };
+            crumbCurrentText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            crumbLeft.Children.Add(crumbApp);
+            crumbLeft.Children.Add(crumbSep);
+            crumbLeft.Children.Add(crumbCurrentText);
+            crumbBar.Children.Add(crumbLeft);
+
+            var crumbBorder = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = crumbBar };
+            crumbBorder.SetResourceReference(Border.BorderBrushProperty, "Brush.Divider");
+            Grid.SetRow(crumbBorder, 0);
+            rightHost.Children.Add(crumbBorder);
+
+            // --- Build Page 1: Overview ---
+            var overviewStack = new StackPanel();
+
+            // 1A. Hero Card (flush 3px top semantic stripe + icon ring + headline/badge/guidance + 4-node pipeline + 3 core actions)
+            var heroOuter = new StackPanel();
+            heroTopStripe = new Border { Height = 3.5, CornerRadius = new CornerRadius(11, 11, 0, 0), Margin = new Thickness(-0.5, -0.5, -0.5, 0) };
+            heroTopStripe.SetResourceReference(Border.BackgroundProperty, "Brush.Accent");
+            heroOuter.Children.Add(heroTopStripe);
+
+            var heroInner = new StackPanel { Margin = new Thickness(20, 18, 20, 16) };
+            var heroTopGrid = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+            heroTopGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            heroTopGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            heroTopGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            heroIconRing = new Border
+            {
+                Width = 46,
+                Height = 46,
                 CornerRadius = new CornerRadius(12),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 3, 10, 3),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(10, 0, 0, 0),
-                Child = BadgeText
+                Margin = new Thickness(0, 0, 14, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Child = FluentIcons.CreateIcon(FluentIcons.Check, 22, "Brush.Success", 2.2)
             };
-            DockPanel.SetDock(badgeBorder, Dock.Right);
-            headerRow.Children.Add(badgeBorder);
+            heroIconRing.SetResourceReference(Border.BackgroundProperty, "Brush.SuccessBg");
+            heroIconRing.SetResourceReference(Border.BorderBrushProperty, "Brush.SuccessBorder");
+            Grid.SetColumn(heroIconRing, 0);
+            heroTopGrid.Children.Add(heroIconRing);
 
+            var heroInfoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            var heroHeadWrap = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 4) };
             HeadlineText = new TextBlock
             {
                 Text = "正在读取校园网状态...",
-                FontSize = 20,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = UiTheme.TextPrimary,
+                FontSize = 18.5,
+                FontWeight = FontWeights.Bold,
                 TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
             };
-            headerRow.Children.Add(HeadlineText);
-            heroBody.Children.Add(headerRow);
+            HeadlineText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            badgeBorder = ThemeSystem.CreateStatusPill("待检测", StatusTone.Neutral, out BadgeText);
+            heroHeadWrap.Children.Add(HeadlineText);
+            heroHeadWrap.Children.Add(badgeBorder);
+            heroInfoStack.Children.Add(heroHeadWrap);
 
             GuidanceText = new TextBlock
             {
                 Text = "正在获取最新网络与自动连接信息。",
-                FontSize = 13,
-                Foreground = UiTheme.TextSecondary,
+                FontSize = 12.5,
                 TextWrapping = TextWrapping.Wrap,
-                LineHeight = 20,
-                Margin = new Thickness(0, 0, 0, 14)
+                LineHeight = 19.5
             };
-            heroBody.Children.Add(GuidanceText);
+            GuidanceText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextSecondary");
+            heroInfoStack.Children.Add(GuidanceText);
+            Grid.SetColumn(heroInfoStack, 1);
+            heroTopGrid.Children.Add(heroInfoStack);
 
-            // Inline busy feedback banner (collapsed when idle)
-            busyText = new TextBlock { FontSize = 12, Foreground = UiTheme.Accent, TextWrapping = TextWrapping.Wrap };
+            var heroMetaRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+            LastCheckValue = new TextBlock { Text = "尚未检测", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            LastCheckValue.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            RefreshButton = new Button
+            {
+                Width = 28,
+                Height = 28,
+                Padding = new Thickness(0),
+                Style = ThemeSystem.CompactSecondaryButtonStyle,
+                ToolTip = "刷新校园网与后台服务状态",
+                Content = FluentIcons.CreateIcon(FluentIcons.Refresh, 13, "Brush.TextSecondary", 1.8)
+            };
+            RefreshButton.Click += (s, e) => { Program.RefreshStatus(this); ShowToast("已刷新校园网与后台服务状态"); };
+            heroMetaRight.Children.Add(LastCheckValue);
+            heroMetaRight.Children.Add(RefreshButton);
+            Grid.SetColumn(heroMetaRight, 2);
+            heroTopGrid.Children.Add(heroMetaRight);
+            heroInner.Children.Add(heroTopGrid);
+
+            // Inline busy banner
+            busyText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+            busyText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.InfoText");
             busyBanner = new Border
             {
-                Background = UiTheme.BrushFromHex("#EBF5FF"),
-                BorderBrush = UiTheme.BrushFromHex("#B8D9FA"),
+                CornerRadius = new CornerRadius(7),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(10, 6, 10, 6),
+                Padding = new Thickness(11, 7, 11, 7),
                 Margin = new Thickness(0, 0, 0, 12),
                 Visibility = Visibility.Collapsed,
                 Child = busyText
             };
-            heroBody.Children.Add(busyBanner);
+            busyBanner.SetResourceReference(Border.BackgroundProperty, "Brush.InfoBg");
+            busyBanner.SetResourceReference(Border.BorderBrushProperty, "Brush.InfoBorder");
+            heroInner.Children.Add(busyBanner);
 
-            // Primary / Secondary Action Bar (compact spacing + WrapPanel for narrow/high-DPI safety)
+            // 4-Node Visual Connection Pipeline
+            pipelineControl = new ConnectionPipelineControl();
+            heroInner.Children.Add(pipelineControl);
+
+            // Focused Action Bar (ONLY 3 core network operations!)
             ActionWrapPanel = new WrapPanel { Orientation = Orientation.Horizontal };
-            Thickness actionPadding = new Thickness(11, 6, 11, 6);
-            detectButton = UiTheme.CreatePrimaryButton("检测校园网");
-            detectButton.Padding = actionPadding;
-            detectButton.Margin = new Thickness(0, 0, 6, 6);
+            detectButton = CreateIconActionButton("检测校园网", FluentIcons.Search, true);
+            detectButton.Margin = new Thickness(0, 0, 8, 4);
             detectButton.Click += (s, e) => RunAsyncCommand("Detect", "正在检测校园网状态，请稍候...");
 
-            loginButton = UiTheme.CreateSecondaryButton("登录校园网");
-            loginButton.Padding = actionPadding;
-            loginButton.Margin = new Thickness(0, 0, 6, 6);
+            loginButton = CreateIconActionButton("登录校园网", FluentIcons.Login, false);
+            loginButton.Margin = new Thickness(0, 0, 8, 4);
             loginButton.ToolTip = "使用已保存的账号密码在学校认证页登录一次。即使已在线也会提交。";
-            loginButton.Click += (s, e) => RunAsyncCommand("Authenticate", "正在打开学校认证页并填写账号密码…");
+            loginButton.Click += (s, e) => RunAsyncCommand("Authenticate", "正在打开独立隐私认证页并填写账号密码…");
 
-            wifiRetryButton = UiTheme.CreateSecondaryButton("重试校园 Wi-Fi");
-            wifiRetryButton.Padding = actionPadding;
-            wifiRetryButton.Margin = new Thickness(0, 0, 6, 6);
-            wifiRetryButton.Click += (s, e) => RunAsyncCommand("ReconnectWifi", "正在重试连接校园 Wi-Fi，请稍候...");
-
-            AccountButton = UiTheme.CreateSecondaryButton("账号管理");
-            AccountButton.Padding = actionPadding;
-            AccountButton.Margin = new Thickness(0, 0, 6, 6);
-            AccountButton.Click += (s, e) => Program.OpenCredentialDialog(this);
-
-            IntervalsButton = UiTheme.CreateSecondaryButton("检测间隔");
-            IntervalsButton.Padding = actionPadding;
-            IntervalsButton.Margin = new Thickness(0, 0, 6, 6);
-            IntervalsButton.ToolTip = "设置 Wi-Fi、校园网检测与自动恢复的频率及高级超时参数。";
-            IntervalsButton.Click += (s, e) => Program.OpenIntervalsDialog(this);
-
-            SettingsButton = UiTheme.CreateSecondaryButton("设置");
-            SettingsButton.Padding = actionPadding;
-            SettingsButton.Margin = new Thickness(0, 0, 6, 6);
-            SettingsButton.Click += (s, e) => Program.OpenSettingsDialog(this);
-
-            RefreshButton = UiTheme.CreateSecondaryButton("刷新");
-            RefreshButton.Padding = actionPadding;
-            RefreshButton.Margin = new Thickness(0, 0, 0, 6);
-            RefreshButton.Click += (s, e) => Program.RefreshStatus(this);
+            wifiRetryButton = CreateIconActionButton("重试校园 Wi-Fi", FluentIcons.Wifi, false);
+            wifiRetryButton.Margin = new Thickness(0, 0, 0, 4);
+            wifiRetryButton.Click += (s, e) => RunAsyncCommand("ReconnectWifi", "正在请求 Windows 重连校园 Wi-Fi，请稍候...");
 
             ActionWrapPanel.Children.Add(detectButton);
             ActionWrapPanel.Children.Add(loginButton);
             ActionWrapPanel.Children.Add(wifiRetryButton);
-            ActionWrapPanel.Children.Add(AccountButton);
-            ActionWrapPanel.Children.Add(IntervalsButton);
-            ActionWrapPanel.Children.Add(SettingsButton);
-            ActionWrapPanel.Children.Add(RefreshButton);
-            heroBody.Children.Add(ActionWrapPanel);
+            heroInner.Children.Add(ActionWrapPanel);
 
-            heroGrid.Children.Add(heroBody);
-            page.Children.Add(UiTheme.CreateCard(heroGrid, new Thickness(18, 16, 18, 12), new Thickness(0, 0, 0, 12)));
+            heroOuter.Children.Add(heroInner);
+            var heroCard = ThemeSystem.CreateCard(heroOuter, new Thickness(0), new Thickness(0, 0, 0, 14), 12);
+            heroCard.ClipToBounds = true;
+            overviewStack.Children.Add(heroCard);
 
-            // --- 2. Overview Info Card (Aligned 2x2 / Clean Rows) ---
-            var overviewStack = new StackPanel();
-            var overviewHeader = new DockPanel();
-            var history = UiTheme.CreateCompactButton("连接记录");
-            history.Click += (s, e) => Program.ShowActivity();
-            DockPanel.SetDock(history, Dock.Right);
-            overviewHeader.Children.Add(history);
-            overviewHeader.Children.Add(UiTheme.CreateSectionTitle("运行概况"));
-            overviewStack.Children.Add(overviewHeader);
+            // 1B. 2x2 Bento Metric Cards
+            var bentoGrid = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+            bentoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bentoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            bentoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bentoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            bentoGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) });
+            bentoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            var infoGrid = new Grid();
-            infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
-            infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            infoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            // Card (0,0): 后台自动连接
+            autoDot = CreateStatusDot();
+            AutoConnectValue = new TextBlock { Text = "未运行", FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            AutoConnectValue.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            autoConnectActionButton = new Button { Content = "启动后台自动连接", Style = ThemeSystem.CompactSecondaryButtonStyle, MinHeight = 26 };
+            autoConnectActionButton.Click += (s, e) => TriggerAutoConnectAction();
+            var autoValRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 8) };
+            autoValRow.Children.Add(autoDot);
+            autoValRow.Children.Add(AutoConnectValue);
+            autoCardFootLeft = ThemeSystem.CreateHintText("休眠唤醒检测：已开启");
+            autoCardFootRight = ThemeSystem.CreateHintText("心跳 15s");
+            var bentoAuto = BuildBentoCard("后台自动连接", autoConnectActionButton, autoValRow, autoCardFootLeft, autoCardFootRight);
+            Grid.SetRow(bentoAuto, 0); Grid.SetColumn(bentoAuto, 0);
+            bentoGrid.Children.Add(bentoAuto);
 
-            // Row 0: 自动连接
-            infoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            AddOverviewLabel(infoGrid, 0, "自动连接");
-            var autoValPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            autoDot = CreateStatusDot(UiTheme.TextMuted);
-            AutoConnectValue = new TextBlock { Text = "未运行", Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-            autoValPanel.Children.Add(autoDot);
-            autoValPanel.Children.Add(AutoConnectValue);
-            Grid.SetRow(autoValPanel, 0); Grid.SetColumn(autoValPanel, 1);
-            autoValPanel.Margin = new Thickness(0, 6, 8, 6);
-            infoGrid.Children.Add(autoValPanel);
+            // Card (0,2): 默认校园网账号
+            accountDot = CreateStatusDot();
+            AccountValue = new TextBlock { Text = "读取中...", FontSize = 14, FontWeight = FontWeights.SemiBold, FontFamily = ThemeSystem.MonoFont, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+            AccountValue.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            AccountButton = new Button { Content = "管理账号 →", Style = ThemeSystem.GhostButtonStyle };
+            AccountButton.Click += (s, e) => NavigateTo("accounts");
+            var accValRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 8) };
+            accValRow.Children.Add(accountDot);
+            accValRow.Children.Add(AccountValue);
+            accountCardFootLeft = ThemeSystem.CreateHintText("DPAPI 当前用户加密保存");
+            var accFootRight = ThemeSystem.CreateHintText("支持多账号切换");
+            var bentoAcc = BuildBentoCard("默认校园网账号", AccountButton, accValRow, accountCardFootLeft, accFootRight);
+            Grid.SetRow(bentoAcc, 0); Grid.SetColumn(bentoAcc, 2);
+            bentoGrid.Children.Add(bentoAcc);
 
-            autoConnectActionButton = UiTheme.CreateCompactButton("启动后台自动连接");
-            autoConnectActionButton.Margin = new Thickness(0, 3, 0, 3);
-            autoConnectActionButton.VerticalAlignment = VerticalAlignment.Center;
-            autoConnectActionButton.Click += (s, e) =>
-            {
-                if (currentAutoActionKind == "StartWorker")
-                {
-                    Program.StartWorkerInteractive();
-                    Program.RefreshStatus(this);
-                }
-                else if (currentAutoActionKind == "Pause")
-                {
-                    RunAsyncCommand("Pause", "正在暂停自动连接...");
-                }
-                else if (currentAutoActionKind == "Resume")
-                {
-                    RunAsyncCommand("Resume", "正在恢复自动连接...");
-                }
-            };
-            Grid.SetRow(autoConnectActionButton, 0); Grid.SetColumn(autoConnectActionButton, 2);
-            infoGrid.Children.Add(autoConnectActionButton);
+            // Card (2,0): 校园 Wi-Fi 辅助恢复
+            SettingsButton = new Button { Content = "Wi-Fi 设置 →", Style = ThemeSystem.GhostButtonStyle };
+            SettingsButton.Click += (s, e) => NavigateTo("settings");
+            wifiCardTitleVal = new TextBlock { Text = "未指定校园 Wi-Fi", FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 6, 0, 8) };
+            wifiCardTitleVal.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            WifiValue = ThemeSystem.CreateHintText("空闲");
+            wifiCardFootRight = ThemeSystem.CreateHintText("自动开 Wi-Fi：关");
+            var bentoWifi = BuildBentoCard("校园 Wi-Fi 辅助恢复", SettingsButton, wifiCardTitleVal, WifiValue, wifiCardFootRight);
+            Grid.SetRow(bentoWifi, 2); Grid.SetColumn(bentoWifi, 0);
+            bentoGrid.Children.Add(bentoWifi);
 
-            // Row 1: 校园网账号
-            infoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            AddOverviewLabel(infoGrid, 1, "校园网账号");
-            var accValPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 6, 8, 6) };
-            accountDot = CreateStatusDot(UiTheme.TextMuted);
-            AccountValue = new TextBlock { Text = "读取中...", Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-            accValPanel.Children.Add(accountDot);
-            accValPanel.Children.Add(AccountValue);
-            Grid.SetRow(accValPanel, 1); Grid.SetColumn(accValPanel, 1);
-            infoGrid.Children.Add(accValPanel);
+            // Card (2,2): 检测频率策略
+            IntervalsButton = new Button { Content = "调整频率 →", Style = ThemeSystem.GhostButtonStyle };
+            IntervalsButton.Click += (s, e) => NavigateTo("intervals");
+            presetCardVal = new TextBlock { Text = "均衡模式", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 8) };
+            presetCardVal.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            presetCardDetail = ThemeSystem.CreateHintText("校园网 30 秒 · 公共互联网 180 秒");
+            var presetRight = ThemeSystem.CreateHintText("即时生效");
+            var bentoPreset = BuildBentoCard("检测频率策略", IntervalsButton, presetCardVal, presetCardDetail, presetRight);
+            Grid.SetRow(bentoPreset, 2); Grid.SetColumn(bentoPreset, 2);
+            bentoGrid.Children.Add(bentoPreset);
 
-            var manageAccBtn = UiTheme.CreateCompactButton("管理账号");
-            manageAccBtn.Margin = new Thickness(0, 3, 0, 3);
-            manageAccBtn.VerticalAlignment = VerticalAlignment.Center;
-            manageAccBtn.Click += (s, e) => Program.OpenCredentialDialog(this);
-            Grid.SetRow(manageAccBtn, 1); Grid.SetColumn(manageAccBtn, 2);
-            infoGrid.Children.Add(manageAccBtn);
+            overviewStack.Children.Add(bentoGrid);
 
-            // Row 2: 最后检测时间
-            infoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            AddOverviewLabel(infoGrid, 2, "最后检测");
-            LastCheckValue = new TextBlock { Text = "尚未检测", Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 6), VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetRow(LastCheckValue, 2); Grid.SetColumn(LastCheckValue, 1); Grid.SetColumnSpan(LastCheckValue, 2);
-            infoGrid.Children.Add(LastCheckValue);
+            // 1C. Recent Activity Preview Card (Latest 3 sanitized events)
+            var feedWrap = new StackPanel();
+            var feedHead = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+            var allLogsBtn = new Button { Content = "查看全部记录 →", Style = ThemeSystem.GhostButtonStyle };
+            allLogsBtn.Click += (s, e) => NavigateTo("activity");
+            DockPanel.SetDock(allLogsBtn, Dock.Right);
+            feedHead.Children.Add(allLogsBtn);
+            var feedTitle = ThemeSystem.CreateSectionTitle("最近动态");
+            feedTitle.Margin = new Thickness(0);
+            feedHead.Children.Add(feedTitle);
+            feedWrap.Children.Add(feedHead);
 
-            // Row 3: 校园 Wi-Fi
-            infoGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            AddOverviewLabel(infoGrid, 3, "校园 Wi-Fi");
-            WifiValue = new TextBlock { Text = "空闲", Foreground = UiTheme.TextPrimary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 6), VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetRow(WifiValue, 3); Grid.SetColumn(WifiValue, 1); Grid.SetColumnSpan(WifiValue, 2);
-            infoGrid.Children.Add(WifiValue);
+            recentFeedPanel = new StackPanel();
+            feedWrap.Children.Add(recentFeedPanel);
+            overviewStack.Children.Add(ThemeSystem.CreateCard(feedWrap, new Thickness(16, 13, 16, 13), new Thickness(0)));
 
-            overviewStack.Children.Add(infoGrid);
-            page.Children.Add(UiTheme.CreateCard(overviewStack, new Thickness(18, 14, 18, 14), new Thickness(0, 0, 0, 12)));
+            // --- Build Pages 2..7 ---
+            accountsPage = new AccountsPageView(root, ShowToast, () => { Program.RefreshStatus(this); RefreshAccountBadge(); });
+            activityPage = new ActivityPageView(root, ShowToast);
+            intervalsPage = new IntervalsPageView(root, ShowToast, () => Program.RefreshStatus(this));
+            settingsPage = new SettingsPageView(root, ShowToast, NavigateTo, () => Program.RefreshStatus(this));
+            diagnosticsPage = new DiagnosticsPageView(root, ShowToast);
+            updatesPage = new UpdatesPageView(ShowToast);
 
-            // --- 3. Default-Collapsed Troubleshooting Area ---
-            var troubleContent = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
-
-            TechnicalDetailsText = new TextBlock
-            {
-                FontFamily = UiTheme.MonoFont,
-                FontSize = 11.5,
-                Foreground = UiTheme.TextSecondary,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 18
-            };
-            var techBox = new Border
-            {
-                Background = UiTheme.SubtleBg,
-                BorderBrush = UiTheme.DividerBrush,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(10, 8, 10, 8),
-                Margin = new Thickness(0, 0, 0, 10),
-                Child = TechnicalDetailsText
-            };
-            troubleContent.Children.Add(techBox);
-
-            var troubleActions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-            var openDirBtn = UiTheme.CreateCompactButton("打开安装与日志目录");
-            openDirBtn.Margin = new Thickness(0, 0, 8, 4);
-            openDirBtn.Click += (s, e) => { try { Process.Start("explorer.exe", root); } catch { } };
-
-            var exportBtn = UiTheme.CreateCompactButton("导出诊断报告");
-            exportBtn.Margin = new Thickness(0, 0, 8, 4);
-            exportBtn.Click += (s, e) => ExportDiagnostics(root);
-
-            troubleActions.Children.Add(openDirBtn);
-            troubleActions.Children.Add(exportBtn);
-            troubleContent.Children.Add(troubleActions);
-
-            troubleContent.Children.Add(new TextBlock
-            {
-                Text = "最近运行日志（已脱敏，不含账号密码）",
-                FontSize = 12,
-                Foreground = UiTheme.TextSecondary,
-                Margin = new Thickness(0, 0, 0, 6)
-            });
-
-            diagnosticsLogBox = new TextBox
-            {
-                IsReadOnly = true,
-                AcceptsReturn = true,
-                Height = 180,
-                FontFamily = UiTheme.MonoFont,
-                FontSize = 11.5,
-                Background = UiTheme.SubtleBg,
-                BorderBrush = UiTheme.DividerBrush,
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(8),
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
-            };
-            troubleContent.Children.Add(diagnosticsLogBox);
-
+            // Keep TroubleshootingExpander & TechnicalDetailsText wired cleanly on Diagnostics page
+            TechnicalDetailsText = diagnosticsPage.TechnicalDetailsMirror;
+            var rawTechBox = new TextBlock { FontFamily = ThemeSystem.MonoFont, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, LineHeight = 18 };
+            rawTechBox.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextSecondary");
+            rawTechBox.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Text") { Source = TechnicalDetailsText });
+            var rawExpHeader = new TextBlock { Text = "原始技术详情文本（供排查与复制）", FontSize = 12.5, FontWeight = FontWeights.SemiBold };
+            rawExpHeader.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
             TroubleshootingExpander = new Expander
             {
-                Header = new TextBlock
-                {
-                    Text = "故障排查（技术详情、日志与诊断导出）",
-                    FontSize = 13.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = UiTheme.TextPrimary
-                },
+                Header = rawExpHeader,
                 IsExpanded = false,
-                Content = troubleContent
+                Content = ThemeSystem.CreateSubtleBox(rawTechBox, new Thickness(10, 8, 10, 8), new Thickness(0, 8, 0, 0), 7)
             };
-            page.Children.Add(UiTheme.CreateCard(TroubleshootingExpander, new Thickness(16, 12, 16, 12), new Thickness(0, 0, 0, 0)));
+            var diagWrapper = new StackPanel();
+            diagWrapper.Children.Add(diagnosticsPage);
+            diagWrapper.Children.Add(ThemeSystem.CreateCard(TroubleshootingExpander, new Thickness(16, 12, 16, 12), new Thickness(0, 12, 0, 0)));
 
+            pages["overview"] = overviewStack;
+            pages["accounts"] = accountsPage;
+            pages["intervals"] = intervalsPage;
+            pages["settings"] = settingsPage;
+            pages["diagnostics"] = diagWrapper;
+            pages["updates"] = updatesPage;
+
+            // Scrollable host for Overview/Accounts/Intervals/Settings/Diagnostics/Updates
+            var scrollableContentHost = new Grid { Margin = new Thickness(24, 16, 24, 24) };
+            foreach (var kv in pages)
+            {
+                kv.Value.Visibility = kv.Key == "overview" ? Visibility.Visible : Visibility.Collapsed;
+                scrollableContentHost.Children.Add(kv.Value);
+            }
             MainScrollViewer = new ScrollViewer
             {
-                Content = page,
+                Content = scrollableContentHost,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             };
-            Content = MainScrollViewer;
 
+            // Full-height host for ActivityPageView so DataGrid stretches nicely
+            var activityHost = new Border
+            {
+                Padding = new Thickness(24, 16, 24, 18),
+                Visibility = Visibility.Collapsed,
+                Child = activityPage
+            };
+            pages["activity"] = activityHost;
+
+            var pageLayer = new Grid();
+            pageLayer.Children.Add(MainScrollViewer);
+            pageLayer.Children.Add(activityHost);
+
+            // Floating Non-Blocking Toast Overlay (bottom-right)
+            var toastRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var toastIcon = FluentIcons.CreateIconWithBrush(FluentIcons.Check, 14, ThemeSystem.FreezeBrush("#38BDF8"), 2.2);
+            toastIcon.Margin = new Thickness(0, 0, 8, 0);
+            toastText = new TextBlock { Text = "", FontSize = 12, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
+            toastText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.ToastText");
+            toastRow.Children.Add(toastIcon);
+            toastRow.Children.Add(toastText);
+            toastBorder = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(14, 9, 16, 9),
+                Margin = new Thickness(0, 0, 22, 18),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false,
+                Effect = ThemeSystem.CreateSoftShadow(18, 4, 0.25),
+                Child = toastRow
+            };
+            toastBorder.SetResourceReference(Border.BackgroundProperty, "Brush.ToastBg");
+            pageLayer.Children.Add(toastBorder);
+
+            toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2600) };
+            toastTimer.Tick += (s, e) => { toastTimer.Stop(); toastBorder.Visibility = Visibility.Collapsed; };
+
+            Grid.SetRow(pageLayer, 1);
+            rightHost.Children.Add(pageLayer);
+
+            Grid.SetColumn(rightHost, 1);
+            shellGrid.Children.Add(rightHost);
+
+            Content = shellGrid;
+
+            UpdateNavVisualState();
+            UpdateSidebarThemeVisuals();
+            RefreshAccountBadge();
+
+            ThemeSystem.ThemeChanged += OnThemeChanged;
             Closing += (s, e) =>
             {
+                accountsPage.ConcealAll();
                 if (Program.exitRequested) return;
                 try
                 {
@@ -4285,40 +4666,333 @@ namespace AHU.CampusNetwork.Tray
             };
             Closed += (s, e) =>
             {
+                ThemeSystem.ThemeChanged -= OnThemeChanged;
+                toastTimer.Stop();
+                accountsPage.ConcealAll();
                 IsPermanentlyClosed = true;
                 Program.OnStatusClosed(this);
                 Program.WriteRuntimeDiagnosticSnapshot();
             };
+            Deactivated += (s, e) => accountsPage.ConcealAll();
             StateChanged += (s, e) => Program.WriteRuntimeDiagnosticSnapshot();
             IsVisibleChanged += (s, e) => Program.WriteRuntimeDiagnosticSnapshot();
             Activated += (s, e) => Program.WriteRuntimeDiagnosticSnapshot();
         }
 
-        private static void AddOverviewLabel(Grid grid, int row, string text)
+        private static TextBlock CreateNavSectionLabel(string text)
         {
             var tb = new TextBlock
             {
                 Text = text,
-                Foreground = UiTheme.TextSecondary,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 6, 12, 6)
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(10, 4, 10, 4)
             };
-            Grid.SetRow(tb, row);
-            Grid.SetColumn(tb, 0);
-            grid.Children.Add(tb);
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            return tb;
         }
 
-        private static Border CreateStatusDot(Brush color)
+        private Button CreateNavButton(string pageKey, string label, string iconPath, UIElement trailingBadge)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var activeBar = new Border
+            {
+                Width = 3,
+                Height = 16,
+                CornerRadius = new CornerRadius(1.5),
+                Margin = new Thickness(-4, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Hidden
+            };
+            activeBar.SetResourceReference(Border.BackgroundProperty, "Brush.Accent");
+            Grid.SetColumn(activeBar, 0);
+            grid.Children.Add(activeBar);
+            navActiveBars[pageKey] = activeBar;
+
+            var icon = FluentIcons.CreateIcon(iconPath, 15, "Brush.TextSecondary", 1.75);
+            icon.Margin = new Thickness(0, 0, 10, 0);
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(icon, 1);
+            grid.Children.Add(icon);
+            navIcons[pageKey] = icon;
+
+            var text = new TextBlock { Text = label, FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(text, 2);
+            grid.Children.Add(text);
+
+            if (trailingBadge != null)
+            {
+                Grid.SetColumn(trailingBadge, 3);
+                grid.Children.Add(trailingBadge);
+            }
+
+            var btn = new Button
+            {
+                Content = grid,
+                Cursor = Cursors.Hand,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 1.5, 0, 1.5),
+                BorderThickness = new Thickness(1),
+                Background = Brushes.Transparent,
+                BorderBrush = Brushes.Transparent
+            };
+
+            var tpl = new ControlTemplate(typeof(Button));
+            var bd = new FrameworkElementFactory(typeof(Border));
+            bd.Name = "nbd";
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            bd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+            bd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+            bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+            cp.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(cp);
+            tpl.VisualTree = bd;
+
+            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hover.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension("Brush.NavHover"), "nbd"));
+            tpl.Triggers.Add(hover);
+            btn.Template = tpl;
+
+            btn.Click += (s, e) => NavigateTo(pageKey);
+            navButtons[pageKey] = btn;
+            return btn;
+        }
+
+        private void AddSidebarThemeBtn(Grid grid, int col, ThemePreference pref, string label, string tip)
+        {
+            var btn = new Button
+            {
+                Content = label,
+                ToolTip = tip,
+                Style = ThemeSystem.FluentSegmentedButtonStyle,
+                FontSize = 11,
+                Padding = new Thickness(2, 4, 2, 4)
+            };
+            btn.Click += (s, e) =>
+            {
+                ThemeSystem.SetPreference(pref);
+                Program.PersistThemePreferenceQuietly(pref);
+                UpdateSidebarThemeVisuals();
+                settingsPage.UpdateThemeButtons();
+                ShowToast("主题已切换为：" + ThemeSystem.FormatPreferenceLabel(pref));
+            };
+            sidebarThemeBtns[pref] = btn;
+            Grid.SetColumn(btn, col);
+            grid.Children.Add(btn);
+        }
+
+        private void UpdateSidebarThemeVisuals()
+        {
+            foreach (var kv in sidebarThemeBtns)
+            {
+                bool active = kv.Key == ThemeSystem.CurrentPreference;
+                kv.Value.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+                if (active)
+                {
+                    kv.Value.SetResourceReference(Control.BackgroundProperty, "Brush.CardBg");
+                    kv.Value.SetResourceReference(Control.ForegroundProperty, "Brush.TextPrimary");
+                    kv.Value.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
+                }
+                else
+                {
+                    kv.Value.Background = Brushes.Transparent;
+                    kv.Value.BorderBrush = Brushes.Transparent;
+                    kv.Value.SetResourceReference(Control.ForegroundProperty, "Brush.TextMuted");
+                }
+            }
+        }
+
+        private static Button CreateIconActionButton(string label, string iconPath, bool primary)
+        {
+            var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var icon = FluentIcons.CreateIconWithBrush(iconPath, 14, primary ? Brushes.White : ThemeSystem.GetBrush("Brush.TextPrimary"), 1.85);
+            icon.Margin = new Thickness(0, 0, 6, 0);
+            var text = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            stack.Children.Add(icon);
+            stack.Children.Add(text);
+            return new Button
+            {
+                Content = stack,
+                Style = primary ? ThemeSystem.PrimaryButtonStyle : ThemeSystem.SecondaryButtonStyle,
+                MinHeight = 34,
+                Padding = new Thickness(14, 6, 14, 6),
+                Tag = icon
+            };
+        }
+
+        private static void UpdateActionButtonEmphasis(Button btn, bool primary)
+        {
+            btn.Style = primary ? ThemeSystem.PrimaryButtonStyle : ThemeSystem.SecondaryButtonStyle;
+            var vb = btn.Tag as Viewbox;
+            if (vb != null && vb.Child is System.Windows.Shapes.Path)
+            {
+                var path = (System.Windows.Shapes.Path)vb.Child;
+                if (primary) path.Stroke = Brushes.White;
+                else path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Brush.TextPrimary");
+            }
+        }
+
+        private static Border BuildBentoCard(string label, Button actionBtn, UIElement mainValue, TextBlock footLeft, TextBlock footRight)
+        {
+            var stack = new StackPanel();
+            var top = new DockPanel();
+            DockPanel.SetDock(actionBtn, Dock.Right);
+            top.Children.Add(actionBtn);
+            var lbl = new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
+            lbl.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            top.Children.Add(lbl);
+            stack.Children.Add(top);
+
+            stack.Children.Add(mainValue);
+
+            var foot = new DockPanel();
+            footRight.Margin = new Thickness(8, 0, 0, 0);
+            DockPanel.SetDock(footRight, Dock.Right);
+            foot.Children.Add(footRight);
+            footLeft.TextTrimming = TextTrimming.CharacterEllipsis;
+            footLeft.TextWrapping = TextWrapping.NoWrap;
+            foot.Children.Add(footLeft);
+            stack.Children.Add(foot);
+
+            return ThemeSystem.CreateCard(stack, new Thickness(15, 13, 15, 13), new Thickness(0), 10);
+        }
+
+        private static Border CreateStatusDot()
         {
             return new Border
             {
                 Width = 8,
                 Height = 8,
                 CornerRadius = new CornerRadius(4),
-                Background = color,
                 Margin = new Thickness(0, 0, 7, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
+        }
+
+        internal void AttachUpdatesService(ReleaseUpdates updatesService, ReleaseInfo preloaded = null)
+        {
+            updatesPage.AttachService(updatesService, preloaded);
+            if (preloaded != null && updatesService != null && updatesService.InstalledVersion != null && preloaded.Number > updatesService.InstalledVersion)
+                sidebarUpdateDot.Visibility = Visibility.Visible;
+        }
+
+        internal void NotifyUpdateDiscovered(ReleaseInfo release)
+        {
+            if (release != null)
+            {
+                sidebarUpdateDot.Visibility = Visibility.Visible;
+                updatesPage.AttachService(Program.UpdatesService, release);
+            }
+        }
+
+        internal void UpdateRefreshIntervalSeconds(int seconds)
+        {
+            activityPage.UpdateRefreshInterval(seconds);
+        }
+
+        internal void NavigateTo(string pageKey)
+        {
+            if (String.IsNullOrEmpty(pageKey) || !pages.ContainsKey(pageKey)) pageKey = "overview";
+            accountsPage.ConcealAll();
+            ActivePageKey = pageKey;
+
+            bool isActivity = pageKey == "activity";
+            MainScrollViewer.Visibility = isActivity ? Visibility.Collapsed : Visibility.Visible;
+            foreach (var kv in pages)
+            {
+                kv.Value.Visibility = kv.Key == pageKey ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (!isActivity) MainScrollViewer.ScrollToTop();
+
+            string title;
+            crumbCurrentText.Text = PageTitles.TryGetValue(pageKey, out title) ? title : "状态概览";
+            UpdateNavVisualState();
+
+            if (pageKey == "accounts") { accountsPage.Reload(); RefreshAccountBadge(); }
+            else if (pageKey == "activity") activityPage.Reload(true);
+            else if (pageKey == "intervals") intervalsPage.ReloadFromDisk();
+            else if (pageKey == "settings") settingsPage.ReloadFromDisk();
+            else if (pageKey == "diagnostics") diagnosticsPage.RefreshLogs();
+            else if (pageKey == "updates") updatesPage.EnsureCheckedOnVisit();
+        }
+
+        private void UpdateNavVisualState()
+        {
+            foreach (var kv in navButtons)
+            {
+                bool active = kv.Key == ActivePageKey;
+                Button b = kv.Value;
+                b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
+                if (active)
+                {
+                    b.SetResourceReference(Control.BackgroundProperty, "Brush.NavActiveBg");
+                    b.SetResourceReference(Control.BorderBrushProperty, "Brush.NavActiveBorder");
+                    b.SetResourceReference(Control.ForegroundProperty, "Brush.TextPrimary");
+                }
+                else
+                {
+                    b.Background = Brushes.Transparent;
+                    b.BorderBrush = Brushes.Transparent;
+                    b.SetResourceReference(Control.ForegroundProperty, "Brush.TextSecondary");
+                }
+                navActiveBars[kv.Key].Visibility = active ? Visibility.Visible : Visibility.Hidden;
+                var vb = navIcons[kv.Key];
+                if (vb != null && vb.Child is System.Windows.Shapes.Path)
+                {
+                    ((System.Windows.Shapes.Path)vb.Child).SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, active ? "Brush.InfoText" : "Brush.TextSecondary");
+                }
+            }
+        }
+
+        internal void ShowToast(string message)
+        {
+            if (String.IsNullOrWhiteSpace(message)) return;
+            toastText.Text = message;
+            toastBorder.Visibility = Visibility.Visible;
+            toastTimer.Stop();
+            toastTimer.Start();
+        }
+
+        private void OnThemeChanged()
+        {
+            UpdateNavVisualState();
+            UpdateSidebarThemeVisuals();
+            if (lastVm != null) ApplyViewModel(lastVm);
+            UpdateActionButtonEmphasis(wifiRetryButton, false);
+        }
+
+        private void RefreshAccountBadge()
+        {
+            int count = accountsPage.AccountCount;
+            sidebarAccountBadgeText.Text = count.ToString(CultureInfo.InvariantCulture);
+            sidebarAccountBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            accountCardFootLeft.Text = count > 0 ? ("已保存 " + count + " 个 DPAPI 加密账号") : "尚未保存校园网账号";
+        }
+
+        private void TriggerAutoConnectAction()
+        {
+            if (currentAutoActionKind == "StartWorker")
+            {
+                Program.StartWorkerInteractive();
+                Program.RefreshStatus(this);
+            }
+            else if (currentAutoActionKind == "Pause")
+            {
+                RunAsyncCommand("Pause", "正在暂停自动连接...");
+            }
+            else if (currentAutoActionKind == "Resume")
+            {
+                RunAsyncCommand("Resume", "正在恢复自动连接...");
+            }
         }
 
         private void SetActionBusy(bool busy, string message)
@@ -4328,6 +5002,7 @@ namespace AHU.CampusNetwork.Tray
             loginButton.IsEnabled = !busy;
             wifiRetryButton.IsEnabled = !busy;
             autoConnectActionButton.IsEnabled = !busy;
+            sidebarDaemonToggleBtn.IsEnabled = !busy;
             RefreshButton.IsEnabled = !busy;
             busyText.Text = message ?? "";
             busyBanner.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
@@ -4354,7 +5029,13 @@ namespace AHU.CampusNetwork.Tray
                             SetActionBusy(false, "");
                             Program.RefreshStatus(this);
                             if (feedback != null)
-                                MessageBox.Show(this, feedback.Message, feedback.Title, MessageBoxButton.OK, feedback.Icon);
+                            {
+                                // Keep exact school portal replies & warnings visible in dialog; use crisp Toast for routine confirmations
+                                if (action == "Authenticate" || feedback.Icon == MessageBoxImage.Warning)
+                                    MessageBox.Show(this, feedback.Message, feedback.Title, MessageBoxButton.OK, feedback.Icon);
+                                else
+                                    ShowToast(feedback.Message.Replace("\n", " "));
+                            }
                         }
                         finally
                         {
@@ -4365,99 +5046,159 @@ namespace AHU.CampusNetwork.Tray
             });
         }
 
+        private static string SelectHeroIconPath(StatusViewModel vm)
+        {
+            if (vm == null) return FluentIcons.Alert;
+            if (vm.RawNetworkStage == "ExternalAvailable") return FluentIcons.Globe;
+            if (vm.RawNetworkStage == "WaitingForNetwork") return FluentIcons.Wifi;
+            if (vm.Tone == StatusTone.Success) return FluentIcons.Check;
+            if (vm.Tone == StatusTone.Danger) return FluentIcons.Cross;
+            return FluentIcons.Alert;
+        }
+
         public void ApplyViewModel(StatusViewModel vm)
         {
             if (vm == null) return;
+            lastVm = vm;
             SolidColorBrush accent, softBg, border, text;
-            UiTheme.GetToneBrushes(vm.Tone, out accent, out softBg, out border, out text);
+            ThemeSystem.GetToneBrushes(vm.Tone, out accent, out softBg, out border, out text);
 
-            heroAccentBar.Background = accent;
-            badgeBorder.Background = softBg;
-            badgeBorder.BorderBrush = border;
-            BadgeText.Foreground = text;
+            heroTopStripe.Background = accent;
+            heroIconRing.Background = softBg;
+            heroIconRing.BorderBrush = border;
+            heroIconRing.Child = FluentIcons.CreateIconWithBrush(SelectHeroIconPath(vm), 22, accent, 2.2);
+
+            ThemeSystem.ApplyPillTone(badgeBorder, BadgeText, vm.Tone);
             BadgeText.Text = vm.BadgeText;
             HeadlineText.Text = vm.Headline;
             GuidanceText.Text = vm.SummaryGuidance;
+            LastCheckValue.Text = vm.LastCheckLocalText;
 
-            // Button hierarchy: emphasize Login when auth is needed; otherwise emphasize Detect
-            loginButton.Style = vm.HighlightLoginPrimary ? UiTheme.PrimaryButtonStyle : UiTheme.SecondaryButtonStyle;
-            detectButton.Style = vm.HighlightLoginPrimary ? UiTheme.SecondaryButtonStyle : UiTheme.PrimaryButtonStyle;
+            pipelineControl.Apply(vm);
 
+            UpdateActionButtonEmphasis(loginButton, vm.HighlightLoginPrimary);
+            UpdateActionButtonEmphasis(detectButton, !vm.HighlightLoginPrimary);
+            UpdateActionButtonEmphasis(wifiRetryButton, false);
+
+            // Auto-connect Bento card & Sidebar Daemon Pill
             SolidColorBrush autoAccent, autoSoft, autoBorder, autoText;
-            UiTheme.GetToneBrushes(vm.AutoConnectTone, out autoAccent, out autoSoft, out autoBorder, out autoText);
+            ThemeSystem.GetToneBrushes(vm.AutoConnectTone, out autoAccent, out autoSoft, out autoBorder, out autoText);
             autoDot.Background = autoAccent;
             AutoConnectValue.Text = vm.AutoConnectText;
             autoConnectActionButton.Content = vm.AutoConnectActionLabel;
             currentAutoActionKind = vm.AutoConnectActionKind;
+            autoCardFootLeft.Text = "休眠唤醒检测：" + (vm.CheckAfterResume ? "已开启" : "已关闭");
+            autoCardFootRight.Text = "心跳 " + (vm.EffectiveHeartbeatSeconds > 0 ? vm.EffectiveHeartbeatSeconds : 15) + "s";
 
+            sidebarDaemonDot.Background = autoAccent;
+            sidebarDaemonHalo.Background = autoSoft;
+            sidebarDaemonText.Text = vm.AutoConnectActionKind == "Pause" ? "自动连接运行中"
+                : (vm.AutoConnectActionKind == "Resume" ? "自动连接已暂停" : "后台服务未运行");
+            sidebarDaemonSub.Text = vm.AutoConnectActionKind == "Pause" ? "心跳正常 · 托盘常驻"
+                : (vm.AutoConnectActionKind == "Resume" ? "点击右侧按钮恢复" : "点击右侧按钮启动");
+            sidebarDaemonToggleBtn.Content = FluentIcons.CreateIcon(
+                vm.AutoConnectActionKind == "Pause" ? FluentIcons.Pause : FluentIcons.Play,
+                12, "Brush.TextSecondary", 2.0);
+            sidebarDaemonToggleBtn.ToolTip = vm.AutoConnectActionLabel;
+
+            // Account Bento card
             SolidColorBrush accAccent, accSoft, accBorder, accText;
-            UiTheme.GetToneBrushes(vm.AccountTone, out accAccent, out accSoft, out accBorder, out accText);
+            ThemeSystem.GetToneBrushes(vm.AccountTone, out accAccent, out accSoft, out accBorder, out accText);
             accountDot.Background = accAccent;
-            AccountValue.Text = vm.AccountStatusText;
+            AccountValue.Text = String.IsNullOrWhiteSpace(vm.DefaultUserName) ? vm.AccountStatusText : vm.DefaultUserName;
 
-            LastCheckValue.Text = vm.LastCheckLocalText;
+            // Wi-Fi Bento card
+            wifiCardTitleVal.Text = String.IsNullOrWhiteSpace(vm.TargetWifiName) ? "由 Windows 管理" : vm.TargetWifiName;
             WifiValue.Text = vm.WifiStatusText;
-            TechnicalDetailsText.Text = vm.TechnicalDetailsText;
+            wifiCardFootRight.Text = "自动开 Wi-Fi：" + (vm.AutoEnableWifi ? "开" : "关");
+
+            // Preset Bento card & Sidebar Preset Badge
+            presetCardVal.Text = String.IsNullOrWhiteSpace(vm.PresetLabel) ? "均衡模式" : vm.PresetLabel;
+            presetCardDetail.Text = String.IsNullOrWhiteSpace(vm.PresetDetailText) ? "校园网 30 秒 · 公共互联网 180 秒" : vm.PresetDetailText;
+            sidebarPresetBadgeText.Text = presetCardVal.Text.Replace("模式", "");
+
+            // Diagnostics page & Activity mini feed
+            diagnosticsPage.ApplyViewModel(vm);
+            RefreshOverviewRecentFeed();
+            if (ActivePageKey == "activity") activityPage.ReloadIfChanged();
         }
 
-        public void RefreshDiagnosticsPreview()
+        private void RefreshOverviewRecentFeed()
         {
             try
             {
-                // Preserve user text selection / scroll when user is inspecting logs
-                if (diagnosticsLogBox.SelectionLength > 0) return;
-
-                var lines = new List<string>();
-                foreach (string file in Directory.GetFiles(root, "campus-*.log").Where(f => Path.GetFileName(f) != "campus-activity.log").OrderByDescending(f => File.GetLastWriteTimeUtc(f)).Take(3))
+                string logFile = Path.Combine(root, "campus-activity.log");
+                DateTime wt = File.Exists(logFile) ? File.GetLastWriteTimeUtc(logFile) : DateTime.MinValue;
+                if (wt == lastMiniFeedWrite && recentFeedPanel.Children.Count > 0) return;
+                lastMiniFeedWrite = wt;
+                recentFeedPanel.Children.Clear();
+                var entries = ActivityEntry.ReadRecent(root);
+                if (entries.Count == 0)
                 {
-                    string text = Program.ReadTextShared(file);
-                    lines.Add("[" + Path.GetFileName(file) + "]");
-                    lines.AddRange(text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries).Reverse().Take(10).Reverse());
+                    var empty = ThemeSystem.CreateHintText("暂无连接动态。后台服务运行后将自动记录网络与认证事件。");
+                    empty.Margin = new Thickness(0, 6, 0, 2);
+                    recentFeedPanel.Children.Add(empty);
+                    return;
                 }
-                string nextText = lines.Count > 0 ? String.Join(Environment.NewLine, lines) : "尚无运行日志。";
-                if (!String.Equals(nextText, lastRenderedLogText, StringComparison.Ordinal))
+                int showCount = Math.Min(3, entries.Count);
+                for (int i = 0; i < showCount; i++)
                 {
-                    double offset = diagnosticsLogBox.VerticalOffset;
-                    diagnosticsLogBox.Text = nextText;
-                    lastRenderedLogText = nextText;
-                    if (offset > 0) diagnosticsLogBox.ScrollToVerticalOffset(offset);
+                    ActivityEntry item = entries[i];
+                    var row = new Grid { Margin = new Thickness(0, 6, 0, 6) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var tm = new TextBlock
+                    {
+                        Text = item.Utc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                        FontFamily = ThemeSystem.MonoFont,
+                        FontSize = 11.5,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    tm.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+                    Grid.SetColumn(tm, 0);
+                    row.Children.Add(tm);
+
+                    StatusTone catTone = item.Category == "校园网认证" ? StatusTone.Success
+                        : (item.Category == "Wi-Fi" ? StatusTone.Info
+                        : (item.Category == "网络检测" ? StatusTone.Warning : StatusTone.Neutral));
+                    TextBlock catTb;
+                    var catPill = ThemeSystem.CreateStatusPill(item.Category, catTone, out catTb);
+                    catTb.FontSize = 10.5;
+                    catPill.Padding = new Thickness(7, 1, 7, 1);
+                    catPill.HorizontalAlignment = HorizontalAlignment.Left;
+                    Grid.SetColumn(catPill, 1);
+                    row.Children.Add(catPill);
+
+                    var msg = new TextBlock
+                    {
+                        Text = item.Message,
+                        FontSize = 12,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(6, 0, 8, 0)
+                    };
+                    msg.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+                    Grid.SetColumn(msg, 2);
+                    row.Children.Add(msg);
+
+                    var src = new TextBlock { Text = item.Source, FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+                    src.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+                    Grid.SetColumn(src, 3);
+                    row.Children.Add(src);
+
+                    recentFeedPanel.Children.Add(row);
+                    if (i < showCount - 1) recentFeedPanel.Children.Add(ThemeSystem.CreateDivider(new Thickness(0)));
                 }
             }
             catch { }
         }
 
-        private void ExportDiagnostics(string rootPath)
+        public void RefreshDiagnosticsPreview()
         {
-            Program.EnterUserInteraction();
-            try
-            {
-                var dialog = new SaveFileDialog { Filter = "JSON 诊断文件|*.json", FileName = "campus-diagnostics.json" };
-                if (dialog.ShowDialog(this) != true) return;
-                Runspace rs;
-                using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
-                {
-                    try
-                    {
-                        ps.AddScript("Import-Module " + Program.PsQuote(Path.Combine(rootPath, "CampusDiagnostics.psm1")) + " -Force; " +
-                            "Export-CampusDiagnostics -OutputPath " + Program.PsQuote(dialog.FileName) + " -StatePath " + Program.PsQuote(Path.Combine(rootPath, "worker-state.json")) +
-                            " -AuthRecordPath " + Program.PsQuote(Path.Combine(rootPath, "auth-record.json")) + " -LogPath " + Program.PsQuote(rootPath));
-                        ps.Invoke();
-                        if (ps.HadErrors) throw new InvalidOperationException("导出诊断失败");
-                    }
-                    finally { rs.Dispose(); }
-                }
-                diagnosticsLogBox.Text = Program.ReadTextShared(dialog.FileName);
-                lastRenderedLogText = diagnosticsLogBox.Text;
-                MessageBox.Show(this, "诊断报告已导出（已脱敏，不含账号密码）：\n" + dialog.FileName, "导出诊断报告", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, Program.FormatFriendlyException(ex, "导出诊断报告"), "导出诊断报告", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
-            finally
-            {
-                Program.LeaveUserInteraction();
-            }
+            diagnosticsPage.RefreshLogs();
         }
     }
 
@@ -4526,16 +5267,15 @@ namespace AHU.CampusNetwork.Tray
                 {
                     Content = label,
                     IsChecked = checkedVal,
-                    FontSize = 13,
-                    Foreground = UiTheme.TextPrimary,
-                    Margin = new Thickness(0, 6, 0, String.IsNullOrEmpty(hint) ? 4 : 2)
+                    Style = ThemeSystem.FluentToggleSwitchStyle,
+                    Margin = new Thickness(0, 7, 0, String.IsNullOrEmpty(hint) ? 5 : 2)
                 };
                 Controls[key] = box;
                 parent.Children.Add(box);
                 if (!String.IsNullOrEmpty(hint))
                 {
                     var h = UiTheme.CreateHintText(hint);
-                    h.Margin = new Thickness(22, 0, 0, 6);
+                    h.Margin = new Thickness(50, 0, 0, 6);
                     parent.Children.Add(h);
                 }
             };
@@ -5207,10 +5947,9 @@ namespace AHU.CampusNetwork.Tray
                 var rb = new RadioButton
                 {
                     GroupName = radioGroupName,
-                    Margin = new Thickness(0, 0, 14, 6),
-                    VerticalContentAlignment = VerticalAlignment.Center,
-                    FontSize = 13,
-                    Foreground = UiTheme.TextPrimary,
+                    Style = ThemeSystem.FluentPresetCardStyle,
+                    Margin = new Thickness(0, 0, 8, 6),
+                    Padding = new Thickness(12, 7, 12, 7),
                     Content = title,
                     ToolTip = desc
                 };
@@ -5857,13 +6596,15 @@ namespace AHU.CampusNetwork.Tray
             string label = Revealed ? "隐藏密码" : "显示密码";
             Eye.ToolTip = label;
             System.Windows.Automation.AutomationProperties.SetName(Eye, label);
-            Eye.Content = new System.Windows.Shapes.Path
+            var eyePath = new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M1,10 Q10,-4 19,10 Q10,24 1,10 Z M13,10 A3,3 0 1 1 7,10 A3,3 0 1 1 13,10" +
                     (Revealed ? " M2,2 L18,18" : "")),
-                Width = 20, Height = 20, StrokeThickness = 1.6, Stroke = UiTheme.TextPrimary,
+                Width = 20, Height = 20, StrokeThickness = 1.6,
                 StrokeLineJoin = PenLineJoin.Round
             };
+            eyePath.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Brush.TextPrimary");
+            Eye.Content = eyePath;
         }
 
         private void TogglePassword()
@@ -5920,7 +6661,7 @@ namespace AHU.CampusNetwork.Tray
         internal readonly Button AddAccount = UiTheme.CreatePrimaryButton("新建账号");
         internal readonly Button SetDefault = UiTheme.CreateSecondaryButton("设为默认");
         internal readonly Button DeleteAccount = UiTheme.CreateSecondaryButton("删除");
-        internal readonly CheckBox MakeDefault = new CheckBox { Content = "设为默认账号", Margin = new Thickness(0,4,0,8) };
+        internal readonly CheckBox MakeDefault = new CheckBox { Content = "设为默认账号", Style = ThemeSystem.FluentToggleSwitchStyle, Margin = new Thickness(0, 6, 0, 10) };
         private readonly TextBlock formTitleText;
         private readonly TextBlock formHintText;
         private readonly TextBlock successBannerText;

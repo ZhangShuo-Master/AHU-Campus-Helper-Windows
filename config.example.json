@@ -31,7 +31,8 @@
     "closeToTray": true,
     "showNotifications": true,
     "checkForUpdates": true,
-    "uiRefreshIntervalSeconds": 5
+    "uiRefreshIntervalSeconds": 5,
+    "themeMode": "system"
   },
   "logging": { "retentionDays": 14, "maxFileSizeMb": 5 }
 }

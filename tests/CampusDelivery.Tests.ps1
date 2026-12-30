@@ -156,6 +156,7 @@ try {
     Assert-Equal 'public internet terminology and fixed explanation note verified across UI' $true $ui.publicInternetTerminologyAndNote
     Assert-Equal 'public internet copy and explanation note layout no clipping across default narrow and high-DPI' $true $ui.publicInternetLayoutNoClip
     Assert-Equal 'status Rejected guides account change' $true $ui.statusRejectedGuidesAccountChange
+    Assert-Equal 'manual Pause state immediately shows paused and Resume action' $true $ui.manualPauseShowsResume
     Assert-Equal 'status Online and other stages honest and jargon-free' $true $ui.statusOtherStagesHonestAndFriendly
     Assert-Equal 'status stopped worker does not claim logged in' $true $ui.statusStoppedDoesNotClaimOnline
     Assert-Equal 'status refresh preserves troubleshooting expander state' $true $ui.refreshPreservesExpanderState
@@ -167,8 +168,11 @@ try {
     Assert-Equal 'tray status AirplaneModeOn chinese' $true $ui.statusAirplaneMode
     Assert-Equal 'tray status auto-enable delay and recovery radio state' $true $ui.statusAutoEnableDelayAndRecovery
     Assert-Equal 'refresh button reads real state' $true $ui.refreshReadsState
-    Assert-Equal 'single left click reopens a closed status window' $true $ui.closeReopen
-    Assert-Equal 'single left click restores the same minimized window' $true $ui.trayLeftClickRestores
+    Assert-Equal 'Fluent Light/Dark theme switching works' $true $ui.themeSystemSwitching
+    Assert-Equal 'single-window 7-page navigation works' $true $ui.singleWindowNavigation
+    Assert-Equal 'tray left-click opens quick flyout and opens main window' $true $ui.trayFlyoutInteraction
+    Assert-Equal 'flyout opens closed status window' $true $ui.closeReopen
+    Assert-Equal 'tray double-click restores the same minimized window' $true $ui.trayLeftClickRestores
     Assert-Equal 'right click leaves the status window closed' $true $ui.trayRightClickKeepsStatusClosed
     Assert-Equal 'UI user and install-root isolation naming' $true $ui.userRootIsolationNames
     Assert-Equal 'UI launch switch parsing default silent and -ShowWindow active' $true $ui.launchSwitchParsing
@@ -1361,8 +1365,12 @@ public static class CampusTrayWin32Probe {
         Send-IsolatedTrayTestCmd -CmdPath $cmdPathA -CommandName 'CloseWindow'
         $null = Wait-TrayDiagCondition -DiagPath $diagPathA -Predicate { param($d) $d.windowExists -eq $false }
         Send-IsolatedTrayTestCmd -CmdPath $cmdPathA -CommandName 'TrayLeftClick'
+        $dAFlyout = Wait-TrayDiagCondition -DiagPath $diagPathA -Predicate { param($d) $d.flyoutVisible -eq $true }
+        Assert-Equal 'live tray left-click opens quick flyout' $true ($null -ne $dAFlyout -and [bool]$dAFlyout.flyoutVisible)
+        Send-IsolatedTrayTestCmd -CmdPath $cmdPathA -CommandName 'FlyoutOpenMain'
         $dALeftRebuilt = Wait-TrayDiagCondition -DiagPath $diagPathA -Predicate { param($d) $d.windowExists -eq $true -and $d.windowVisible -eq $true }
-        Assert-Equal 'live tray left-click also reopens closed StatusWindow' $true ([bool]$dALeftRebuilt.windowVisible)
+        Assert-Equal 'flyout open-main reopens closed StatusWindow' $true ([bool]$dALeftRebuilt.windowVisible)
+        Assert-Equal 'flyout open-main hides flyout' $false ([bool]$dALeftRebuilt.flyoutVisible)
 
         Assert-Equal 'Tray A triggered zero auth-record writes' $false ([IO.File]::Exists((Join-Path $liveRootA 'auth-record.json')))
         Assert-Equal 'Tray A triggered zero command.json writes' $false ([IO.File]::Exists((Join-Path $liveRootA 'command.json')))
@@ -2433,7 +2441,7 @@ try {
             # =========================================================================
             $mockUninstReg = ([IO.File]::ReadAllText((Join-Path $s3MockDir 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).AHUCampusHelper
             Assert-Equal 'Windows Installed Apps entry owned by migrated custom root' $true (Test-CampusUninstallRegistryOwned -Entry $mockUninstReg -RootPath $migTargetRoot)
-            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.19' '1.0.19' ([string]$mockUninstReg.DisplayVersion)
+            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.20' '1.0.20' ([string]$mockUninstReg.DisplayVersion)
             Assert-Equal 'Windows Installed Apps InstallLocation exact' $migTargetRoot ([string]$mockUninstReg.InstallLocation)
             Assert-Equal 'Windows Installed Apps DisplayIcon points to CampusTray.exe,0' ((Join-Path $migTargetRoot 'Tray\CampusTray.exe') + ',0') ([string]$mockUninstReg.DisplayIcon)
 

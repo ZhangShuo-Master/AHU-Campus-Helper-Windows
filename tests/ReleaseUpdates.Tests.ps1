@@ -17,7 +17,7 @@ try {
     Copy-Item -LiteralPath $core -Destination $dir
     $refs = @('WindowsBase','PresentationCore','PresentationFramework','System.Xaml','System.Management.Automation') |
         ForEach-Object { '/r:' + ([Reflection.Assembly]::LoadWithPartialName($_)).Location }
-    $sources = @('CampusTray.cs','ActivityWindow.cs','ReleaseUpdates.cs','ReleasePackage.cs') | ForEach-Object { Join-Path $src ('Tray\' + $_) }
+    $sources = @('ThemeSystem.cs','TrayFlyout.cs','AppPages.cs','CampusTray.cs','ActivityWindow.cs','ReleaseUpdates.cs','ReleasePackage.cs') | ForEach-Object { Join-Path $src ('Tray\' + $_) }
     $sources += Join-Path $PSScriptRoot 'fixtures\ReleaseUpdatesTests.cs'
     $sources += Join-Path $PSScriptRoot 'fixtures\ReleaseDownloadsTests.cs'
     $exe = Join-Path $dir 'Tests.exe'

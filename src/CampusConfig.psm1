@@ -135,6 +135,7 @@ function New-DefaultCampusConfig {
             showNotifications = $true
             checkForUpdates = $true
             uiRefreshIntervalSeconds = 5
+            themeMode = 'system'
         }
         Logging = [pscustomobject]@{ retentionDays = 14; maxFileSizeMb = 5 }
     }
@@ -247,6 +248,13 @@ function Get-CampusConfig {
                     throw 'Invalid app field: uiRefreshIntervalSeconds'
                 }
                 $app.uiRefreshIntervalSeconds = [int]$raw.app.uiRefreshIntervalSeconds
+            }
+            if ($null -ne $raw.app.PSObject.Properties['themeMode']) {
+                $themeVal = $raw.app.themeMode
+                if ($themeVal -isnot [string] -or $themeVal -notin @('system', 'light', 'dark')) {
+                    throw 'Invalid app field: themeMode'
+                }
+                $app.themeMode = [string]$themeVal
             }
         }
         $logging = New-DefaultCampusConfig | ForEach-Object { $_.Logging }

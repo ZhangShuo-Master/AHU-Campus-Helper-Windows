@@ -672,13 +672,13 @@ function Start-CampusWorker {
                     else {
                         Write-CampusActivity $journal Command $command.action Manual
                         switch ($command.action) {
-                            'Pause' { $automaticPaused = $true; $state.automaticPaused = $true; $commandOutcome = 'Paused' }
+                            'Pause' { $automaticPaused = $true; $state.automaticPaused = $true; $state.paused = $true; $commandOutcome = 'Paused' }
                             'Resume' {
                                 $resume = Clear-CampusAuthenticationPause -RecordPath $RecordPath -LockWaitSeconds 5
                                 if ($resume.Outcome -in @('Resumed', 'NotPaused')) {
                                     $resumeSnapshot = Get-CampusAuthenticationSnapshot -RecordPath $RecordPath
                                     if ($resumeSnapshot.Paused) { $commandOutcome = 'ResumeFailed' }
-                                    else { $automaticPaused = $false; $state.automaticPaused = $false; $commandOutcome = 'Resumed' }
+                                    else { $automaticPaused = $false; $state.automaticPaused = $false; $state.paused = $false; $commandOutcome = 'Resumed' }
                                 } else { $commandOutcome = $resume.Outcome }
                             }
                             'Stop' { $commandOutcome = 'Stopped'; $stopped = $true }
