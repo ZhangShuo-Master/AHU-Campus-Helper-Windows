@@ -454,7 +454,7 @@ namespace AHU.CampusNetwork.Tray
                 try
                 {
                     PopulateResources(live[i].Resources);
-                    ApplyDwmAttributes(live[i], IsDark, live[i].WindowStyle == WindowStyle.None);
+                    ApplyDwmAttributes(live[i], IsDark, !live[i].AllowsTransparency && live[i].WindowStyle == WindowStyle.None);
                 }
                 catch { }
             }
@@ -465,8 +465,20 @@ namespace AHU.CampusNetwork.Tray
             if (window == null) return;
             try
             {
+                // Never ask Windows 11 DWM to round a WPF AllowsTransparency=True layered window,
+                // otherwise DWM draws a ghost rounded border around the outer transparent shadow margin.
+                if (window.AllowsTransparency) return;
                 IntPtr hwnd = new WindowInteropHelper(window).Handle;
-                if (hwnd == IntPtr.Zero) return;
+                ApplyDwmAttributesToHandle(hwnd, dark, roundCorners);
+            }
+            catch { }
+        }
+
+        internal static void ApplyDwmAttributesToHandle(IntPtr hwnd, bool dark, bool roundCorners)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
                 int darkVal = dark ? 1 : 0;
                 int hr = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkVal, sizeof(int));
                 if (hr != 0)

@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [ValidatePattern('\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z')]
-    [string]$Version = '1.0.20',
+    [string]$Version = '1.0.21',
     [string]$OutputDirectory = '',
     [Security.Cryptography.X509Certificates.X509Certificate2]$SigningCertificate
 )

@@ -60,7 +60,7 @@ namespace AHU.CampusNetwork.Tray
             ResizeMode = ResizeMode.NoResize;
             ShowActivated = true;
 
-            ThemeSystem.RegisterWindow(this, true);
+            ThemeSystem.RegisterWindow(this, false);
             Background = Brushes.Transparent;
 
             var cardContent = new StackPanel();
@@ -161,7 +161,7 @@ namespace AHU.CampusNetwork.Tray
             // 3. Compact Meta Card
             var metaStack = new StackPanel();
             accountValueText = AddMetaRow(metaStack, "默认账号", "未设置", true);
-            presetValueText = AddMetaRow(metaStack, "检测策略", "均衡（30s / 180s）", false);
+            presetValueText = AddMetaRow(metaStack, "检测策略", "均衡 (30s / 180s)", false);
             wifiValueText = AddMetaRow(metaStack, "校园 Wi-Fi", "空闲", false);
             cardContent.Children.Add(ThemeSystem.CreateSubtleBox(metaStack, new Thickness(11, 8, 11, 8), new Thickness(0, 0, 0, 12), 8));
 
@@ -212,7 +212,7 @@ namespace AHU.CampusNetwork.Tray
             exitBtn.Click += (s, e) =>
             {
                 HideFlyout();
-                Program.RequestExitApplication(false);
+                Program.RequestExitApplication(true);
             };
 
             rightLinks.Children.Add(toggleDaemonBtn);
@@ -230,8 +230,8 @@ namespace AHU.CampusNetwork.Tray
                 CornerRadius = new CornerRadius(12),
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(15, 14, 15, 12),
-                Margin = new Thickness(10),
-                Effect = ThemeSystem.CreateSoftShadow(18, 5, 0.18),
+                Margin = new Thickness(12),
+                Effect = ThemeSystem.CreateSoftShadow(16, 4, 0.16),
                 Child = cardContent
             };
             shellBorder.SetResourceReference(Border.BackgroundProperty, "Brush.CardBg");
@@ -378,13 +378,18 @@ namespace AHU.CampusNetwork.Tray
                     string preset = IntervalsWindow.FormatPresetLabel(IntervalsWindow.ResolvePresetFromWorker(w));
                     int campusSec = IntervalsWindow.ReadIntOrDefault(w, "checkIntervalSeconds", 30);
                     int internetSec = IntervalsWindow.ReadIntOrDefault(w, "internetCheckSeconds", 180);
-                    presetValueText.Text = preset.Replace("模式", "") + "（" + campusSec + "s / " + internetSec + "s）";
+                    presetValueText.Text = preset.Replace("模式", "") + " (" + campusSec + "s / " + internetSec + "s)";
                 }
             }
         }
 
         internal void ShowNearTray()
         {
+            if (!actionInFlight)
+            {
+                busyBanner.Visibility = Visibility.Collapsed;
+                busyText.Text = "";
+            }
             PositionNearWorkArea();
             if (!IsVisible) Show();
             UpdateLayout();
@@ -409,8 +414,9 @@ namespace AHU.CampusNetwork.Tray
             Rect work = SystemParameters.WorkArea;
             double w = ActualWidth > 20 ? ActualWidth : Width;
             double h = ActualHeight > 20 ? ActualHeight : 280;
-            double left = work.Right - w - 4;
-            double top = work.Bottom - h - 4;
+            // shellBorder has 12px transparent shadow margin around the visible card
+            double left = work.Right - w + 4;
+            double top = work.Bottom - h + 4;
 
             try
             {
@@ -426,9 +432,9 @@ namespace AHU.CampusNetwork.Tray
             }
             catch { }
 
-            if (left + w > work.Right - 4) left = work.Right - w - 4;
-            if (left < work.Left + 4) left = work.Left + 4;
-            if (top < work.Top + 4) top = work.Top + 4;
+            if (left + w > work.Right + 4) left = work.Right - w + 4;
+            if (left < work.Left - 4) left = work.Left - 4;
+            if (top < work.Top - 4) top = work.Top - 4;
 
             Left = left;
             Top = top;

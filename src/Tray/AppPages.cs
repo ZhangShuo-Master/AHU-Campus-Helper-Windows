@@ -1460,7 +1460,31 @@ namespace AHU.CampusNetwork.Tray
             var advHeader = new TextBlock { Text = "高级选项（本地日志保留策略）", FontSize = 13, FontWeight = FontWeights.SemiBold };
             advHeader.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
             advExpander = new Expander { Header = advHeader, IsExpanded = false, Content = advStack };
-            pageStack.Children.Add(ThemeSystem.CreateCard(advExpander, new Thickness(16, 12, 16, 12), new Thickness(0)));
+            pageStack.Children.Add(ThemeSystem.CreateCard(advExpander, new Thickness(16, 12, 16, 12), new Thickness(0, 0, 0, 12)));
+
+            // Card 5: 卸载应用 (safe launch of unified CampusSetup.exe uninstall wizard)
+            var uninstDock = new DockPanel { LastChildFill = true };
+            var uninstBtn = new Button
+            {
+                Content = "打开卸载向导",
+                Style = ThemeSystem.DangerSoftButtonStyle,
+                MinWidth = 112,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(14, 0, 0, 0)
+            };
+            uninstBtn.Click += (s, e) => LaunchUninstallWizard();
+            DockPanel.SetDock(uninstBtn, Dock.Right);
+            uninstDock.Children.Add(uninstBtn);
+
+            var uninstText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var uninstTitle = new TextBlock { Text = "卸载 AHU 校园网助手", FontSize = 13, FontWeight = FontWeights.SemiBold };
+            uninstTitle.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+            uninstText.Children.Add(uninstTitle);
+            var uninstHint = ThemeSystem.CreateHintText("启动安全卸载向导，可核对安装目录并选择彻底移除或保留账号与日志；取消向导不影响当前运行。");
+            uninstHint.Margin = new Thickness(0, 3, 0, 0);
+            uninstText.Children.Add(uninstHint);
+            uninstDock.Children.Add(uninstText);
+            pageStack.Children.Add(ThemeSystem.CreateCard(uninstDock, new Thickness(16, 14, 16, 14), new Thickness(0)));
 
             Content = pageStack;
             ThemeSystem.ThemeChanged += UpdateThemeButtons;
@@ -1673,6 +1697,83 @@ namespace AHU.CampusNetwork.Tray
                     controls[badKey].Focus();
                     controls[badKey].BringIntoView();
                 }
+            }
+        }
+
+        private static string QuoteWin32Arg(string value)
+        {
+            string s = value ?? "";
+            var sb = new System.Text.StringBuilder();
+            sb.Append('"');
+            int backslashes = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '\\')
+                {
+                    backslashes++;
+                }
+                else if (ch == '"')
+                {
+                    sb.Append('\\', backslashes * 2 + 1);
+                    sb.Append('"');
+                    backslashes = 0;
+                }
+                else
+                {
+                    if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
+                    sb.Append(ch);
+                }
+            }
+            if (backslashes > 0) sb.Append('\\', backslashes * 2);
+            sb.Append('"');
+            return sb.ToString();
+        }
+
+        private void LaunchUninstallWizard()
+        {
+            try
+            {
+                string normRoot = String.IsNullOrWhiteSpace(root) ? "" : System.IO.Path.GetFullPath(root).TrimEnd('\\', '/');
+                string setupExe = String.IsNullOrEmpty(normRoot) ? "" : System.IO.Path.Combine(normRoot, "CampusSetup.exe");
+                if (!String.IsNullOrEmpty(setupExe) && File.Exists(setupExe) &&
+                    (File.GetAttributes(setupExe) & FileAttributes.ReparsePoint) == 0)
+                {
+                    var psi = new ProcessStartInfo(setupExe, "-Uninstall -InstallRoot " + QuoteWin32Arg(normRoot));
+                    psi.UseShellExecute = false;
+                    psi.WorkingDirectory = Environment.SystemDirectory;
+                    if (!String.IsNullOrWhiteSpace(Program.CleanPsModulePath))
+                        psi.EnvironmentVariables["PSModulePath"] = Program.CleanPsModulePath;
+                    Process.Start(psi);
+                    if (notifyToast != null) notifyToast("已启动安全卸载向导，请在向导窗口中核对并确认");
+                    return;
+                }
+
+                string uninstallCmd = String.IsNullOrEmpty(normRoot) ? "" : System.IO.Path.Combine(normRoot, "卸载.cmd");
+                if (!String.IsNullOrEmpty(uninstallCmd) && File.Exists(uninstallCmd) &&
+                    (File.GetAttributes(uninstallCmd) & FileAttributes.ReparsePoint) == 0)
+                {
+                    var psi = new ProcessStartInfo(uninstallCmd);
+                    psi.UseShellExecute = true;
+                    psi.WorkingDirectory = Environment.SystemDirectory;
+                    Process.Start(psi);
+                    if (notifyToast != null) notifyToast("已启动卸载程序");
+                    return;
+                }
+
+                MessageBox.Show(
+                    "当前目录未检测到独立卸载程序（CampusSetup.exe 或 卸载.cmd）。\n\n可通过 Windows“设置 → 应用 → 已安装的应用”或开始菜单中的“卸载 AHU 校园网助手”完成卸载。",
+                    "卸载 AHU 校园网助手",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "启动安全卸载向导失败：" + ex.Message + "\n\n你也可以在 Windows“已安装的应用”或开始菜单“卸载 AHU 校园网助手”中执行卸载。",
+                    "卸载 AHU 校园网助手",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
             }
         }
     }

@@ -474,24 +474,21 @@ namespace AHU.CampusNetwork.Tray
                             }
                         }
                     }
-                    bool menuOrderOk = topLabels.Count >= 9 &&
-                        topLabels[0] == "打开校园网助手" &&
+                    bool menuOrderOk = topLabels.Count == 11 &&
+                        topLabels[0] == "打开主界面" &&
                         topLabels[1] == "检测校园网" &&
                         topLabels[2] == "登录校园网" &&
                         topLabels[3] == "重试校园 Wi-Fi" &&
-                        topLabels.Contains("账号管理") &&
-                        topLabels.Contains("检测间隔") &&
-                        topLabels.Contains("连接记录") &&
-                        topLabels.Contains("设置") && topLabels.Contains("检查更新") &&
-                        topLabels.IndexOf("账号管理") < topLabels.IndexOf("检测间隔") &&
-                        topLabels.IndexOf("检测间隔") < topLabels.IndexOf("设置") &&
-                        topLabels.Contains("自动连接") &&
-                        topLabels.Any(t => t.Contains("仅关闭界面")) &&
-                        topLabels.Any(t => t.Contains("退出并停止自动连接"));
-                    bool autoSubmenuOk = autoLabels.Contains("暂停自动连接") &&
-                        autoLabels.Contains("继续自动连接") &&
-                        autoLabels.Contains("启动后台自动连接") &&
-                        autoLabels.Contains("停止后台自动连接");
+                        (topLabels[4] == "暂停自动连接" || topLabels[4] == "继续自动连接" || topLabels[4] == "启动自动连接") &&
+                        topLabels[5] == "账号管理" &&
+                        topLabels[6] == "连接记录" &&
+                        topLabels[7] == "检测频率" &&
+                        topLabels[8] == "应用设置" &&
+                        topLabels[9] == "检查更新" &&
+                        topLabels[10] == "退出" &&
+                        !topLabels.Any(t => t.Contains("仅关闭界面")) &&
+                        !topLabels.Any(t => t.Contains("退出并停止"));
+                    bool autoSubmenuOk = autoLabels.Count == 0;
                     bool menuNoWorkerJargon = !topLabels.Concat(autoLabels).Any(t => t.IndexOf("Worker", StringComparison.OrdinalIgnoreCase) >= 0);
                     results["trayMenuOrderAndGrouping"] = menuOrderOk && autoSubmenuOk;
                     results["trayMenuNoWorkerJargon"] = menuNoWorkerJargon;
@@ -1806,36 +1803,165 @@ namespace AHU.CampusNetwork.Tray
             return summary;
         }
 
+        private sealed class FluentTrayMenuRenderer : WinForms.ToolStripRenderer
+        {
+            private static System.Drawing.Drawing2D.GraphicsPath BuildRoundRect(System.Drawing.Rectangle r, int radius)
+            {
+                var path = new System.Drawing.Drawing2D.GraphicsPath();
+                int d = radius * 2;
+                path.AddArc(r.X, r.Y, d, d, 180, 90);
+                path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                path.CloseFigure();
+                return path;
+            }
+
+            protected override void OnRenderToolStripBackground(WinForms.ToolStripRenderEventArgs e)
+            {
+                bool dark = ThemeSystem.IsDark;
+                var bg = dark ? System.Drawing.Color.FromArgb(0x1E, 0x24, 0x30) : System.Drawing.Color.FromArgb(0xFF, 0xFF, 0xFF);
+                using (var br = new System.Drawing.SolidBrush(bg))
+                    e.Graphics.FillRectangle(br, e.AffectedBounds);
+            }
+
+            protected override void OnRenderToolStripBorder(WinForms.ToolStripRenderEventArgs e)
+            {
+                bool dark = ThemeSystem.IsDark;
+                var border = dark ? System.Drawing.Color.FromArgb(0x3B, 0x46, 0x5C) : System.Drawing.Color.FromArgb(0xCB, 0xD5, 0xE1);
+                var rect = new System.Drawing.Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+                using (var pen = new System.Drawing.Pen(border, 1f))
+                    e.Graphics.DrawRectangle(pen, rect);
+            }
+
+            protected override void OnRenderMenuItemBackground(WinForms.ToolStripItemRenderEventArgs e)
+            {
+                bool dark = ThemeSystem.IsDark;
+                if (!e.Item.Selected || !e.Item.Enabled) return;
+                bool isDanger = String.Equals(e.Item.Tag as string, "danger", StringComparison.Ordinal);
+                System.Drawing.Color hoverBg = isDanger
+                    ? (dark ? System.Drawing.Color.FromArgb(0x3E, 0x20, 0x26) : System.Drawing.Color.FromArgb(0xFE, 0xEC, 0xEC))
+                    : (dark ? System.Drawing.Color.FromArgb(0x2B, 0x35, 0x48) : System.Drawing.Color.FromArgb(0xEE, 0xF4, 0xFB));
+                var rect = new System.Drawing.Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+                var oldSmooth = e.Graphics.SmoothingMode;
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                try
+                {
+                    using (var path = BuildRoundRect(rect, 5))
+                    using (var br = new System.Drawing.SolidBrush(hoverBg))
+                        e.Graphics.FillPath(br, path);
+                }
+                finally { e.Graphics.SmoothingMode = oldSmooth; }
+            }
+
+            protected override void OnRenderItemText(WinForms.ToolStripItemTextRenderEventArgs e)
+            {
+                bool dark = ThemeSystem.IsDark;
+                bool isDanger = String.Equals(e.Item.Tag as string, "danger", StringComparison.Ordinal);
+                if (!e.Item.Enabled)
+                    e.TextColor = dark ? System.Drawing.Color.FromArgb(0x64, 0x74, 0x8B) : System.Drawing.Color.FromArgb(0x94, 0xA3, 0xB8);
+                else if (isDanger && e.Item.Selected)
+                    e.TextColor = dark ? System.Drawing.Color.FromArgb(0xFC, 0xA5, 0xA5) : System.Drawing.Color.FromArgb(0xB4, 0x23, 0x18);
+                else
+                    e.TextColor = dark ? System.Drawing.Color.FromArgb(0xF1, 0xF5, 0xF9) : System.Drawing.Color.FromArgb(0x18, 0x20, 0x2C);
+                base.OnRenderItemText(e);
+            }
+
+            protected override void OnRenderSeparator(WinForms.ToolStripSeparatorRenderEventArgs e)
+            {
+                bool dark = ThemeSystem.IsDark;
+                var lineColor = dark ? System.Drawing.Color.FromArgb(0x2C, 0x34, 0x45) : System.Drawing.Color.FromArgb(0xE5, 0xEA, 0xF1);
+                int y = e.Item.Height / 2;
+                using (var pen = new System.Drawing.Pen(lineColor, 1f))
+                    e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
+            }
+        }
+
+        private static string ResolveCurrentAutoConnectActionKind()
+        {
+            try
+            {
+                if (String.IsNullOrWhiteSpace(statePath) || !File.Exists(statePath))
+                    return "StartWorker";
+                var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadTextShared(statePath));
+                var cred = ReadSavedCredentialSummary(root);
+                var config = TryReadConfigDictionary();
+                var vm = BuildStatusViewModel(state, true, true, cred, config, "", root);
+                return vm != null && !String.IsNullOrEmpty(vm.AutoConnectActionKind) ? vm.AutoConnectActionKind : "StartWorker";
+            }
+            catch
+            {
+                return "StartWorker";
+            }
+        }
+
         internal static WinForms.ContextMenuStrip BuildTrayMenu()
         {
             var menu = new WinForms.ContextMenuStrip();
+            menu.ShowImageMargin = false;
+            menu.ShowCheckMargin = false;
+            menu.DropShadowEnabled = true;
+            menu.Padding = new WinForms.Padding(3, 5, 3, 5);
+            menu.Font = new System.Drawing.Font("Microsoft YaHei UI", 9.5f, System.Drawing.FontStyle.Regular);
+            menu.Renderer = new FluentTrayMenuRenderer();
 
-            var openItem = new WinForms.ToolStripMenuItem("打开校园网助手", null, (s, e) => ShowStatusPage("overview"));
-            openItem.Font = new System.Drawing.Font(openItem.Font, System.Drawing.FontStyle.Bold);
-            menu.Items.Add(openItem);
-            menu.Items.Add("检测校园网", null, (s, e) => SendCommandWithFeedback("Detect"));
-            menu.Items.Add("登录校园网", null, (s, e) => SendCommandWithFeedback("Authenticate"));
-            menu.Items.Add("重试校园 Wi-Fi", null, (s, e) => SendCommandWithFeedback("ReconnectWifi"));
+            Func<string, bool, string, EventHandler, WinForms.ToolStripMenuItem> makeItem = (text, bold, tag, onClick) =>
+            {
+                var mi = new WinForms.ToolStripMenuItem(text, null, onClick);
+                mi.Padding = new WinForms.Padding(8, 5, 16, 5);
+                mi.Tag = tag;
+                if (bold) mi.Font = new System.Drawing.Font("Microsoft YaHei UI", 9.5f, System.Drawing.FontStyle.Bold);
+                return mi;
+            };
 
-            menu.Items.Add(new WinForms.ToolStripSeparator());
-            menu.Items.Add("账号管理", null, (s, e) => ShowStatusPage("accounts"));
-            menu.Items.Add("检测间隔", null, (s, e) => ShowStatusPage("intervals"));
-            menu.Items.Add("设置", null, (s, e) => ShowStatusPage("settings"));
-            menu.Items.Add("检查更新", null, (s, e) => ShowStatusPage("updates"));
-            menu.Items.Add("连接记录", null, (s, e) => ShowStatusPage("activity"));
-
-            menu.Items.Add(new WinForms.ToolStripSeparator());
-            var autoMenu = new WinForms.ToolStripMenuItem("自动连接");
-            autoMenu.DropDownItems.Add("暂停自动连接", null, (s, e) => SendCommandWithFeedback("Pause"));
-            autoMenu.DropDownItems.Add("继续自动连接", null, (s, e) => SendCommandWithFeedback("Resume"));
-            autoMenu.DropDownItems.Add(new WinForms.ToolStripSeparator());
-            autoMenu.DropDownItems.Add("启动后台自动连接", null, (s, e) => StartWorkerInteractive());
-            autoMenu.DropDownItems.Add("停止后台自动连接", null, (s, e) => { RequestStopWorker(false); Refresh(); });
-            menu.Items.Add(autoMenu);
+            menu.Items.Add(makeItem("打开主界面", true, null, (s, e) => ShowStatusPage("overview")));
 
             menu.Items.Add(new WinForms.ToolStripSeparator());
-            menu.Items.Add("仅关闭界面（保留后台自动连接）", null, (s, e) => RequestExitApplication(false));
-            menu.Items.Add("退出并停止自动连接", null, (s, e) => RequestExitApplication(true));
+            menu.Items.Add(makeItem("检测校园网", false, null, (s, e) => SendCommandWithFeedback("Detect")));
+            menu.Items.Add(makeItem("登录校园网", false, null, (s, e) => SendCommandWithFeedback("Authenticate")));
+            menu.Items.Add(makeItem("重试校园 Wi-Fi", false, null, (s, e) => SendCommandWithFeedback("ReconnectWifi")));
+
+            menu.Items.Add(new WinForms.ToolStripSeparator());
+            string autoActionKind = ResolveCurrentAutoConnectActionKind();
+            WinForms.ToolStripMenuItem autoToggleItem = null;
+            Action syncAutoItem = () =>
+            {
+                autoActionKind = ResolveCurrentAutoConnectActionKind();
+                if (autoToggleItem == null) return;
+                if (autoActionKind == "Pause") autoToggleItem.Text = "暂停自动连接";
+                else if (autoActionKind == "Resume") autoToggleItem.Text = "继续自动连接";
+                else autoToggleItem.Text = "启动自动连接";
+            };
+            autoToggleItem = makeItem("暂停自动连接", false, null, (s, e) =>
+            {
+                if (autoActionKind == "Pause") SendCommandWithFeedback("Pause");
+                else if (autoActionKind == "Resume") SendCommandWithFeedback("Resume");
+                else { StartWorkerInteractive(); Refresh(); }
+            });
+            syncAutoItem();
+            menu.Items.Add(autoToggleItem);
+
+            menu.Items.Add(new WinForms.ToolStripSeparator());
+            menu.Items.Add(makeItem("账号管理", false, null, (s, e) => ShowStatusPage("accounts")));
+            menu.Items.Add(makeItem("连接记录", false, null, (s, e) => ShowStatusPage("activity")));
+            menu.Items.Add(makeItem("检测频率", false, null, (s, e) => ShowStatusPage("intervals")));
+            menu.Items.Add(makeItem("应用设置", false, null, (s, e) => ShowStatusPage("settings")));
+            menu.Items.Add(makeItem("检查更新", false, null, (s, e) => ShowStatusPage("updates")));
+
+            menu.Items.Add(new WinForms.ToolStripSeparator());
+            menu.Items.Add(makeItem("退出", false, "danger", (s, e) => RequestExitApplication(true)));
+
+            menu.HandleCreated += (s, e) =>
+            {
+                ThemeSystem.ApplyDwmAttributesToHandle(menu.Handle, ThemeSystem.IsDark, true);
+            };
+            menu.Opening += (s, e) =>
+            {
+                syncAutoItem();
+                if (menu.IsHandleCreated)
+                    ThemeSystem.ApplyDwmAttributesToHandle(menu.Handle, ThemeSystem.IsDark, true);
+                menu.Invalidate(true);
+            };
 
             return menu;
         }
@@ -2414,7 +2540,15 @@ namespace AHU.CampusNetwork.Tray
             }
         }
 
-        internal static void Refresh() { if (statusWindow != null) RefreshStatus(statusWindow); else MonitorWorkerBackground(); }
+        internal static void Refresh()
+        {
+            if (statusWindow != null) RefreshStatus(statusWindow);
+            else
+            {
+                MonitorWorkerBackground();
+                if (trayFlyout != null && trayFlyout.IsVisible) RefreshFlyoutData(trayFlyout);
+            }
+        }
 
         internal static int GetConfiguredUiRefreshSeconds(Dictionary<string, object> config = null)
         {
@@ -3903,16 +4037,47 @@ namespace AHU.CampusNetwork.Tray
         private static void SendCommandWithFeedback(string action)
         {
             EnterUserInteraction();
-            try
+            ThreadPool.QueueUserWorkItem(_ =>
             {
-                CommandFeedback feedback = ExecuteCommandForFeedback(action, 10000);
-                Refresh();
-                MessageBox.Show(feedback.Message, feedback.Title, MessageBoxButton.OK, feedback.Icon);
-            }
-            finally
-            {
-                LeaveUserInteraction();
-            }
+                CommandFeedback feedback = null;
+                try
+                {
+                    feedback = ExecuteCommandForFeedback(action, 10000);
+                }
+                finally
+                {
+                    Action finish = () =>
+                    {
+                        try
+                        {
+                            Refresh();
+                            if (feedback != null)
+                            {
+                                bool needModal = action == "Authenticate" || feedback.Icon == MessageBoxImage.Warning;
+                                if (needModal)
+                                {
+                                    MessageBox.Show(feedback.Message, feedback.Title, MessageBoxButton.OK, feedback.Icon);
+                                }
+                                else if (statusWindow != null && statusWindow.IsVisible)
+                                {
+                                    statusWindow.ShowToast(feedback.Message.Replace("\n", " "));
+                                }
+                                else if (tray != null && NotificationsEnabled())
+                                {
+                                    ShowStatusBalloon(2800, feedback.Title, feedback.Message.Replace("\n", " "), WinForms.ToolTipIcon.Info);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            LeaveUserInteraction();
+                        }
+                    };
+                    Dispatcher disp = Application.Current != null ? Application.Current.Dispatcher : null;
+                    if (disp != null && !disp.CheckAccess()) disp.BeginInvoke(finish);
+                    else finish();
+                }
+            });
         }
 
         internal static void StartWorkerInteractive()
