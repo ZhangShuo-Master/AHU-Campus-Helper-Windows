@@ -1,97 +1,118 @@
-# AHU 校园网助手 Windows 版
+<h1 align="center">
+  <a href="https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows"><img src="docs/assets/icon.png" alt="AHU 校园网助手" width="56" valign="middle" /></a>&nbsp; AHU 校园网助手
+</h1>
 
-面向 Windows 10/11、当前用户、固定 Dr.COM Portal 的 PowerShell 5.1 / .NET Framework 4.8 项目。包含开机一次认证、无界面 Worker、WPF 托盘、辅助 WLAN 重连、隔离安装升级与诊断。生产端点固定为 `172.16.253.3`，不能通过配置替换。
+<p align="center">
+  <a href="https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest"><img src="https://img.shields.io/github/v/release/ZhangShuo-Master/AHU-Campus-Helper-Windows?style=flat&amp;label=Release&amp;color=0067C0" alt="Latest Release" /></a>
+  <a href="https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases"><img src="https://img.shields.io/github/downloads/ZhangShuo-Master/AHU-Campus-Helper-Windows/total?style=flat&amp;label=Downloads&amp;color=0067C0" alt="Total Downloads" /></a>
+  <a href="https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows"><img src="https://img.shields.io/github/stars/ZhangShuo-Master/AHU-Campus-Helper-Windows?style=flat&amp;label=%E2%98%85&amp;color=0067C0" alt="GitHub Stars" /></a>
+  <img src="https://img.shields.io/badge/Windows%2010%20%7C%2011-0067C0?style=flat" alt="Windows 10 / 11" />
+</p>
 
-## 下载安装
+<h2 align="center">装上就忘掉校园网登录页</h2>
 
-1. **下载正式离线安装包**：打开官方最新发布页 **<https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest>**，在页面下方的 **Assets** 中点击下载 **`AHU-Campus-Helper-Windows-v<版本号>.zip`**（可同时下载同名 `.sha256` 校验文件）。
-   > **请勿下错源码包**：**不要**点击仓库首页右上角绿色的 `<> Code -> Download ZIP`，也**不要**下载 Release 页面底部的 `Source code (zip)` / `Source code (tar.gz)`。源码压缩包内没有已编译好的 Windows 程序文件，无法直接安装。
-2. **完整解压后通过图形向导安装或升级**：先将下载的 `AHU-Campus-Helper-Windows-v*.zip` **完整解压**到本地普通文件夹（请勿直接在压缩包预览窗口中双击运行），再双击解压目录中的 `安装.cmd`，即可打开中文 **WPF 安装与升级向导**（显示当前版本、父目录浏览与实际安装路径预览、快捷方式与启动选项、实时进度、错误恢复与完成页）：
-   - **自选安装路径（支持 D 盘、中文、空格与感叹号等合法字符）**：新装时可选择任意本地可写父目录（如 `D:\Apps`），向导会自动创建专属子目录 `AHU-Campus-Helper-Windows`（若所选目录已为 `AHU-Campus-Helper-Windows` 不会重复嵌套），将程序依赖、配置、DPAPI 加密凭据、临时认证缓存（`cache\`）、归属清单与升级备份同根存放，不修改父目录权限，不接管非空无关目录，也不在 C 盘暗留另一套程序。向导与命令行统一按组件、升级备份及临时文件实际开销前置校验 Windows 260 字符路径上限（新装及迁移目标根路径 `<= 189` 字符，兼容已有更长旧根目录原地升级或迁出，不修改系统长路径策略；超限时在停机或写入前给出中文说明）。升级备份仅复制经确认的受管文件与必要用户数据，不扫描个人子目录，逐层拦截符号链接与目录联接。
-   - **自动识别现有安装、原地升级与安全迁移**：向导会自动识别已注册的自选安装位置或旧默认 `%LOCALAPPDATA%\AHUCampusHelper`（保留更早 `%LOCALAPPDATA%\CampusAutoLogin` 需显式勾选确认后才迁移的边界）。同目录原地升级默认保留原路径与原选项；选择迁移到新位置时，会先展示“原位置 -> 目标位置”，严格核验归属、按“托盘 -> 后台服务 -> 认证辅助程序”顺序停机、暂存并校验 DPAPI 多账号/默认账号、加密 Wi-Fi 配置、设置、认证账本与必要日志（排除陈旧 `command.json` 运行指令），全部校验通过后再切换计划任务、自启项与快捷方式并仅按确认归属清理旧目录程序文件（保留个人文件，中途取消或失败自动无损回滚）。
-3. **快捷方式、主窗口与 Windows 应用管理卸载入口**：正式安装默认勾选创建桌面快捷方式，自动添加当前用户开始菜单入口“AHU 校园网助手”与“卸载 AHU 校园网助手”，并在当前用户 Windows **“设置 -> 应用 -> 已安装的应用”** 中注册版本、图标、安装位置与标准卸载入口（自选安装目录同样可正确卸载自身，无法确认归属的系统入口会安全保留并明确告知）。双击桌面或开始菜单中的“AHU 校园网助手”：首次启动即显示主窗口并驻留系统托盘；再次打开会直接唤起同一用户与同一安装目录下的现有托盘主窗口（支持隐藏唤起、关闭后重建、最小化恢复与前台激活，无重复托盘或后台进程，不触发额外登录）。开机自启动（`Run` 项）与普通静默启动路径仍保持静默驻留托盘。首次使用时，在“账号管理”中保存校园网账号和密码。
+<p align="center">
+  专为安徽大学（AHU）Windows 10/11 打造的轻量原生校园网自动连接助手。<br />
+  开机自动认证、断网与休眠唤醒自动重连、校园 Wi-Fi 辅助恢复、多账号加密管理、应用内一键更新——免管理员权限，静默驻留系统托盘。
+</p>
 
-### 安全卸载与数据清理
+<h3 align="center">
+  <a href="https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest"><ins>下载最新版本</ins></a>
+  &nbsp;·&nbsp;
+  <a href="#安装与升级"><ins>安装指南</ins></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/issues"><ins>反馈问题 →</ins></a>
+</h3>
 
-1. **统一的安全卸载入口**（五种入口共用同一套归属核验与前置安全卸载引擎）：
-   - Windows **“设置 -> 应用 -> 已安装的应用”** 中找到“AHU 校园网助手”点击“卸载”；
-   - 开始菜单点击 **“卸载 AHU 校园网助手”**；
-   - 双击已安装目录中的 **`卸载.cmd`** 或 **`CampusSetup.exe`**；
-   - 在完整解压后的正式发布包中运行 **`卸载.cmd`** 或 **`scripts\CampusSetup.exe -Uninstall`**；
-   - 静默或终端脚本执行 **`Uninstall-Release.ps1`**（或开发模块 `Uninstall-CampusAutoLogin`）。
-2. **中文图形卸载向导（默认完整移除，可选保留账号/设置与日志）**：
-   - 交互卸载会打开中文 **WPF 安全卸载向导**，清晰显示实际目标路径、归属确认状态、删除范围明细、可选保留项、升级备份敏感信息处理、取消按钮、显式确认勾选框、实时进度、失败原地重试与完成页残留原因说明。
-   - **默认“完整彻底卸载”**：清理经确认归属的 DPAPI 加密账号（`credential.xml`）、加密 Wi-Fi 配置副本（`wifi-target.bin`）、配置文件（`config.json`）、诊断与连接日志（`campus-*.log*`）、运行状态/心跳/命令/认证账本、标准与紧凑升级回滚备份（`campus-backup-*`）、程序专属缓存与同根 WebView2 用户数据（`cache\w-*`）、原子写入临时文件、全部程序与私有依赖、卸载器自身，以及本实例当前用户计划任务、`Run` 自启项、应用卸载注册项与桌面/开始菜单快捷方式；确认归属且目录为空时自动移除专属安装根目录（绝不清空或修改父目录）。
-   - **可选“保留账号/设置”及“保留日志”**：切换到保留模式时，当前目录下的 `credential.xml`、`wifi-target.bin`、`config.json`（及按需勾选的日志）会原样保留且绝不会被间接连带删除，便于日后重装直接沿用；同时**所有升级备份目录（`campus-backup-*`）内的历史密码与旧凭据副本仍会被强制清除**，杜绝旧备份残留密码（若备份目录内混有用户手工放入的个人文件，仅清除受管备份文件并保留个人文件）。
-3. **前置停机占检与零误删安全边界**：
-   - 删除任何文件或系统入口前先完成只读预检，按“托盘 -> Worker -> CampusPortal -> 同根 `cache\` WebView2 子进程”顺序停止本实例进程，并逐一预检全部待删文件句柄锁与删除权限；若遇高权限进程、外部占用或权限不足，会在**尚未删除任何文件、未破坏卸载重试入口**前以中文明确告知处理方式，支持就地点击“返回并重试”，绝不删一半或误报成功。
-   - 绝不通过清空父目录、整树递归删除安装根、泛匹配文件名或盲信 `install-manifest.json` 卸载：清单受完整性 SHA-256 与内置受控相对路径白名单双重约束（清单被篡改时自动拒绝盲信并按内置白名单与独立特征核验），逐层拦截路径越界、根/中间/叶节点符号链接与目录联接；其他 Windows 用户、其他安装实例、同名不同目标系统入口、Windows 系统已保存的 Wi-Fi 配置，以及用户放入的个人文件、伪装成备份/缓存/日志的无关文件一律保留并在结果中说明原因。兼容重复幂等执行、并发互斥、中文/空格/感叹号路径及既有长路径（`<= 223` 字符）安全卸载。
+---
 
-### AI Agent 协助安装与卸载规范（Agent Installation & Uninstall Guide）
+## 核心特性
 
-当用户委托 AI Agent 协助获取、准备安装或安全卸载本项目时，Agent 必须严格遵守以下规范：
+<table>
+<tr>
+<td width="50%" valign="top">
 
-1. **仅获取官方最新非预发布正式版**：仅查询官方仓库 `ZhangShuo-Master/AHU-Campus-Helper-Windows`（发布页 `https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest` 或接口 `https://api.github.com/repos/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest`），必须核验 `draft == false`、`prerelease == false` 且 `tag_name` 符合 `^v(\d+\.\d+\.\d+)$`；严禁使用分支源码归档（`Code -> Download ZIP`、`zipball_url`、`tarball_url`）或 `Source code` 压缩包。
-2. **精确匹配同版附件与 SHA-256 校验**：在同一次正式发布的 `assets` 中同时定位精确同版本的 `AHU-Campus-Helper-Windows-v<版本>.zip` 与 `AHU-Campus-Helper-Windows-v<版本>.zip.sha256`（确认下载地址属于官方仓库 `releases/download/v<版本>/`）；本地使用 `Get-FileHash -Algorithm SHA256` 计算 `.zip` 哈希并与 `.sha256` 文件中的 64 位十六进制摘要严格比对，完整解压后确认存在 `安装.cmd`、`卸载.cmd`、`scripts\Install-Release.ps1`、`scripts\Uninstall-Release.ps1`、`scripts\CampusSetup.exe` 及完整 `payload\`。**任何校验不匹配或文件缺失必须立即停止并报告，验证成功才允许进入安装准备**。
-3. **不盲运行下载内容、不替用户静默改机、严禁手工暴力删目录**：
-   - 严禁通过管道直接执行远程脚本（如 `iwr ... | iex`），也不得未经用户明确确认直接替用户执行安装或卸载；升级或迁移时**严禁事先手工删除原目录、`credential.xml`、`config.json` 或 `wifi-target.bin`**。
-   - 协助用户卸载时，**严禁使用 `Remove-Item -Recurse -Force`、`rmdir /s /q` 或通配符手工删除安装目录、父目录、计划任务或注册表**，必须通过正式卸载入口（`<安装目录>\Uninstall-Release.ps1`、`<发布包>\scripts\Uninstall-Release.ps1` 或图形向导 `CampusSetup.exe -Uninstall`）执行归属核验卸载，且事先向用户确认选择“完整彻底卸载”还是“保留账号/设置与日志”。
-4. **稳定的命令行参数与退出码**（`scripts\Install-Release.ps1` 与 `scripts\Uninstall-Release.ps1`）：
-   - **安装参数**：`-Wizard`（启动 WPF 安装向导）、`-NoWizard`（终端交互）、`-Quiet`（静默执行）、`-ParentDirectory <父目录>`（自动解析 `<父目录>\AHU-Campus-Helper-Windows` 专属子目录且不重复嵌套）、`-InstallRoot <目录>`、`-MigrateFrom <原目录>`、`-NoUninstallEntry`（显式跳过写入 Windows 应用注册项）、`-OneClickUpgrade` / `-UpgradeTarget <原目录>` / `-PreserveExistingSystemEntries`（一键原地升级并严格保留原目录与已启用系统入口，强制防降级与源码目录拦截）。
-   - **卸载参数**：`-Wizard`（启动中文 WPF 安全卸载向导，默认选中“完整彻底卸载”含清理日志，可切换保留模式）、`-NoWizard`（终端交互：第一问支持 `Y` 卸载 / `K` 保留账号与设置 / `N` 取消；第二问 `[y/N]` 默认 `N` 保留日志，与静默兼容语义一致；保留日志卸载后支持向同一目录直接安全重装并沿用日志）、`-Quiet`（静默卸载；为兼容既有脚本默认保留日志，传 `-RemoveLogs` 同步清日志）、`-Complete`（静默或脚本模式下一键完整彻底移除，含凭据、Wi-Fi 副本、配置、日志、缓存、备份及归属系统入口）、`-KeepAccountAndSettings`（保留当前 `credential.xml`、`wifi-target.bin`、`config.json`，但仍清除升级备份内旧凭据副本）、`-KeepLogs` / `-RemoveLogs`、`-RemoveTask`、`-NoShortcuts`（显式跳过清理快捷方式）、`-NoUninstallEntry`（显式保留本实例应用卸载注册项；未传时默认按归属清理）。
-   - **退出码**：`0`=成功或用户主动取消；`10`=`SOURCE_TREE_DETECTED`（误在源码目录/源码包运行）；`11`=`INCOMPLETE_RELEASE_PACKAGE`（未完整解压或组件缺失）；`12`=`OWNERSHIP_CONFLICT` / `INVALID_PARAMETER_OR_CONFLICT`（路径超长/受保护/交叠、参数互斥冲突、目录无本程序归属或非空无关目录、同名系统入口归属冲突）；`13`=`PROCESS_OR_FILE_IN_USE` / `INSTALL_CONCURRENT_BUSY`（进程未退出、待删/待写文件被锁定占用或另一安装卸载正在运行）；`14`=`ACCESS_DENIED_OR_ELEVATED`（管理员/高权限进程拒绝访问、重解析点/目录联接拦截或缺少写删权限）；`15`=`PREREQUISITE_OR_CREDENTIAL_ERROR`（环境不满足、磁盘空间不足或既有凭据无法由当前用户解密）；`1`=`INSTALL_FAILED` / `UNINSTALL_FAILED`。
+### 断网与唤醒自动重连
 
-## 软件更新
+开机、睡眠唤醒或校园网掉线后自动检测并完成网页认证。仅在确认未认证且无法访问公共互联网时提交登录；密码被拒时自动暂停，避免反复试错。
 
-在托盘右键菜单或“设置 → 启动与通知”选择“检查更新”，可查看最新正式版和更新说明。所有下载和升级动作均仅在您明确确认后才会开始，不会静默无人值守自动安装，也不需要管理员提权。
+</td>
+<td width="50%" valign="top">
 
-- **一键原地升级（「立即更新」）**：当检测到更高正式版、安装包元信息可信，且当前托盘运行在已安装目录（具备有效正式版本号且非源码目录）时，点击“立即更新”并在确认提示中同意后，更新窗口会分步展示进度：检查发布信息与校验清单 → 下载官方 ZIP（实时显示字节数与百分比，支持取消或重试）→ 核验发布者/上传者账号 ID、GitHub API 摘要、`.zip.sha256`、可选 RSA-SHA256 发布签名与包结构 → 解压至当前用户隔离暂存目录（`%TEMP%\AHU-UpdateStage-*`，拦截重解析点、路径穿越、超限文件数与解压体积上限）并只读核验新包组件完整与二进制防降级版本 → 移交外部 `CampusSetup.exe` 一键原地升级并安全退出当前托盘。
-- **保留原数据与系统入口、恢复状态与失败回滚**：一键升级复用 `CampusSetup.exe` 与 `Install-CampusAutoLogin` 引擎，自动保持原安装目录（含默认目录及中文/空格等自选路径），完整保留已保存的多账号 DPAPI 凭据（`credential.xml`）、加密 Wi-Fi 配置（`wifi-target.bin`）、个人设置（`config.json`）、连接日志与认证账本，并按原状保留已启用的桌面/开始菜单快捷方式、计划任务、托盘自启项与 Windows 应用卸载注册项（不误删也不擅自新增未启用项）。升级成功后自动清理隔离暂存目录、启动新版托盘并准确恢复升级前后台自动连接的运行或停止状态；若中途取消或发生文件占用等错误，将自动无损回滚至旧版本并完整保留用户数据，支持重试升级或恢复启动旧版托盘，同时安全清理自有暂存目录（不触碰无关目录）。
-- **手动下载保存（「仅下载安装包」）与开发/源码目录保护**：点击“仅下载安装包”可将核验通过的官方 ZIP 保存到自选文件夹（保留 NTFS 互联网来源标记且不覆盖同名文件），随后点“打开文件位置”完整解压并手动运行 `安装.cmd` 按向导升级。若当前为开发构建（无正式版本号）或误在源码目录运行，助手会自动禁用“立即更新”并给出中文说明，不改动源码目录。缺少安装包、摘要或验证信息时仍可点“发布页”查看详情；若签名或校验失败，请先联系维护者核实。
+### 校园 Wi-Fi 辅助恢复
 
-正式版默认开启“自动检查软件更新”。托盘与后台自动连接均在运行时，助手在公共互联网可用状态持续约两分钟后向 GitHub 官方仓库查询最新正式版。检查成功后 24 小时内不再自动查询，失败后至少等待 6 小时，手动检查不受此限制。请求不附带校园网账号、密码或设备标识。可在“设置 → 启动与通知”中关闭自动检查。关闭桌面通知后仍可手动查看。
+断网时自动重连指定的校园 Wi-Fi，可按需开启「无宽带时自动打开 Wi-Fi」。即使 Windows 忘记该网络，也能通过本地加密副本临时连回，不污染系统配置。
 
-同一新版本默认只提醒一次。“明天提醒”会在下次符合条件的自动检查时再次提醒，“跳过此版本”只对当前版本生效。检查时间和提醒选择保存在安装目录的 `release-check.json` 中。早期版本需先手动升级到支持检查更新的版本。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 
-发布时使用 `Package-Release.ps1 -Version X.Y.Z`，并将 GitHub 正式 Release 的标签设为同一版本 `vX.Y.Z`。未指定版本号的本地开发构建仅支持手动查询，不自动检查，且禁用一键升级。
+### 多账号加密管理
 
-### 维护者如何发布可在应用内下载与一键升级的版本
+在「账号管理」中保存多个校园网账号并随时切换默认账号。所有密码均由当前 Windows 用户的 DPAPI 加密保存，默认遮挡且不写入日志或诊断报告。
 
-- 使用官方仓库及维护者账号 `ZhangShuo-Master`（GitHub 数字 ID `279239150`）创建正式 Release 并上传所有相关附件。当前策略不接受其他协作者或机器人上传的附件。
-- 保留打包脚本生成的文件名和字节内容，上传 `AHU-Campus-Helper-Windows-vX.Y.Z.zip`（最大 64 MiB）和同名 `.zip.sha256`。客户端要求 GitHub API 返回每个附件的 SHA-256 摘要，并核对校验文件内的文件名、ZIP 摘要、包内关键路径（含 `安装.cmd`、`scripts/Install-Release.ps1`、`scripts/CampusSetup.exe`、`payload/CampusInstall.psm1` 与 `payload/Tray/CampusTray.exe`）以及一键升级时的只读二进制版本号（严格高于当前版本且与目标正式版一致）。默认模式依赖 GitHub 仓库和账号可信，无法独立防范账号失陷。
-- 如需独立验签，在 PowerShell 会话中把自己保管的 RSA 签名证书对象传给 `-SigningCertificate`。例如已将证书指纹放进 `$thumbprint` 时，可执行以下命令。版本号仅作示例。
+</td>
+<td width="50%" valign="top">
 
-```powershell
-$cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint"
-.\Package-Release.ps1 -Version 1.2.3 -SigningCertificate $cert -OutputDirectory .\dist\signed-1.2.3
-```
+### 检测频率自由调节
 
-签名模式将公钥证书嵌入托盘，以 RSA-SHA256 对校验文件原文签名，需一并上传第三个附件 `.zip.sha256.sig`。私钥留在签名端。首次启用前应通过可信渠道核实并分发带公钥的客户端。此后使用相同密钥签名，缺少签名或验证失败时，该客户端会拒绝应用内下载与一键升级（绝不降级到无签模式）。更换密钥需另行安排可信迁移。此签名用于更新校验，不会为 EXE 添加 Windows Authenticode 签名。
+内置「节能 / 均衡 / 快速」三档预设，也可精细自定义 Wi-Fi、校园网状态与公共互联网检测间隔，保存后即时生效，无需重启助手。
 
-运行 `tests\ReleaseUpdates.Tests.ps1` 可离线测试检查、下载、签名校验、隔离解压安全边界与更新窗口交互。加 `-Live` 会从官方 GitHub 仓库下载当前正式包到临时目录，校验后清理，不执行。先完成一次 `Build-All.ps1` 后，可运行 `tests\ReleaseSigning.Tests.ps1` 验证签名打包流程，运行 `tests\ReleaseUpgrade.Tests.ps1` 在隔离临时目录与 Mock 状态目录中端到端验证一键升级、中文/空格路径、后台状态恢复、故障回滚、防降级与暂存目录清理。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 
-## 管理多个校园网账号
+### 应用内一键更新
 
-在主窗口或托盘右键菜单打开“账号管理”。首次保存的账号会成为默认账号，升级前已有的账号也会自动作为默认账号保留。
+正式版每天自动检查 GitHub 官方发布并桌面提醒。用户确认后校验发布者、SHA-256 与安装包完整性，一键原地升级并保留全部账号设置，失败自动无损回滚。
 
-- 点击“新建账号”，填写另一组账号和密码。勾选“设为默认账号”即可同时切换，否则原默认账号保持不变。
-- 在下拉列表中选择账号可以查看、编辑或删除。选中后点击“设为默认”，手动登录、开机登录和后台自动登录从下一次认证起都会使用它。浏览其他账号不会切换默认账号，也不会主动注销当前会话。
-- 编辑时需要输入密码。密码默认隐藏，点击眼睛可临时查看，切换账号或离开窗口会自动隐藏。密码使用当前 Windows 用户的 DPAPI 加密。
-- 有多个账号时，请先切换到其他默认账号，再删除原默认账号。删除最后一个账号后需要重新保存账号才能登录。
+</td>
+<td width="50%" valign="top">
 
-## Windows 忘记校园 Wi-Fi 后继续重连
+### 透明记录与干净卸载
 
-在“设置 → 校园 Wi-Fi”中选择已保存的目标网络，勾选“断网时自动尝试连接校园 Wi-Fi”，保存设置。开启后台自动登录并保持助手运行。助手仅为选中的网络保存一份加密连接配置。升级时，若已启用此功能且目标仍保存在 Windows 中，后台会自动保存该配置。
+内置最近 500 条脱敏连接记录，方便排查掉线与重连过程。通过 Windows「已安装的应用」或卸载向导即可彻底清理，也可选择保留账号与设置以便重装。
 
-Windows 忘记该网络后，助手会在没有其他有效连接时尝试使用临时配置，沿用原网络的名称和安全设置，不把它重新加入 Windows 已知网络列表。打开“连接记录”可查看临时配置使用情况。若还希望自动打开已关闭的 Wi-Fi 开关，请同时勾选“无宽带时自动开启 Wi-Fi”，并在“检测间隔”中按需调整“自动打开 Wi-Fi 延时”（默认 0 秒立即开启，范围 0–3600 秒；旧配置缺省按 0 秒处理）。外部手动恢复 Wi-Fi 后，后台状态文件与连接记录会同步更新，无需手动点击重试。
+</td>
+</tr>
+</table>
 
-若 Windows 和助手都没有该网络配置，请先在 Windows 中连接一次，然后重新保存助手设置。信号、系统权限及网络安全配置仍会影响连接。关闭自动重连或清空目标网络并保存可删除助手的当前副本。卸载时会清理该副本。副本使用当前 Windows 用户的 DPAPI 加密，存放在安装目录的 `wifi-target.bin`，不请求明文 Wi-Fi 密钥，不随安装包或诊断报告导出。
+---
 
-## 检测间隔
+## 安装与升级
 
-从主窗口顶部、托盘右键菜单或“设置”中打开“检测间隔”。首次安装默认使用**均衡**模式。希望减少检查次数可选“节能”，需要更快发现断网可选“快速”。修改任一预设值会切换到“自定义”。点击“恢复默认”可还原均衡模式和高级设置。
+1. **下载正式安装包**：打开 [官方最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest)（`https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest`），在 **Assets** 中下载 **`AHU-Campus-Helper-Windows-v<版本号>.zip`**（可选同时下载同名 `.sha256` 校验文件）。
+2. **解压并运行向导**：将压缩包**完整解压**到本地文件夹，双击 **`安装.cmd`** 打开中文图形安装向导。支持自选安装位置（含 D 盘、中文与空格路径）、原地升级或从旧路径迁移，全程自动保留已有账号与设置。
+3. **保存校园网账号**：安装完成后打开主窗口（或右键右下角托盘图标），进入 **「账号管理」** 保存你的校园网账号和密码即可。
 
-| 常规项目（单位为秒） | 节能 | 均衡 | 快速 |
+> [!WARNING]
+> **请勿下错源码包**：不要点击仓库右上角的 `<> Code -> Download ZIP`，也不要下载 Release 底部的 `Source code (zip / tar.gz)`。源码包不含已编译程序，无法直接安装。
+
+- **运行环境**：Windows 10 / 11（基于系统内置 PowerShell 5.1 与 .NET Framework 4.8，免管理员权限）；网页登录需要 Microsoft Edge WebView2 运行时（Windows 11 默认自带）。
+- **软件更新**：已安装正式版可在托盘右键菜单或 **设置 → 启动与通知** 中点击 **「检查更新」**，发现新版本后点击 **「立即更新」** 确认即可原地升级，也可选择 **「仅下载安装包」** 手动安装。
+- **安全卸载**：在 Windows **设置 → 应用 → 已安装的应用** 中卸载「AHU 校园网助手」，或运行开始菜单 / 安装目录中的 **卸载** 入口。默认彻底清理程序、账号、Wi-Fi 副本、配置、日志、缓存与升级备份；也可切换保留模式以留存当前账号与设置（历史备份中的旧凭据副本仍会清除）。
+
+---
+
+## 日常使用说明
+
+- **主窗口操作**：「登录校园网」随时可手动提交一次认证并原样展示学校认证页提示；「检测校园网」只查状态不提交；「重试校园 Wi-Fi」只连无线网不提交账号密码。
+- **公共互联网检测**：用于判断当前网络是否已能直接访问普通互联网，不代表校园网认证状态。
+- **自动更新节奏**：后台服务运行且公共互联网可用约 2 分钟后，每 24 小时检查一次官方正式版（失败冷却 6 小时）；可在设置中关闭自动检查，手动「检查更新」不受间隔限制。
+- **隐私与安全边界**：生产认证端点固定为校内 `172.16.253.3`（不可通过配置篡改），通过独立 WebView2 隐私窗口提交且禁用代理与浏览器密码保存；本地日志仅写脱敏事件，不包含账号、密码、Wi-Fi 名称、IP 或请求正文。
+
+---
+
+## 详细参考与开发文档
+
+<details>
+<summary><strong>检测间隔预设与高级参数</strong></summary>
+
+首次安装默认使用 **均衡** 模式，修改任意数值自动切为「自定义」，随时可点「恢复默认」还原。
+
+| 常规项目（秒） | 节能 | 均衡 | 快速 |
 |---|---:|---:|---:|
 | Wi-Fi 开关检测 | 30 | 10 | 5 |
 | Wi-Fi 连接检测 | 30 | 15 | 5 |
@@ -103,11 +124,7 @@ Windows 忘记该网络后，助手会在没有其他有效连接时尝试使用
 | Wi-Fi 首次失败重试 | 120 | 60 | 30 |
 | 登录首次失败重试 | 120 | 60 | 30 |
 
-自动打开 Wi-Fi 仍需在“设置”中单独启用，延时为 0 表示符合条件时立即尝试。检测间隔决定例行检查的频率。收到网络变化或系统唤醒通知时，助手可提前检查。连接中和等待获取网络地址时，助手会短时加快检查。
-
-展开“高级设置”可调整以下项目。
-
-| 高级项目（单位为秒） | 默认值 | 范围 |
+| 高级项目（秒） | 默认值 | 可调范围 |
 |---|---:|---:|
 | Wi-Fi 开启确认间隔 | 2 | 1–10 |
 | Wi-Fi 开启超时 | 15 | 5–60 |
@@ -118,106 +135,68 @@ Windows 忘记该网络后，助手会在没有其他有效连接时尝试使用
 | 后台心跳 | 15 | 5–60 |
 | 主界面刷新 | 5 | 2–60 |
 
-保存后无需重启。“设置”和“检测间隔”分别保存各自的选项，保留旧版自定义值和其他配置字段。若配置文件被占用或损坏，助手会停止保存，防止默认值覆盖原有设置。
+</details>
 
-后台分别安排本地 Wi-Fi、校园网和公共互联网检查。公共互联网检测用于判断当前是否已经可以访问普通互联网，不代表校园网认证状态。单独检查 Wi-Fi 不会触发远程请求，无可用网络时跳过远程检查。校园网已登录但无法访问公共互联网时，助手按“公共互联网连通性检测”的间隔复查连通状态。点击“检测校园网”可立即查看状态，自动重连仍按原计划执行。后台自动登录前会再次核实网络和认证状态。
+<details>
+<summary><strong>开发者：从源码构建、测试与发布打包</strong></summary>
 
-## 掉线后如何重试
-
-**手动登录**　点击“登录校园网”后，助手会在后台打开学校认证页，自动填写已保存的账号密码，调用网页的登录功能提交一次。已在线、能上网或处于自动重试等待期均可点击，无需先注销。需连接校园网，且学校返回的地址与本机出口一致。若正在执行另一项登录，请等它返回结果。只想查看状态时请选择“检测校园网”。
-
-**登录反馈**　“学校认证页”弹窗显示本次认证的网页提示原文。助手优先读取学校页面呈现的文字，页面直接弹出消息时使用校方返回的消息。没有取得原文、网络中断或账号未设置时，窗口标题为“校园网助手提示”。校方回复经当前用户的 Windows DPAPI 加密传递，不写入日志、认证账本或导出的诊断报告。
-
-**自动登录**　开启自动登录且确认校园网未登录、无法上网时，助手会尝试登录。若未收到明确回复，后台会先等待 15 秒复查。复查仍未登录时按设置间隔自动重试。检测到可以上网后，助手会清除这次掉线的失败计数和自动重试等待。能上网不代表已确认校园网登录成功。
-
-网页登录需要 Microsoft Edge WebView2 运行时。安装包包含配套的 WebView2 加载程序和 SDK 组件，首次从源码构建时需联网下载并校验固定版本的 SDK。遇到验证码或页面格式变化时，助手会停止填表并提示手动处理。
-
-“检测校园网”只检查状态。“重试校园 Wi-Fi”用于无线网络断开时重新连接，不会直接提交账号密码。若校园网明确拒绝登录，自动登录会暂停，请核对账号和密码。
-
-手动检测或重连 Wi-Fi 时，已到期的自动检查会在操作完成后尽快补跑。若系统时间向前回调，助手会等待最多 15 秒防止重复提交。托盘提示会区分等待确认和等待重试。独立脚本 `Invoke-CampusAuthentication.ps1` 可提前重试，但不会自动解除账号被拒绝后的暂停。
-
-## 查看连接记录
-
-在主窗口的“运行概况”旁点击“连接记录”，也可以右键托盘图标选择“连接记录”。窗口按本地时间倒序显示最近 500 条记录。按网络检测、Wi-Fi、校园网认证或助手筛选，选中后可按 Ctrl+C 复制。
-
-排查掉线时，可以先看何时检测到 Wi-Fi 关闭、助手何时请求打开及 Windows 何时确认开启。随后查看是否发起连接、取得网络地址、检测到校园网未认证、提交登录以及后续是否确认在线。Windows 受理连接请求时仍需等待网络就绪。遇到宽带占用、飞行模式、登录被拒绝或响应超时等情况，记录中也会显示跳过或等待的原因。
-
-记录区分自动、开机和手动操作。检测时间代表助手观察到变化的时间，与实际切换开关的时刻可能相差一个巡检周期。相同状态的例行检测会合并，实际重试逐次记录。升级后开始生成记录，不回填旧版历史。
-
-记录保存在安装目录下的 `campus-activity.log` 及其轮转文件中，时间以 UTC 存储。可在“设置”的高级选项调整保留天数和文件大小，默认 14 天、单文件 5 MB。记录不含账号、密码、Wi-Fi 名称、网络地址或请求内容。
-
-## 构建
+**构建全部组件**（输出 `CampusNetwork.Core.dll`、`CampusPortal.exe`、`CampusTray.exe`、`CampusSetup.exe`）：
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Build-All.ps1
 ```
 
-输出：
-- `src\bin\CampusNetwork.Core.dll`：路由、限定源地址 HTTP、Windows 事件、WLAN 进程封装。
-- `src\bin\CampusPortal.exe`：基于固定版本 WebView2 SDK 的独立隐私认证辅助程序（已安装目录内默认将临时配置同根化至 `cache\`，长路径下自动安全回退系统临时目录）。
-- `src\Tray\CampusTray.exe`：Windows 原生风格 WPF 托盘与状态/账号/设置界面，常用托盘入口分组与日常中文反馈、折叠故障排查与日志导出、支持心跳宽限、PID/启动时间核验、限频重启和停止 ACK。
-- `src\bin\CampusSetup.exe`：由 `src\build\Build-CampusSetup.ps1`（`/warn:4 /warnaserror+`，内嵌 `src\Tray\CampusTray.ico` 10 尺寸校标图标）编译产出的中文 WPF 安装、原地升级、一键升级、迁移与安全卸载向导（支持 `-OneClickUpgrade` 保留原目录与系统入口一键升级、`-Uninstall` 模式及已安装目录自克隆安全自卸载），打包时收入正式包 `scripts\CampusSetup.exe` 并在正式安装时随目录部署以便本地图形化卸载。
-- WLAN 使用原生 `wlanapi.dll` 与 `rasapi32.dll`，优先使用 Windows 已保存配置，缺失时可使用助手为所选网络保存的临时连接配置。用户可开启“无宽带时自动开启 Wi-Fi”。虚拟网卡过滤、宽带和飞行模式保护仍然生效。
-
-托盘自检（隔离安装后可加 `-ReportPath` 输出根目录核对 JSON）：
-
-```powershell
-.\Tray\CampusTray.exe -SelfTest -ReportPath .\tray-report.json
-```
-
-## 隔离回归
+**运行全量隔离回归测试**（仅使用临时目录、合成 DPAPI 凭据与 `127.0.0.1` 回环模拟，不触碰真实凭据或系统设置）：
 
 ```powershell
 pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 ```
 
-测试只使用临时目录、合成 DPAPI 凭据和 `127.0.0.1` 回环模拟 Portal，不读取真实凭据、不提交真实认证、不修改网络/电源/旧任务。覆盖协议解析、路由与源绑定、认证事务、Worker 事件与命令、WLAN 策略、安装回滚、日志脱敏和托盘构建。
+单独测试在线更新下载校验可运行 `.\tests\ReleaseUpdates.Tests.ps1 -Live`。实网只读探针与完整验收流程请参考 [docs/验收指南.md](docs/验收指南.md)。
 
-## 离线发布包
+**打包正式离线发布包**（输出至 `dist\AHU-Campus-Helper-Windows-v<版本>.zip` 与 `.sha256`）：
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1 -Version 1.0.19
 ```
 
-输出位于 `dist\AHU-Campus-Helper-Windows-v1.0.19.zip` 及同名 `.sha256` 校验文件（可传 `-Version` 指定版本号）。发布包内含 30 个白名单文件（`CampusNetwork.Core.dll`、`CampusPortal.exe`、`CampusTray.exe`、`scripts\CampusSetup.exe` WPF 安装向导、运行与安装卸载脚本、`安装.cmd`、`卸载.cmd` 和 `使用说明.txt`），不包含任何真实凭据、账本、归属清单或私有日志。
+**维护者发布要求（供应用内一键升级核验）**：
+- 须由官方维护账号 `ZhangShuo-Master`（GitHub 数字 ID `279239150`）在官方仓库发布非草稿、非预发布 Release，Tag 为 `vX.Y.Z`，并同时上传 `AHU-Campus-Helper-Windows-vX.Y.Z.zip` 与同名 `.zip.sha256`。
+- 如需独立 RSA-SHA256 发布验签，可在打包时传入 `-SigningCertificate $cert`，并额外上传生成的 `.zip.sha256.sig`。
 
-普通用户解压后直接双击 `安装.cmd` 即可打开中文 WPF 安装与升级向导，无需拉取源码、手动修改执行策略或手工编译：
-- 新装可选 D 盘等任意本地可写父目录，自动创建 `AHU-Campus-Helper-Windows` 专属子目录（默认父目录 `%LOCALAPPDATA%`），校验保护位置、重解析点、非空无关目录冲突与磁盘空间，保护父目录原有权限；所有程序组件、DPAPI 凭据、配置、WebView2 临时缓存（`cache\`）、归属清单（`install-manifest.json`）与升级备份同根存放。
-- 自动发现已有自选目录安装或 `%LOCALAPPDATA%\AHUCampusHelper`，支持保留原路径与选项的原地升级，或安全验证迁移到新位置（保留多账号、默认账号、Wi-Fi 目标、设置、认证保护与日志，排除陈旧 `command.json`）；早期 `%LOCALAPPDATA%\CampusAutoLogin` 仍需显式选择并确认后才迁移。
-- 正式安装默认创建桌面快捷方式、当前用户开始菜单入口（`AHU 校园网助手.lnk` 与 `卸载 AHU 校园网助手.lnk`）及 Windows 当前用户“已安装的应用”注册项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AHUCampusHelper`）；同名无关、外部修改或无法确认归属的快捷方式与系统入口严格保留并提示，失败或取消自动无损回滚。
-- 卸载可通过 Windows“设置 -> 应用 -> 已安装的应用”、开始菜单“卸载 AHU 校园网助手”、已安装目录 `卸载.cmd` / `CampusSetup.exe` 或发布包 `卸载.cmd` 执行：中文 WPF 卸载向导默认“完整彻底卸载”（清理 DPAPI 账号、加密 Wi-Fi 副本、配置、日志、状态/账本、升级备份、同根 WebView2 缓存、程序组件、卸载器自身及经归属核验的当前用户系统入口，并在目录确认归属且为空时移除根目录），也可选择保留当前账号/设置及日志（历史备份中的旧凭据副本仍会被清除）。删除前预检进程、WebView2 子进程与全部文件占用权限，拒绝盲信被篡改清单、拦截重解析点与目录联接，严格保留个人无关文件、其他实例及系统已保存的 WLAN 配置。
-
-## 隔离安装（开发者命令）
+**开发者隔离安装命令**：
 
 ```powershell
 Import-Module .\src\CampusInstall.psm1
-Install-CampusAutoLogin -SourceRoot .\src -RootPath "$env:TEMP\CampusAutoLogin-Isolated"
+Install-CampusAutoLogin -SourceRoot .\src -RootPath "$env:TEMP\AHUCampusHelper-Dev"
 ```
 
-默认不注册任务、不写自启动、不写桌面与开始菜单（非交互测试绝不触碰真实桌面与开始菜单；如需在隔离目录测试快捷方式，可显式传入 `-CreateDesktopShortcut -CreateStartMenuShortcut -DesktopDirectory <tempDir> -StartMenuDirectory <tempDir>`）。只有显式 `-RegisterTask` 才操作计划任务；归属不明则拒绝。升级保留无关文件并在失败时恢复备份及原快捷方式。命令行 `Uninstall-CampusAutoLogin` 默认保留日志（传 `-RemoveLogs` 或 `-Complete` 删除日志，传 `-KeepAccountAndSettings` 保留当前账号与设置）；升级备份中的旧凭据副本始终会被安全清除。
+</details>
 
-## 正式运行
+<details>
+<summary><strong>AI Agent 协助安装与卸载规范（及 CLI 参数 / 退出码）</strong></summary>
 
-1. 在目标校园网内构建并隔离安装。
-2. 通过托盘“账号管理”保存本人授权的校园网账号和密码。密码由 Windows 当前用户的 DPAPI 加密保存，界面默认遮挡。点击密码右侧的眼睛可查看已保存或正在输入的密码，再次点击或切换到其他窗口即可隐藏。
-3. 托盘启动后台自动连接（Worker）；需要系统登录时运行一次校园网登录时由安装程序显式注册登录任务。
-4. 状态与独立心跳位于安装目录 `worker-state.json` / `worker-state.json.heartbeat.json`。
-5. 命令通过 `command.json` 单在途提交，必须匹配当前 `instanceId`；旧实例、过期、重复命令不会操作新实例。
+当用户委托 AI Agent 协助获取、安装、升级或卸载本项目时，必须遵守以下边界：
 
-## 安全与边界
+1. **仅获取官方正式版**：仅查询官方仓库 `ZhangShuo-Master/AHU-Campus-Helper-Windows`（`https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest` 或 API `releases/latest`），核验 `draft == false`、`prerelease == false` 且 `tag_name` 符合 `^v(\d+\.\d+\.\d+)$`。严禁使用 `Code -> Download ZIP`、分支归档或 `Source code` 压缩包。
+2. **精确匹配附件与校验 SHA-256**：同版本匹配 `AHU-Campus-Helper-Windows-v<版本>.zip` 与 `.sha256`，使用 `Get-FileHash -Algorithm SHA256` 严格核验一致并完整解压，确认存在 `安装.cmd`、`卸载.cmd`、`scripts\CampusSetup.exe`、`scripts\Install-Release.ps1`、`scripts\Uninstall-Release.ps1` 及完整 `payload\`；任何不一致立即中止。
+3. **禁止盲跑与暴力删除**：严禁直接执行远程脚本（如 `iwr ... | iex`）或未经用户确认静默改机；升级/迁移前禁止手工删除原目录、`credential.xml`、`config.json` 或 `wifi-target.bin`；卸载时禁止使用 `Remove-Item -Recurse -Force` / `rmdir /s /q` 暴力删目录，必须调用正式卸载入口并先与用户确认是否保留账号与设置。
 
-- 检测请求绑定源 IPv4，响应有超时和 64 KiB 上限。登录使用独立的 WebView2 隐私窗口，提交前重新核验出口、页面地址与客户端 IP。仅放行学校固定登录地址的一次请求。助手禁用代理和浏览器密码保存。
-- 每轮最多提交一次，先原子写未决记录再发送；拒绝持久暂停，结果不明先查状态。
-- 日志仅写白名单字段，不记录账号、密码、URL、查询参数或响应正文。
-- HTTP 查询传输仍可能暴露凭据，固定端点与路由核验不能验证服务器身份。
-- 模拟通过只说明客户端行为符合预期，不等于真实校园网验收通过。
+**常用命令行参数**（`scripts\Install-Release.ps1` / `scripts\Uninstall-Release.ps1`）：
+- 安装：`-Wizard` | `-NoWizard` | `-Quiet` | `-ParentDirectory <父目录>` | `-InstallRoot <目录>` | `-MigrateFrom <原目录>` | `-OneClickUpgrade -UpgradeTarget <目录> -PreserveExistingSystemEntries`
+- 卸载：`-Wizard` | `-NoWizard` | `-Quiet` | `-Complete` | `-KeepAccountAndSettings` | `-KeepLogs` / `-RemoveLogs` | `-NoShortcuts` | `-NoUninstallEntry`
 
-## 实网验收
+**稳定退出码**：
 
-先运行只读检查（不读取凭据、不提交登录）：
+| 退出码 | 错误码 | 含义 |
+|---:|---|---|
+| `0` | — | 成功，或用户主动取消 |
+| `10` | `SOURCE_TREE_DETECTED` | 误在源码仓库或源码压缩包中运行 |
+| `11` | `INCOMPLETE_RELEASE_PACKAGE` | 安装包未完整解压或必需组件缺失 |
+| `12` | `OWNERSHIP_CONFLICT` / `INVALID_PARAMETER_OR_CONFLICT` | 路径非法、参数冲突、目录或入口归属冲突 |
+| `13` | `PROCESS_OR_FILE_IN_USE` / `INSTALL_CONCURRENT_BUSY` | 进程未退出、文件被占用或并发安装卸载中 |
+| `14` | `ACCESS_DENIED_OR_ELEVATED` | 高权限进程拦截、重解析点/符号链接拦截或权限不足 |
+| `15` | `PREREQUISITE_OR_CREDENTIAL_ERROR` | 运行环境不满足、磁盘空间不足或凭据无法解密 |
+| `1` | `INSTALL_FAILED` / `UNINSTALL_FAILED` | 其他未预期错误 |
 
-```powershell
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\tests\Invoke-RealAcceptance.ps1 -AllowReadOnlyNetworkProbe
-```
-
-随后按 `docs\验收指南.md` 在授权账号与目标网络执行。未完成真实掉线、休眠唤醒、24 小时和 7 天观察前，不应宣称实网或长期稳定性通过。
+</details>
