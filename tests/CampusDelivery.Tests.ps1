@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 
 Set-StrictMode -Version Latest
@@ -2441,9 +2441,10 @@ try {
             # =========================================================================
             $mockUninstReg = ([IO.File]::ReadAllText((Join-Path $s3MockDir 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).AHUCampusHelper
             Assert-Equal 'Windows Installed Apps entry owned by migrated custom root' $true (Test-CampusUninstallRegistryOwned -Entry $mockUninstReg -RootPath $migTargetRoot)
-            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.21' '1.0.21' ([string]$mockUninstReg.DisplayVersion)
+            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.22' '1.0.22' ([string]$mockUninstReg.DisplayVersion)
             Assert-Equal 'Windows Installed Apps InstallLocation exact' $migTargetRoot ([string]$mockUninstReg.InstallLocation)
             Assert-Equal 'Windows Installed Apps DisplayIcon points to CampusTray.exe,0' ((Join-Path $migTargetRoot 'Tray\CampusTray.exe') + ',0') ([string]$mockUninstReg.DisplayIcon)
+            Assert-Equal 'Windows Installed Apps UninstallString uses direct GUI CampusSetup.exe' ('"' + (Join-Path $migTargetRoot 'CampusSetup.exe') + '" -Uninstall -InstallRoot "' + $migTargetRoot + '"') ([string]$mockUninstReg.UninstallString)
 
             # Execute actual QuietUninstallString command line from registered Windows Installed Apps entry!
             $qTokens = Split-CampusWindowsCommandLine ([string]$mockUninstReg.QuietUninstallString)
@@ -2874,24 +2875,27 @@ try {
                 Assert-Equal ("package Uninstall.cmd -NoUninstallEntry retained registry [$bTag]") $true ($null -ne (([IO.File]::ReadAllText((Join-Path $bMock 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties['AHUCampusHelper']))
                 Assert-Equal ("package Uninstall.cmd removed target root [$bTag]") $false ([IO.Directory]::Exists($bRoot))
 
-                # Re-install and test installed self-uninstall <root>\Uninstall.cmd -> ExitCode 0, removes Uninstall registry & empty root, keeps parent
+                # Re-install and test installed self-uninstall <root>\CampusSetup.exe (and verify no 卸载.cmd in fresh install root) -> ExitCode 0, removes Uninstall registry & empty root, keeps parent
                 $null = Install-CampusAutoLogin -SourceRoot (Join-Path $bangPkgDir 'payload') -RootPath $bRoot -PackageRoot $bangPkgDir `
                     -TaskName 'AHUCampusHelper' -RunValueName 'AHUCampusHelperTray' -RegisterTask -StartWithWindows `
                     -CreateDesktopShortcut -CreateStartMenuShortcut -CreateStartMenuUninstallShortcut -RegisterUninstallEntry `
                     -DesktopDirectory $bDesk -StartMenuDirectory $bStart
-                $instUninstCmd = Join-Path $bRoot $fnUninstCmd
-                $pSelfPsi = [Diagnostics.ProcessStartInfo]::new('cmd.exe', ('/c ""' + $instUninstCmd + '" -DesktopDirectory "' + $bDesk + '" -StartMenuDirectory "' + $bStart + '" -Quiet -RemoveLogs"'))
+                Assert-Equal ("fresh install omits legacy Uninstall.cmd [$bTag]") $false ([IO.File]::Exists((Join-Path $bRoot $fnUninstCmd)))
+                $instSetupExeBang = Join-Path $bRoot 'CampusSetup.exe'
+                Assert-Equal ("fresh install includes graphical CampusSetup.exe [$bTag]") $true ([IO.File]::Exists($instSetupExeBang))
+                $pSelfPsi = [Diagnostics.ProcessStartInfo]::new($instSetupExeBang, ('-Uninstall -InstallRoot "' + $bRoot + '" -DesktopDirectory "' + $bDesk + '" -StartMenuDirectory "' + $bStart + '" -Quiet -RemoveLogs'))
                 $pSelfPsi.UseShellExecute = $false; $pSelfPsi.CreateNoWindow = $true
                 $pSelfPsi.WorkingDirectory = (Join-Path $env:WINDIR 'System32')
                 $pSelfPsi.RedirectStandardOutput = $true; $pSelfPsi.RedirectStandardError = $true
                 $pSelfPsi.EnvironmentVariables['CAMPUS_INSTALL_MOCK_STATE_DIR'] = $bMock
                 $pSelf = [Diagnostics.Process]::Start($pSelfPsi)
                 $null = $pSelf.StandardOutput.ReadToEnd(); $null = $pSelf.WaitForExit(30000)
-                Start-Sleep -Milliseconds 300
-                Assert-Equal ("installed self Uninstall.cmd exits 0 [$bTag]") 0 $pSelf.ExitCode
-                Assert-Equal ("installed self Uninstall.cmd removed empty root [$bTag]") $false ([IO.Directory]::Exists($bRoot))
-                Assert-Equal ("installed self Uninstall.cmd kept parent [$bTag]") $true ([IO.Directory]::Exists($bParent))
-                Assert-Equal ("installed self Uninstall.cmd removed owned registry [$bTag]") $false ($null -ne (([IO.File]::ReadAllText((Join-Path $bMock 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties['AHUCampusHelper']))
+                $wBangSelfDel = [DateTime]::UtcNow.AddSeconds(4)
+                while ([DateTime]::UtcNow -lt $wBangSelfDel -and [IO.Directory]::Exists($bRoot)) { Start-Sleep -Milliseconds 100 }
+                Assert-Equal ("installed self CampusSetup.exe uninstall exits 0 [$bTag]") 0 $pSelf.ExitCode
+                Assert-Equal ("installed self CampusSetup.exe removed empty root [$bTag]") $false ([IO.Directory]::Exists($bRoot))
+                Assert-Equal ("installed self CampusSetup.exe kept parent [$bTag]") $true ([IO.Directory]::Exists($bParent))
+                Assert-Equal ("installed self CampusSetup.exe removed owned registry [$bTag]") $false ($null -ne (([IO.File]::ReadAllText((Join-Path $bMock 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties['AHUCampusHelper']))
                 $env:CAMPUS_INSTALL_MOCK_STATE_DIR = $s3MockDir
             }
 
@@ -3221,7 +3225,8 @@ try {
             $uCancelCfg = Invoke-RealWpfUninstallJourney -Tag 'cancel-cfg' -Spec @{ action = 'CancelOnConfig' }
             Assert-Equal 'WPF uninstall CancelOnConfig exits 0' 0 $uCancelCfg.ExitCode
             Assert-Equal 'WPF uninstall CancelOnConfig kept credential.xml' $true ([IO.File]::Exists((Join-Path $s4WizRoot 'credential.xml')))
-            Assert-Equal 'WPF uninstall CancelOnConfig kept Uninstall.cmd' $true ([IO.File]::Exists((Join-Path $s4WizRoot $fnUninstCmd)))
+            Assert-Equal 'WPF uninstall CancelOnConfig kept CampusSetup.exe' $true ([IO.File]::Exists((Join-Path $s4WizRoot 'CampusSetup.exe')))
+            Assert-Equal 'fresh installed root does not contain legacy Uninstall.cmd' $false ([IO.File]::Exists((Join-Path $s4WizRoot $fnUninstCmd)))
 
             # S4-W2: Unconfirmed checkbox gate -> Start disabled & exits 12
             $uUnconfirmed = Invoke-RealWpfUninstallJourney -Tag 'unconfirmed' -Spec @{ mode = 'Complete'; confirmUninstall = $false; action = 'Uninstall' }
@@ -3264,7 +3269,7 @@ try {
                 # Verify ZERO partial deletions and intact retry entrypoints while on ErrorPage!
                 Assert-Equal 'pre-delete lock check kept Login.ps1 untouched' $true ([IO.File]::Exists((Join-Path $s4WizRoot 'Login.ps1')))
                 Assert-Equal 'pre-delete lock check kept Uninstall-Release.ps1 retry entry' $true ([IO.File]::Exists((Join-Path $s4WizRoot 'Uninstall-Release.ps1')))
-                Assert-Equal 'pre-delete lock check kept Uninstall.cmd retry entry' $true ([IO.File]::Exists((Join-Path $s4WizRoot $fnUninstCmd)))
+                Assert-Equal 'pre-delete lock check kept CampusSetup.exe retry entry' $true ([IO.File]::Exists((Join-Path $s4WizRoot 'CampusSetup.exe')))
                 Assert-Equal 'pre-delete lock check kept StartMenu uninstall lnk' $true ([IO.File]::Exists((Join-Path $s4Start (Get-CampusUninstallShortcutName))))
                 Assert-Equal 'pre-delete lock check kept mock Uninstall registry' $true ($null -ne (([IO.File]::ReadAllText((Join-Path $s4Mock 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties['AHUCampusHelper']))
             } finally {
@@ -3350,24 +3355,26 @@ try {
                 Assert-Equal ("CLI mutual exclusion rejected [$badArgs] with 12") 12 $badP.ExitCode
             }
 
-            # User cancellation inside installed <Root>\Uninstall.cmd MUST NOT self-delete Uninstall.cmd!
-            $cancelCmdPsi = [Diagnostics.ProcessStartInfo]::new('cmd.exe', ('/c ""' + (Join-Path $s4EntryRoot $fnUninstCmd) + '" -NoWizard -DesktopDirectory "' + $s4Desk + '" -StartMenuDirectory "' + $s4Start + '""'))
-            $cancelCmdPsi.UseShellExecute = $false; $cancelCmdPsi.CreateNoWindow = $true
-            $cancelCmdPsi.RedirectStandardInput = $true; $cancelCmdPsi.RedirectStandardOutput = $true; $cancelCmdPsi.RedirectStandardError = $true
-            $cancelCmdPsi.EnvironmentVariables['CAMPUS_INSTALL_MOCK_STATE_DIR'] = $s4Mock
-            $cancelCmdP = [Diagnostics.Process]::Start($cancelCmdPsi)
-            $cancelCmdP.StandardInput.Write("N`r`n`r`n")
-            $cancelCmdP.StandardInput.Close()
-            $null = $cancelCmdP.StandardOutput.ReadToEnd(); $null = $cancelCmdP.WaitForExit(25000)
-            Assert-Equal 'installed Uninstall.cmd user cancel exits 0' 0 $cancelCmdP.ExitCode
-            Assert-Equal 'installed Uninstall.cmd user cancel preserved Uninstall.cmd!' $true ([IO.File]::Exists((Join-Path $s4EntryRoot $fnUninstCmd)))
+            # User cancellation inside installed <Root>\CampusSetup.exe -Uninstall -NoWizard MUST NOT self-delete CampusSetup.exe!
+            $cancelExePsi = [Diagnostics.ProcessStartInfo]::new((Join-Path $s4EntryRoot 'CampusSetup.exe'), ('-Uninstall -InstallRoot "' + $s4EntryRoot + '" -NoWizard -DesktopDirectory "' + $s4Desk + '" -StartMenuDirectory "' + $s4Start + '"'))
+            $cancelExePsi.UseShellExecute = $false; $cancelExePsi.CreateNoWindow = $true
+            $cancelExePsi.RedirectStandardInput = $true; $cancelExePsi.RedirectStandardOutput = $true; $cancelExePsi.RedirectStandardError = $true
+            $cancelExePsi.EnvironmentVariables['CAMPUS_INSTALL_MOCK_STATE_DIR'] = $s4Mock
+            $cancelExeP = [Diagnostics.Process]::Start($cancelExePsi)
+            $cancelExeP.StandardInput.Write("N`r`n`r`n")
+            $cancelExeP.StandardInput.Close()
+            $null = $cancelExeP.StandardOutput.ReadToEnd(); $null = $cancelExeP.WaitForExit(25000)
+            Assert-Equal 'installed CampusSetup.exe user cancel exits 0' 0 $cancelExeP.ExitCode
+            Assert-Equal 'installed CampusSetup.exe user cancel preserved CampusSetup.exe!' $true ([IO.File]::Exists((Join-Path $s4EntryRoot 'CampusSetup.exe')))
 
-            # Start Menu Uninstall .lnk target & arguments execution with CLI 'K' (Keep accounts/settings) + 'N' (Keep logs)
+            # Start Menu Uninstall .lnk points directly to GUI CampusSetup.exe AND still supports -NoWizard CLI K/N execution!
             $smUninstLnk = Join-Path $s4Start (Get-CampusUninstallShortcutName)
             $wshCheck = New-Object -ComObject WScript.Shell
             $smSc = $wshCheck.CreateShortcut($smUninstLnk)
             $smTargetExe = [string]$smSc.TargetPath
             $smTargetArgs = [string]$smSc.Arguments
+            Assert-Equal 'Start Menu Uninstall .lnk targets CampusSetup.exe directly (zero console flash)' (Join-Path $s4EntryRoot 'CampusSetup.exe') $smTargetExe
+            Assert-Equal 'Start Menu Uninstall .lnk arguments start with -Uninstall' $true ($smTargetArgs.StartsWith('-Uninstall ', [StringComparison]::OrdinalIgnoreCase))
             $smPsi = [Diagnostics.ProcessStartInfo]::new($smTargetExe, ($smTargetArgs + ' -NoWizard -DesktopDirectory "' + $s4Desk + '" -StartMenuDirectory "' + $s4Start + '"'))
             $smPsi.UseShellExecute = $false; $smPsi.CreateNoWindow = $true
             $smPsi.RedirectStandardInput = $true; $smPsi.RedirectStandardOutput = $true; $smPsi.RedirectStandardError = $true
@@ -3376,7 +3383,10 @@ try {
             $smP.StandardInput.Write("K`r`nN`r`n")
             $smP.StandardInput.Close()
             $null = $smP.StandardOutput.ReadToEnd(); $null = $smP.WaitForExit(30000)
+            $wSmSelfDel = [DateTime]::UtcNow.AddSeconds(4)
+            while ([DateTime]::UtcNow -lt $wSmSelfDel -and [IO.File]::Exists((Join-Path $s4EntryRoot 'CampusSetup.exe'))) { Start-Sleep -Milliseconds 100 }
             Assert-Equal 'Start Menu Uninstall .lnk interactive K/N exits 0' 0 $smP.ExitCode
+            Assert-Equal 'Start Menu K/N self-deleted CampusSetup.exe while retaining data' $false ([IO.File]::Exists((Join-Path $s4EntryRoot 'CampusSetup.exe')))
             Assert-Equal 'Start Menu K/N kept credential.xml & logs' $true ([IO.File]::Exists((Join-Path $s4EntryRoot 'credential.xml')) -and [IO.File]::Exists((Join-Path $s4EntryRoot 'campus-activity.log')))
             Assert-Equal 'Start Menu K/N still purged backup passwords' 0 @(Get-ChildItem -LiteralPath $s4EntryRoot -Directory -Filter 'campus-backup-*').Count
 
@@ -3848,6 +3858,8 @@ try {
             $uP2 = [Diagnostics.Process]::Start($uPsi2)
             $uP2.StandardInput.Write("Y`r`nY`r`n"); $uP2.StandardInput.Close()
             $null = $uP2.StandardOutput.ReadToEnd(); $null = $uP2.WaitForExit(30000)
+            $wToc2SelfDel = [DateTime]::UtcNow.AddSeconds(4)
+            while ([DateTime]::UtcNow -lt $wToc2SelfDel -and [IO.Directory]::Exists($toc2Root)) { Start-Sleep -Milliseconds 100 }
             Assert-Equal '4F-3 REAL retry via UninstallString after TOCTOU deferred unlock exits 0 & removes root' $true ($uP2.ExitCode -eq 0 -and -not [IO.Directory]::Exists($toc2Root))
 
             # 4F-4: Keep-logs-only uninstall -> same-directory reinstall across QuietUninstallString, -NoWizard, WPF Wizard keep-logs-only, and custom non-dedicated root!
@@ -5439,6 +5451,189 @@ public sealed class RealWv2Seeder4K : Form {
     $relUninstRes2 = Uninstall-CampusAutoLogin -RootPath $relUninstPersonal -Complete -NoShortcuts -NoUninstallEntry -PassThru
     Assert-Equal 'uninstall preserves unowned personal release-check.json' '{"personal":"keep-my-notes"}' ([IO.File]::ReadAllText($relPersonalCache))
     Assert-Equal 'uninstall retains root when personal release-check.json exists' $false $relUninstRes2.RemovedEmptyRootDirectory
+
+    # =========================================================================
+    # Stage 5: Single-File Setup.exe Installer, asInvoker Manifest, Legacy Upgrade & Integrated Uninstall
+    # =========================================================================
+    $s5Lab = Join-Path $testRoot 'stage5-single-exe'
+    $s5OutDir = Join-Path $s5Lab 'dist'
+    $s5Mock = Join-Path $s5Lab 'mock'
+    $s5Lad = Join-Path $s5Lab 'lad'
+    $s5Desk = Join-Path $s5Lab 'desk'
+    $s5Start = Join-Path $s5Lab 'start'
+    $s5InstallParent = Join-Path $s5Lab 'Custom 中文 Apps'
+    New-Item -ItemType Directory -Path $s5OutDir, $s5Mock, $s5Lad, $s5Desk, $s5Start, $s5InstallParent -Force | Out-Null
+
+    $prevS5Mock = $env:CAMPUS_INSTALL_MOCK_STATE_DIR
+    $prevS5Lad = $env:LOCALAPPDATA
+    try {
+        $env:CAMPUS_INSTALL_MOCK_STATE_DIR = $s5Mock
+        $env:LOCALAPPDATA = $s5Lad
+
+        # 5A: Package-Release.ps1 (in isolated repo copy so locked DLLs in live test process never block compilation) outputs BOTH ZIP (in-app upgrade compat) AND standalone single-file Setup.exe with asInvoker manifest
+        $s5RepoCopy = Join-Path $s5Lab 'repo-copy'
+        New-Item -ItemType Directory -Path $s5RepoCopy -Force | Out-Null
+        $s5CopyFiles = @('Build-All.ps1', 'Package-Release.ps1', 'dist\wv-build\wv.nupkg')
+        foreach ($s5Sub in 'src', 'release') {
+            $s5CopyFiles += @(Get-ChildItem -LiteralPath (Join-Path $repoRoot $s5Sub) -Recurse -File |
+                Where-Object { $_.Extension -in '.cs', '.ps1', '.psm1', '.cmd', '.ico', '.txt', '.manifest' -and $_.FullName -notlike '*\src\bin\*' } |
+                ForEach-Object { $_.FullName.Substring($repoRoot.Length + 1) })
+        }
+        foreach ($s5Rel in $s5CopyFiles) {
+            $s5Dst = Join-Path $s5RepoCopy $s5Rel
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($s5Dst))
+            Copy-Item -LiteralPath (Join-Path $repoRoot $s5Rel) -Destination $s5Dst -Force
+        }
+        $pkgOut5 = & (Join-Path $s5RepoCopy 'Package-Release.ps1') -Version '1.0.22' -OutputDirectory $s5OutDir | Select-Object -Last 1
+        Assert-Equal 'S5A ZIP asset exists' $true ([IO.File]::Exists($pkgOut5.ZipPath))
+        Assert-Equal 'S5A ZIP sha256 file exists' $true ([IO.File]::Exists($pkgOut5.Sha256Path))
+        Assert-Equal 'S5A single-file Setup.exe exists' $true ([IO.File]::Exists($pkgOut5.SetupExePath))
+        Assert-Equal 'S5A single-file Setup.exe filename matches convention' 'AHU-Campus-Helper-Windows-v1.0.22-Setup.exe' ([string]$pkgOut5.SetupExeFileName)
+        Assert-Equal 'S5A single-file Setup.exe sha256 file exists' $true ([IO.File]::Exists($pkgOut5.SetupExeSha256Path))
+        $setupShaExpected = (Get-FileHash -LiteralPath $pkgOut5.SetupExePath -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $pkgOut5.SetupExeFileName
+        Assert-Equal 'S5A single-file Setup.exe sha256 file matches actual hash' $setupShaExpected ([IO.File]::ReadAllText($pkgOut5.SetupExeSha256Path).Trim())
+
+        # Verify embedded Win32 asInvoker manifest prevents UAC elevation heuristic on Setup.exe & CampusSetup.exe
+        $setupExeAscii = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($pkgOut5.SetupExePath))
+        Assert-Equal 'S5A single-file Setup.exe embeds asInvoker manifest' $true ($setupExeAscii.IndexOf('requestedExecutionLevel level="asInvoker"', [StringComparison]::Ordinal) -ge 0)
+        $wizExeAscii = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Join-Path $repoRoot 'src\bin\CampusSetup.exe')))
+        Assert-Equal 'S5A CampusSetup.exe embeds asInvoker manifest' $true ($wizExeAscii.IndexOf('requestedExecutionLevel level="asInvoker"', [StringComparison]::Ordinal) -ge 0)
+
+        # Run single-file Setup.exe -BootstrapSelfTest (verifies embedded ZIP SHA-256, extracts, runs inner WPF SelfTest, cleans temp)
+        $s5SelfRep = Join-Path $s5Lab 'bootstrap-selftest.json'
+        $s5SelfPsi = [Diagnostics.ProcessStartInfo]::new($pkgOut5.SetupExePath, (
+            '-BootstrapSelfTest -ReportPath "' + $s5SelfRep + '" -MockStateDirectory "' + $s5Mock +
+            '" -DesktopDirectory "' + $s5Desk + '" -StartMenuDirectory "' + $s5Start + '"'
+        ))
+        $s5SelfPsi.UseShellExecute = $false
+        $s5SelfPsi.EnvironmentVariables['CAMPUS_INSTALL_MOCK_STATE_DIR'] = $s5Mock
+        $s5SelfPsi.EnvironmentVariables['LOCALAPPDATA'] = $s5Lad
+        $s5SelfP = [Diagnostics.Process]::Start($s5SelfPsi)
+        $null = $s5SelfP.WaitForExit(30000)
+        Assert-Equal 'S5A Setup.exe -BootstrapSelfTest exits 0' 0 $s5SelfP.ExitCode
+        $s5SelfObj = [IO.File]::ReadAllText($s5SelfRep, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        Assert-Equal 'S5A bootstrap releaseVersion is 1.0.22' '1.0.22' ([string]$s5SelfObj.releaseVersion)
+        Assert-Equal 'S5A bootstrap embeddedSha256 matches ZIP hash' ([string]$pkgOut5.Sha256) ([string]$s5SelfObj.embeddedSha256)
+        Assert-Equal 'S5A bootstrap inner WPF SelfTest passed' 0 ([int]$s5SelfObj.innerExitCode)
+        Assert-Equal 'S5A bootstrap inner WPF has uninstall switch button' $true ([bool]$s5SelfObj.innerReport.hasUninstallSwitchButton)
+        Assert-Equal 'S5A bootstrap cleaned up temp stage directory' $false ([IO.Directory]::Exists([string]$s5SelfObj.stageDir))
+
+        # 5B: End-to-end fresh install directly via single-file Setup.exe (no ZIP extraction, no .cmd)
+        $s5SpecInst = Join-Path $s5Lab 's5-install-spec.json'
+        $s5RepInst = Join-Path $s5Lab 's5-install-rep.json'
+        [IO.File]::WriteAllText($s5SpecInst, (@{
+            mode = 'Fresh'
+            parentPath = $s5InstallParent
+            desktopShortcut = $true
+            startMenuShortcut = $true
+            registerTask = $true
+            startWithWindows = $false
+            launchAfterFinish = $false
+            action = 'Install'
+        } | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        $s5InstPsi = [Diagnostics.ProcessStartInfo]::new($pkgOut5.SetupExePath, (
+            '-DesktopDirectory "' + $s5Desk + '" -StartMenuDirectory "' + $s5Start +
+            '" -MockStateDirectory "' + $s5Mock + '" -NoLaunch -AutomateScript "' + $s5SpecInst +
+            '" -ReportPath "' + $s5RepInst + '"'
+        ))
+        $s5InstPsi.UseShellExecute = $false
+        $s5InstPsi.EnvironmentVariables['CAMPUS_INSTALL_MOCK_STATE_DIR'] = $s5Mock
+        $s5InstPsi.EnvironmentVariables['LOCALAPPDATA'] = $s5Lad
+        $s5InstP = [Diagnostics.Process]::Start($s5InstPsi)
+        $null = $s5InstP.WaitForExit(45000)
+        Assert-Equal 'S5B single-file Setup.exe fresh install exits 0' 0 $s5InstP.ExitCode
+        $s5InstRepObj = [IO.File]::ReadAllText($s5RepInst, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $s5InstalledRoot = [string]$s5InstRepObj.installedRoot
+        Assert-Equal 'S5B single-file Setup.exe install succeeded' $true ([bool]$s5InstRepObj.succeeded)
+        Assert-Equal 'S5B installed root matches chosen custom folder' (Join-Path $s5InstallParent 'AHU-Campus-Helper-Windows') $s5InstalledRoot
+        Assert-Equal 'S5B installed root omits 卸载.cmd' $false ([IO.File]::Exists((Join-Path $s5InstalledRoot ([regex]::Unescape('\u5378\u8f7d.cmd')))))
+        Assert-Equal 'S5B installed root includes CampusSetup.exe graphical uninstaller' $true ([IO.File]::Exists((Join-Path $s5InstalledRoot 'CampusSetup.exe')))
+
+        $s5UninstReg = ([IO.File]::ReadAllText((Join-Path $s5Mock 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).AHUCampusHelper
+        Assert-Equal 'S5B ARP UninstallString points directly to GUI CampusSetup.exe' ('"' + (Join-Path $s5InstalledRoot 'CampusSetup.exe') + '" -Uninstall -InstallRoot "' + $s5InstalledRoot + '"') ([string]$s5UninstReg.UninstallString)
+        $s5SmShell = New-Object -ComObject WScript.Shell
+        try {
+            $s5SmSc = $s5SmShell.CreateShortcut((Join-Path $s5Start (Get-CampusUninstallShortcutName)))
+            Assert-Equal 'S5B StartMenu uninstall lnk targets GUI CampusSetup.exe directly' (Join-Path $s5InstalledRoot 'CampusSetup.exe') ([string]$s5SmSc.TargetPath)
+        } finally {
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($s5SmShell)
+        }
+
+        # Verify legacy v1.0.21 PowerShell UninstallString, StartMenu lnk & owned 卸载.cmd are recognized as owned and retired/upgraded cleanly
+        $s5LegacyCmd = Join-Path $s5InstalledRoot ([regex]::Unescape('\u5378\u8f7d.cmd'))
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'release\卸载.cmd') -Destination $s5LegacyCmd -Force
+        $s5Ps51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $s5LegacyUninstPs = Join-Path $s5InstalledRoot 'Uninstall-Release.ps1'
+        $s5LegacyRegObj = [ordered]@{
+            AHUCampusHelper = [ordered]@{
+                DisplayName = 'AHU 校园网助手'
+                DisplayVersion = '1.0.21'
+                DisplayIcon = ((Join-Path $s5InstalledRoot 'Tray\CampusTray.exe') + ',0')
+                InstallLocation = $s5InstalledRoot
+                UninstallString = ('"' + $s5Ps51 + '" -NoProfile -ExecutionPolicy Bypass -File "' + $s5LegacyUninstPs + '" -InstallRoot "' + $s5InstalledRoot + '"')
+                QuietUninstallString = [string]$s5UninstReg.QuietUninstallString
+            }
+        }
+        [IO.File]::WriteAllText((Join-Path $s5Mock 'uninstall-registry.json'), ($s5LegacyRegObj | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        Assert-Equal 'S5B legacy v1.0.21 PowerShell UninstallString still recognized as owned' $true (Test-CampusUninstallRegistryOwned -Entry $s5LegacyRegObj.AHUCampusHelper -RootPath $s5InstalledRoot)
+
+        # In-place upgrade via single-file Setup.exe upgrades ARP to GUI CampusSetup.exe and retires owned legacy 卸载.cmd
+        $s5SpecUpg = Join-Path $s5Lab 's5-upgrade-spec.json'
+        $s5RepUpg = Join-Path $s5Lab 's5-upgrade-rep.json'
+        [IO.File]::WriteAllText($s5SpecUpg, (@{
+            mode = 'InPlace'
+            launchAfterFinish = $false
+            action = 'Install'
+        } | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        $s5UpgPsi = [Diagnostics.ProcessStartInfo]::new($pkgOut5.SetupExePath, (
+            '-DesktopDirectory "' + $s5Desk + '" -StartMenuDirectory "' + $s5Start +
+            '" -MockStateDirectory "' + $s5Mock + '" -NoLaunch -AutomateScript "' + $s5SpecUpg +
+            '" -ReportPath "' + $s5RepUpg + '"'
+        ))
+        $s5UpgPsi.UseShellExecute = $false
+        $s5UpgPsi.EnvironmentVariables['CAMPUS_INSTALL_MOCK_STATE_DIR'] = $s5Mock
+        $s5UpgPsi.EnvironmentVariables['LOCALAPPDATA'] = $s5Lad
+        $s5UpgP = [Diagnostics.Process]::Start($s5UpgPsi)
+        $null = $s5UpgP.WaitForExit(45000)
+        Assert-Equal 'S5B single-file Setup.exe in-place upgrade from legacy exits 0' 0 $s5UpgP.ExitCode
+        Assert-Equal 'S5B in-place upgrade retired owned legacy 卸载.cmd' $false ([IO.File]::Exists($s5LegacyCmd))
+        $s5UpgradedReg = ([IO.File]::ReadAllText((Join-Path $s5Mock 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).AHUCampusHelper
+        Assert-Equal 'S5B in-place upgrade upgraded ARP UninstallString to GUI CampusSetup.exe' ('"' + (Join-Path $s5InstalledRoot 'CampusSetup.exe') + '" -Uninstall -InstallRoot "' + $s5InstalledRoot + '"') ([string]$s5UpgradedReg.UninstallString)
+
+        # 5C: Re-running single-file Setup.exe -> click 卸载已安装版本 (SwitchToUninstall) -> complete Fluent uninstall!
+        $s5SpecUninst = Join-Path $s5Lab 's5-switch-uninst-spec.json'
+        $s5RepUninst = Join-Path $s5Lab 's5-switch-uninst-rep.json'
+        [IO.File]::WriteAllText($s5SpecUninst, (@{
+            action = 'SwitchToUninstall'
+            uninstallSpec = @{
+                mode = 'Complete'
+                confirmUninstall = $true
+                action = 'Uninstall'
+            }
+        } | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        $s5UnPsi = [Diagnostics.ProcessStartInfo]::new($pkgOut5.SetupExePath, (
+            '-DesktopDirectory "' + $s5Desk + '" -StartMenuDirectory "' + $s5Start +
+            '" -MockStateDirectory "' + $s5Mock + '" -AutomateScript "' + $s5SpecUninst +
+            '" -ReportPath "' + $s5RepUninst + '"'
+        ))
+        $s5UnPsi.UseShellExecute = $false
+        $s5UnPsi.EnvironmentVariables['CAMPUS_INSTALL_MOCK_STATE_DIR'] = $s5Mock
+        $s5UnPsi.EnvironmentVariables['LOCALAPPDATA'] = $s5Lad
+        $s5UnP = [Diagnostics.Process]::Start($s5UnPsi)
+        $null = $s5UnP.WaitForExit(45000)
+        Assert-Equal 'S5C Setup.exe SwitchToUninstall exits 0' 0 $s5UnP.ExitCode
+        $s5UnObj = [IO.File]::ReadAllText($s5RepUninst, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        Assert-Equal 'S5C Setup.exe showed uninstall switch button for existing install' $true ([bool]$s5UnObj.uninstallSwitchVisible)
+        Assert-Equal 'S5C Setup.exe SwitchToUninstall succeeded' $true ([bool]$s5UnObj.uninstallSucceeded)
+        Assert-Equal 'S5C Setup.exe SwitchToUninstall removed installed root completely' $false ([IO.Directory]::Exists($s5InstalledRoot))
+        Assert-Equal 'S5C Setup.exe SwitchToUninstall removed Desktop shortcut' $false ([IO.File]::Exists((Join-Path $s5Desk (Get-CampusAppShortcutName))))
+        Assert-Equal 'S5C Setup.exe SwitchToUninstall removed StartMenu uninstall shortcut' $false ([IO.File]::Exists((Join-Path $s5Start (Get-CampusUninstallShortcutName))))
+        $s5RegAfter = [IO.File]::ReadAllText((Join-Path $s5Mock 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+        Assert-Equal 'S5C Setup.exe SwitchToUninstall removed ARP uninstall entry' $false ($null -ne $s5RegAfter -and $null -ne $s5RegAfter.PSObject.Properties['AHUCampusHelper'])
+    } finally {
+        $env:CAMPUS_INSTALL_MOCK_STATE_DIR = $prevS5Mock
+        $env:LOCALAPPDATA = $prevS5Lad
+    }
 
     Assert-Equal 'tray build artifact exists' $true ([IO.File]::Exists((Join-Path $repoRoot 'src\Tray\CampusTray.exe')))
     Write-Output ("Checks: {0}; failures: {1}" -f $script:checks, $script:failures)

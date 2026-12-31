@@ -1298,10 +1298,10 @@ namespace AHU.CampusNetwork.Setup
                 result.Headline = "检测到当前为源码目录，不能直接作为正式安装包运行";
                 result.DetailMessage =
                     "您当前打开的是 GitHub 源码仓库或源码压缩包（如点击了绿色的 Code -> Download ZIP，或下载了 Release 底部的 Source code），其中不含已编译好的 Windows 程序文件（payload\\）。\r\n\r\n" +
-                    "请按以下步骤获取正式 Windows 离线安装包：\r\n" +
+                    "请按以下步骤获取正式 Windows 安装程序：\r\n" +
                     "1. 打开官方最新发布页：\r\n   " + OfficialReleaseUrl + "\r\n" +
-                    "2. 在页面下方“Assets”中下载形如 AHU-Campus-Helper-Windows-v版本号.zip 的正式安装包（切勿下载 Code -> Download ZIP 或 Source code）。\r\n" +
-                    "3. 将下载好的 ZIP 完整解压到本地普通文件夹后，再双击其中的“安装.cmd”。";
+                    "2. 在页面下方“Assets”中直接下载单文件安装程序 AHU-Campus-Helper-Windows-v版本号-Setup.exe 并双击安装（切勿下载 Code -> Download ZIP 或 Source code）。\r\n" +
+                    "3. 如需使用离线压缩包 AHU-Campus-Helper-Windows-v版本号.zip，请完整解压到本地普通文件夹后再运行。";
                 return result;
             }
 
@@ -1313,9 +1313,10 @@ namespace AHU.CampusNetwork.Setup
             result.DetailMessage =
                 "缺失必需文件（示例）：" + sample + "\r\n\r\n" +
                 "可能原因与解决方法：\r\n" +
-                "1. 您可能直接在压缩包预览窗口中双击了安装程序。请先将整个 ZIP 压缩包【完整解压】到本地普通文件夹后再运行。\r\n" +
-                "2. 若杀毒软件误隔离了 payload\\ 目录下的组件，请核对官方同版本 .sha256 校验值后恢复并重新解压。\r\n" +
-                "3. 官方正式安装包获取地址：\r\n   " + OfficialReleaseUrl;
+                "1. 推荐直接下载单文件安装程序 AHU-Campus-Helper-Windows-v版本号-Setup.exe 双击安装，无需手动解压。\r\n" +
+                "2. 若使用的是离线 ZIP 包，请先将整个 ZIP 压缩包【完整解压】到本地普通文件夹后再运行，切勿在压缩包预览窗口中直接双击。\r\n" +
+                "3. 若杀毒软件误隔离了 payload\\ 目录下的组件，请核对官方同版本 .sha256 校验值后恢复并重试。\r\n" +
+                "4. 官方正式安装包获取地址：\r\n   " + OfficialReleaseUrl;
             return result;
         }
     }
@@ -1413,9 +1414,9 @@ namespace AHU.CampusNetwork.Setup
                 var res = ps.Invoke();
                 if (res != null && res.Count > 0 && res[0] != null)
                 {
-                    return Convert.ToString(res[0].BaseObject, CultureInfo.InvariantCulture) ?? "1.0.21";
+                    return Convert.ToString(res[0].BaseObject, CultureInfo.InvariantCulture) ?? "1.0.22";
                 }
-                return "1.0.21";
+                return "1.0.22";
             }
         }
 
@@ -2091,6 +2092,7 @@ Uninstall-CampusAutoLogin @Params
         internal CheckBox StartWithWindowsCheckBox;
         internal CheckBox LaunchAfterFinishCheckBox;
 
+        internal Button OpenUninstallWizardButton;
         internal Button ConfigCancelButton;
         internal Button StartInstallButton;
 
@@ -2125,12 +2127,13 @@ Uninstall-CampusAutoLogin @Params
         internal string CurrentPageName;
         internal int FinalExitCode;
         internal InstallExecutionOutcome LastOutcome;
+        internal UninstallExecutionOutcome LastUninstallOutcome;
 
         internal SetupWizardWindow(SetupOptionsContext ctx, PackagePrecheckResult pkgCheck)
         {
             options = ctx;
             precheck = pkgCheck;
-            appVersion = "1.0.21";
+            appVersion = "1.0.22";
             discoveredInstalls = new List<DiscoveredInstallInfo>();
             CurrentPageName = "Config";
             FinalExitCode = 0;
@@ -2504,6 +2507,18 @@ Uninstall-CampusAutoLogin @Params
 
             // Footer
             var footer = CreateFooterBar();
+            var footerGrid = new Grid();
+            footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            OpenUninstallWizardButton = SetupTheme.CreateButton("卸载已安装版本", false, 128);
+            OpenUninstallWizardButton.HorizontalAlignment = HorizontalAlignment.Left;
+            OpenUninstallWizardButton.ToolTip = "打开安全卸载向导，可彻底清理或保留当前账号与设置";
+            OpenUninstallWizardButton.Visibility = Visibility.Collapsed;
+            OpenUninstallWizardButton.Click += (s, e) => OpenUninstallWizard(null);
+            Grid.SetColumn(OpenUninstallWizardButton, 0);
+            footerGrid.Children.Add(OpenUninstallWizardButton);
+
             var footerPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             ConfigCancelButton = SetupTheme.CreateButton("取消", false, 92);
             ConfigCancelButton.Margin = new Thickness(0, 0, 10, 0);
@@ -2516,7 +2531,10 @@ Uninstall-CampusAutoLogin @Params
             StartInstallButton.Click += OnStartInstallClicked;
             footerPanel.Children.Add(ConfigCancelButton);
             footerPanel.Children.Add(StartInstallButton);
-            footer.Child = footerPanel;
+            Grid.SetColumn(footerPanel, 1);
+            footerGrid.Children.Add(footerPanel);
+
+            footer.Child = footerGrid;
             Grid.SetRow(footer, 1);
             page.Children.Add(footer);
 
@@ -2899,6 +2917,7 @@ Uninstall-CampusAutoLogin @Params
                 if (primaryModernInstall == null && legacyInstall == null)
                 {
                     ExistingInstallCard.Visibility = Visibility.Collapsed;
+                    if (OpenUninstallWizardButton != null) OpenUninstallWizardButton.Visibility = Visibility.Collapsed;
                     ModeInPlaceRadio.Visibility = Visibility.Collapsed;
                     ModeMigrateRadio.Visibility = Visibility.Collapsed;
                     ModeLegacyRadio.Visibility = Visibility.Collapsed;
@@ -2914,6 +2933,7 @@ Uninstall-CampusAutoLogin @Params
                 else
                 {
                     ExistingInstallCard.Visibility = Visibility.Visible;
+                    if (OpenUninstallWizardButton != null) OpenUninstallWizardButton.Visibility = Visibility.Visible;
                     var summarySb = new StringBuilder();
                     if (primaryModernInstall != null)
                     {
@@ -3133,6 +3153,71 @@ Uninstall-CampusAutoLogin @Params
         private static void ApplyBannerTone(Border border, TextBlock label, WizardTone tone, string message)
         {
             SetupTheme.ApplyToneDynamic(border, label, tone, message);
+        }
+
+        internal void OpenUninstallWizard(Action<UninstallWizardWindow> onChildRendered)
+        {
+            if (isInstalling || precheck == null || !precheck.IsValid) return;
+            string targetRoot = "";
+            if (primaryModernInstall != null && !String.IsNullOrWhiteSpace(primaryModernInstall.RootPath))
+                targetRoot = primaryModernInstall.RootPath;
+            else if (legacyInstall != null && !String.IsNullOrWhiteSpace(legacyInstall.RootPath))
+                targetRoot = legacyInstall.RootPath;
+            if (String.IsNullOrWhiteSpace(targetRoot)) return;
+
+            var uCtx = new SetupOptionsContext();
+            uCtx.IsUninstall = true;
+            uCtx.InstallRoot = targetRoot;
+            uCtx.ModuleRoot = precheck.PayloadRoot;
+            uCtx.PackageRoot = precheck.PackageRoot;
+            uCtx.DesktopDirectory = options.DesktopDirectory;
+            uCtx.StartMenuDirectory = options.StartMenuDirectory;
+            uCtx.MockStateDirectory = options.MockStateDirectory;
+            uCtx.TaskName = options.TaskName;
+            uCtx.RunValueName = options.RunValueName;
+            uCtx.UninstallKeyName = String.IsNullOrWhiteSpace(options.UninstallKeyName) ? "AHUCampusHelper" : options.UninstallKeyName;
+            uCtx.NoShortcuts = options.NoShortcuts;
+            uCtx.NoUninstallEntry = options.NoUninstallEntry;
+            uCtx.RemoveUninstallEntry = options.RemoveUninstallEntry;
+
+            var uninstWin = new UninstallWizardWindow(uCtx, precheck.PayloadRoot, true, "");
+            if (onChildRendered != null)
+            {
+                uninstWin.ContentRendered += (cs, ce) =>
+                {
+                    uninstWin.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => onChildRendered(uninstWin)));
+                };
+            }
+
+            Hide();
+            try
+            {
+                uninstWin.ShowDialog();
+            }
+            catch
+            {
+                Show();
+                throw;
+            }
+
+            LastUninstallOutcome = uninstWin.LastOutcome;
+            if (uninstWin.LastOutcome != null && uninstWin.LastOutcome.Succeeded)
+            {
+                FinalExitCode = uninstWin.FinalExitCode;
+                Close();
+                return;
+            }
+
+            if (onChildRendered != null)
+            {
+                FinalExitCode = uninstWin.FinalExitCode;
+                Close();
+                return;
+            }
+
+            InitializeFromEnvironment();
+            Show();
+            Activate();
         }
 
         private void OnBrowseClicked(object sender, RoutedEventArgs e)
@@ -4418,7 +4503,7 @@ Uninstall-CampusAutoLogin @Params
             sb.Append("目标卸载目录：").Append(outcome.RootPath).Append("\r\n");
             sb.Append("目录最终状态：").Append(
                 outcome.RemovedEmptyRootDirectory ? "已确认归属并完整移除空目录"
-                : (deferredCmdSelfDelete ? "已确认归属，关闭本窗口后将随卸载脚本一并自动移除空目录"
+                : (deferredCmdSelfDelete ? "已确认归属，关闭本窗口后将随卸载程序一并自动移除空目录"
                 : (outcome.AlreadyRemoved ? "此前已移除（本次重复执行幂等完成）" : "目录内存在按选择保留或受保护的文件，目录已保留"))).Append("\r\n");
             sb.Append("已清理归属文件数：").Append(outcome.DeletedFileCount).Append(" 项");
             if (outcome.CleanedBackupCount > 0)
@@ -5561,6 +5646,116 @@ Uninstall-CampusAutoLogin @Params
 
     internal static class Program
     {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetStdHandle(int nStdHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetFileType(IntPtr hFile);
+
+        private static bool HasRealRedirectedStdHandle(int nStdHandle)
+        {
+            IntPtr h = GetStdHandle(nStdHandle);
+            if (h == IntPtr.Zero || h == new IntPtr(-1)) return false;
+            uint ft = GetFileType(h);
+            return ft == 1u || ft == 3u;
+        }
+
+        private static int RunProcessWithStdioForwarding(ProcessStartInfo psi)
+        {
+            bool redirIn = HasRealRedirectedStdHandle(-10);
+            bool redirOut = HasRealRedirectedStdHandle(-11);
+            bool redirErr = HasRealRedirectedStdHandle(-12);
+
+            psi.RedirectStandardInput = redirIn;
+            psi.RedirectStandardOutput = redirOut;
+            psi.RedirectStandardError = redirErr;
+
+            using (Process proc = Process.Start(psi))
+            {
+                Thread inThread = null;
+                Thread outThread = null;
+                Thread errThread = null;
+
+                if (redirIn)
+                {
+                    inThread = new Thread(() =>
+                    {
+                        try
+                        {
+                            using (Stream src = Console.OpenStandardInput())
+                            {
+                                byte[] buf = new byte[4096];
+                                int read;
+                                while ((read = src.Read(buf, 0, buf.Length)) > 0)
+                                {
+                                    proc.StandardInput.BaseStream.Write(buf, 0, read);
+                                    proc.StandardInput.BaseStream.Flush();
+                                }
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            try { proc.StandardInput.Close(); } catch { }
+                        }
+                    });
+                    inThread.IsBackground = true;
+                    inThread.Start();
+                }
+
+                if (redirOut)
+                {
+                    outThread = new Thread(() =>
+                    {
+                        try
+                        {
+                            using (Stream dst = Console.OpenStandardOutput())
+                            {
+                                byte[] buf = new byte[4096];
+                                int read;
+                                while ((read = proc.StandardOutput.BaseStream.Read(buf, 0, buf.Length)) > 0)
+                                {
+                                    dst.Write(buf, 0, read);
+                                    dst.Flush();
+                                }
+                            }
+                        }
+                        catch { }
+                    });
+                    outThread.IsBackground = true;
+                    outThread.Start();
+                }
+
+                if (redirErr)
+                {
+                    errThread = new Thread(() =>
+                    {
+                        try
+                        {
+                            using (Stream dst = Console.OpenStandardError())
+                            {
+                                byte[] buf = new byte[4096];
+                                int read;
+                                while ((read = proc.StandardError.BaseStream.Read(buf, 0, buf.Length)) > 0)
+                                {
+                                    dst.Write(buf, 0, read);
+                                    dst.Flush();
+                                }
+                            }
+                        }
+                        catch { }
+                    });
+                    errThread.IsBackground = true;
+                    errThread.Start();
+                }
+
+                proc.WaitForExit();
+                if (outThread != null) outThread.Join(5000);
+                if (errThread != null) errThread.Join(5000);
+                return proc.ExitCode;
+            }
+        }
+
         [STAThread]
         internal static int Main(string[] args)
         {
@@ -5701,6 +5896,86 @@ Uninstall-CampusAutoLogin @Params
             }
             catch { }
 
+            // Support CLI/scripted callers invoking UninstallString or StartMenu uninstall shortcut with -NoWizard / -Quiet
+            bool cliUninstallRequested = false;
+            bool cliQuietRequested = false;
+            for (int i = 0; i < originalArgs.Length; i++)
+            {
+                string tok = (originalArgs[i] ?? "").Trim();
+                if (String.Equals(tok, "-Quiet", StringComparison.OrdinalIgnoreCase))
+                {
+                    cliUninstallRequested = true;
+                    cliQuietRequested = true;
+                }
+                else if (String.Equals(tok, "-NoWizard", StringComparison.OrdinalIgnoreCase))
+                {
+                    cliUninstallRequested = true;
+                }
+            }
+            if (cliUninstallRequested)
+            {
+                string scriptSrc = "";
+                if (!String.IsNullOrEmpty(exeDir) && File.Exists(Path.Combine(exeDir, "Uninstall-Release.ps1")))
+                    scriptSrc = Path.Combine(exeDir, "Uninstall-Release.ps1");
+                else if (!String.IsNullOrWhiteSpace(ctx.PackageRoot) && File.Exists(Path.Combine(ctx.PackageRoot, "scripts\\Uninstall-Release.ps1")))
+                    scriptSrc = Path.Combine(ctx.PackageRoot, "scripts\\Uninstall-Release.ps1");
+                else if (!String.IsNullOrWhiteSpace(ctx.InstallRoot) && File.Exists(Path.Combine(ctx.InstallRoot, "Uninstall-Release.ps1")))
+                    scriptSrc = Path.Combine(ctx.InstallRoot, "Uninstall-Release.ps1");
+
+                if (String.IsNullOrEmpty(scriptSrc))
+                {
+                    Console.WriteLine("[ERROR_CODE: INCOMPLETE_RELEASE_PACKAGE] (ExitCode=11)");
+                    Console.WriteLine("未找到命令行卸载脚本 Uninstall-Release.ps1。");
+                    return 11;
+                }
+
+                bool selfInsideTarget = !String.IsNullOrWhiteSpace(ctx.InstallRoot) && PathIsInside(exePath, ctx.InstallRoot);
+                string ps51 = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                    "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+                var cliArgBuilder = new StringBuilder();
+                cliArgBuilder.Append("-NoProfile -ExecutionPolicy Bypass -File ").Append(QuoteWin32Arg(scriptSrc));
+                for (int i = 0; i < originalArgs.Length; i++)
+                {
+                    string tok = originalArgs[i] ?? "";
+                    if (String.Equals(tok.Trim(), "-Uninstall", StringComparison.OrdinalIgnoreCase)) continue;
+                    cliArgBuilder.Append(' ').Append(QuoteWin32Arg(tok));
+                }
+
+                PowerShellInstallBridge.SanitizePs51ModulePath();
+                var cliPsi = new ProcessStartInfo(ps51, cliArgBuilder.ToString());
+                cliPsi.UseShellExecute = false;
+                cliPsi.CreateNoWindow = cliQuietRequested || HasRealRedirectedStdHandle(-10) || HasRealRedirectedStdHandle(-11);
+                cliPsi.WorkingDirectory = Environment.SystemDirectory;
+                if (selfInsideTarget)
+                {
+                    cliPsi.EnvironmentVariables["CAMPUS_UNINSTALL_FROM_SETUP_EXE"] = "1";
+                    cliPsi.EnvironmentVariables["CAMPUS_UNINSTALL_SETUP_ROOT"] = exeDir;
+                }
+
+                int cliExit = RunProcessWithStdioForwarding(cliPsi);
+
+                if (selfInsideTarget && cliExit == 0 && !File.Exists(Path.Combine(ctx.InstallRoot, "Uninstall-Release.ps1")))
+                {
+                    string fullSelfExe = Path.GetFullPath(exePath);
+                    string fullTargetDir = Path.GetFullPath(ctx.InstallRoot).TrimEnd('\\', '/');
+                    string selfDelArgs = "/d /c \"for /L %i in (1,1,20) do @(del /f /q \"%AHU_SELF_EXE%\" >nul 2>&1 & rmdir \"%AHU_TARGET_DIR%\" >nul 2>&1 & if not exist \"%AHU_SELF_EXE%\" exit /b 0 & ping 127.0.0.1 -n 2 >nul)\"";
+                    var delPsi = new ProcessStartInfo("cmd.exe", selfDelArgs);
+                    delPsi.UseShellExecute = false;
+                    delPsi.CreateNoWindow = true;
+                    delPsi.RedirectStandardInput = true;
+                    delPsi.RedirectStandardOutput = true;
+                    delPsi.RedirectStandardError = true;
+                    delPsi.WorkingDirectory = Environment.SystemDirectory;
+                    delPsi.EnvironmentVariables["AHU_SELF_EXE"] = fullSelfExe;
+                    delPsi.EnvironmentVariables["AHU_TARGET_DIR"] = fullTargetDir;
+                    using (Process delProc = Process.Start(delPsi))
+                    {
+                        try { delProc.StandardInput.Close(); } catch { }
+                    }
+                }
+                return cliExit;
+            }
+
             // If CampusSetup.exe was launched directly from inside TargetInstallRoot,
             // clone EXE + CampusInstall.psm1 + Runtime.ps1 to %TEMP%\ahu-uninst-<8hex> so self-deletion works cleanly.
             if (String.IsNullOrWhiteSpace(ctx.SelfCleanBootstrapDir) &&
@@ -5711,7 +5986,6 @@ Uninstall-CampusAutoLogin @Params
                 File.Exists(Path.Combine(exeDir, "CampusInstall.psm1")))
             {
                 string cloneDir = Path.Combine(Path.GetTempPath(), "ahu-uninst-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-                bool syncWaitForClone = !String.IsNullOrWhiteSpace(ctx.AutomateScriptPath);
                 try
                 {
                     Directory.CreateDirectory(cloneDir);
@@ -5723,10 +5997,7 @@ Uninstall-CampusAutoLogin @Params
 
                     var argBuilder = new StringBuilder();
                     argBuilder.Append("-Uninstall -ModuleRoot ").Append(QuoteWin32Arg(cloneDir));
-                    if (syncWaitForClone)
-                        argBuilder.Append(" -SkipSelfSetupExe");
-                    else
-                        argBuilder.Append(" -SelfCleanBootstrap ").Append(QuoteWin32Arg(cloneDir));
+                    argBuilder.Append(" -SkipSelfSetupExe");
 
                     for (int i = 0; i < originalArgs.Length; i++)
                     {
@@ -5742,10 +6013,6 @@ Uninstall-CampusAutoLogin @Params
                     psi.UseShellExecute = false;
                     psi.WorkingDirectory = Environment.SystemDirectory;
                     Process childProc = Process.Start(psi);
-                    if (!syncWaitForClone)
-                    {
-                        return 0;
-                    }
 
                     childProc.WaitForExit();
                     int childExit = childProc.ExitCode;
@@ -5765,12 +6032,13 @@ Uninstall-CampusAutoLogin @Params
                     {
                         string fullSelfExe = Path.GetFullPath(exePath);
                         string fullTargetDir = Path.GetFullPath(ctx.InstallRoot).TrimEnd('\\', '/');
-                        string selfDelArgs = "/c \"for /L %i in (1,1,20) do @(del /f /q \"" + fullSelfExe + "\" >nul 2>&1 & rmdir \"" + fullTargetDir +
-                            "\" >nul 2>&1 & if not exist \"" + fullSelfExe + "\" exit /b 0 & ping 127.0.0.1 -n 2 >nul)\"";
+                        string selfDelArgs = "/d /c \"for /L %i in (1,1,20) do @(del /f /q \"%AHU_SELF_EXE%\" >nul 2>&1 & rmdir \"%AHU_TARGET_DIR%\" >nul 2>&1 & if not exist \"%AHU_SELF_EXE%\" exit /b 0 & ping 127.0.0.1 -n 2 >nul)\"";
                         var delPsi = new ProcessStartInfo("cmd.exe", selfDelArgs);
                         delPsi.UseShellExecute = false;
                         delPsi.CreateNoWindow = true;
                         delPsi.WorkingDirectory = Environment.SystemDirectory;
+                        delPsi.EnvironmentVariables["AHU_SELF_EXE"] = fullSelfExe;
+                        delPsi.EnvironmentVariables["AHU_TARGET_DIR"] = fullTargetDir;
                         Process.Start(delPsi);
                     }
                     return childExit;
@@ -5860,12 +6128,15 @@ Uninstall-CampusAutoLogin @Params
                     try
                     {
                         string bd = Path.GetFullPath(ctx.SelfCleanBootstrapDir).TrimEnd('\\', '/');
-                        string cmdArgs = "/c \"ping 127.0.0.1 -n 2 >nul & del /f /q \"" + Path.Combine(bd, "CampusSetup.exe") + "\" \"" +
-                            Path.Combine(bd, "CampusInstall.psm1") + "\" \"" + Path.Combine(bd, "Runtime.ps1") + "\" >nul 2>&1 & rmdir \"" + bd + "\" >nul 2>&1\"";
+                        string cmdArgs = "/d /c \"ping 127.0.0.1 -n 2 >nul & del /f /q \"%AHU_BOOT_EXE%\" \"%AHU_BOOT_MOD%\" \"%AHU_BOOT_RT%\" >nul 2>&1 & rmdir \"%AHU_BOOT_DIR%\" >nul 2>&1\"";
                         var cleanPsi = new ProcessStartInfo("cmd.exe", cmdArgs);
                         cleanPsi.UseShellExecute = false;
                         cleanPsi.CreateNoWindow = true;
                         cleanPsi.WorkingDirectory = Environment.SystemDirectory;
+                        cleanPsi.EnvironmentVariables["AHU_BOOT_DIR"] = bd;
+                        cleanPsi.EnvironmentVariables["AHU_BOOT_EXE"] = Path.Combine(bd, "CampusSetup.exe");
+                        cleanPsi.EnvironmentVariables["AHU_BOOT_MOD"] = Path.Combine(bd, "CampusInstall.psm1");
+                        cleanPsi.EnvironmentVariables["AHU_BOOT_RT"] = Path.Combine(bd, "Runtime.ps1");
                         Process.Start(cleanPsi);
                     }
                     catch { }
@@ -6532,6 +6803,8 @@ Uninstall-CampusAutoLogin @Params
             report["packageErrorCode"] = precheck.ErrorCode ?? "";
             report["exitCode"] = precheck.IsValid ? 0 : precheck.ExitCode;
             report["hasIcon"] = win.Icon != null;
+            report["hasUninstallSwitchButton"] = win.OpenUninstallWizardButton != null;
+            report["uninstallSwitchVisible"] = win.OpenUninstallWizardButton != null && win.OpenUninstallWizardButton.Visibility == Visibility.Visible;
             report["initialPage"] = win.CurrentPageName;
             report["desktopDefaultChecked"] = win.DesktopShortcutCheckBox.IsChecked == true;
             report["startMenuDefaultChecked"] = win.StartMenuShortcutCheckBox.IsChecked == true;
@@ -6553,6 +6826,14 @@ Uninstall-CampusAutoLogin @Params
                 report["noDoubleNesting"] = String.Equals(previewFromParent, previewFromDedicated, StringComparison.OrdinalIgnoreCase)
                     && previewFromParent.EndsWith("\\AHU-Campus-Helper-Windows", StringComparison.OrdinalIgnoreCase)
                     && previewFromParent.IndexOf("AHU-Campus-Helper-Windows\\AHU-Campus-Helper-Windows", StringComparison.OrdinalIgnoreCase) < 0;
+            }
+
+            if (win.LastUninstallOutcome != null)
+            {
+                report["uninstallSucceeded"] = win.LastUninstallOutcome.Succeeded;
+                report["uninstallRoot"] = win.LastUninstallOutcome.RootPath ?? "";
+                report["uninstallRemovedEmptyRoot"] = win.LastUninstallOutcome.RemovedEmptyRootDirectory;
+                report["uninstallKeptAccount"] = win.LastUninstallOutcome.KeptAccountAndSettings;
             }
 
             if (!String.IsNullOrWhiteSpace(ctx.SelfTestReportPath))
@@ -6598,6 +6879,14 @@ Uninstall-CampusAutoLogin @Params
                 report["oldRootCleanupStatus"] = win.LastOutcome.OldRootCleanupStatus ?? "";
                 report["uninstallRegistryStatus"] = win.LastOutcome.UninstallRegistryStatus ?? "";
                 report["preservedNotices"] = win.LastOutcome.PreservedNotices ?? new string[0];
+            }
+
+            if (win.LastUninstallOutcome != null)
+            {
+                report["uninstallSucceeded"] = win.LastUninstallOutcome.Succeeded;
+                report["uninstallRoot"] = win.LastUninstallOutcome.RootPath ?? "";
+                report["uninstallRemovedEmptyRoot"] = win.LastUninstallOutcome.RemovedEmptyRootDirectory;
+                report["uninstallKeptAccount"] = win.LastUninstallOutcome.KeptAccountAndSettings;
             }
 
             if (!String.IsNullOrWhiteSpace(ctx.SelfTestReportPath))
@@ -6673,6 +6962,30 @@ Uninstall-CampusAutoLogin @Params
             report["migrationBannerText"] = win.MigrationFromToText.Text;
 
             string action = spec.ContainsKey("action") && spec["action"] != null ? Convert.ToString(spec["action"]) : "Install";
+            report["uninstallSwitchVisible"] = win.OpenUninstallWizardButton != null && win.OpenUninstallWizardButton.Visibility == Visibility.Visible;
+            if (String.Equals(action, "SwitchToUninstall", StringComparison.OrdinalIgnoreCase))
+            {
+                if (win.OpenUninstallWizardButton == null || win.OpenUninstallWizardButton.Visibility != Visibility.Visible)
+                {
+                    trace.Add("UninstallSwitchUnavailable");
+                    win.FinalExitCode = 12;
+                    win.Close();
+                    return;
+                }
+                trace.Add("ClickOpenUninstallWizard");
+                var uSpec = spec.ContainsKey("uninstallSpec") && spec["uninstallSpec"] is Dictionary<string, object>
+                    ? (Dictionary<string, object>)spec["uninstallSpec"]
+                    : new Dictionary<string, object>();
+                var uReport = new Dictionary<string, object>();
+                var uTrace = new List<string>();
+                win.OpenUninstallWizard(uWin =>
+                {
+                    DriveUninstallAutomationSteps(uWin, uSpec, uTrace, uReport);
+                });
+                report["uninstallTrace"] = uTrace.ToArray();
+                report["uninstallReport"] = uReport;
+                return;
+            }
             if (String.Equals(action, "ValidateOnly", StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(action, "CancelOnConfig", StringComparison.OrdinalIgnoreCase))
             {

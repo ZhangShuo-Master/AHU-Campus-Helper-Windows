@@ -83,8 +83,9 @@
 
 ## 安装与升级
 
-1. **下载正式安装包**：打开 [官方最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest)（`https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest`），在 **Assets** 中下载 **`AHU-Campus-Helper-Windows-v<版本号>.zip`**（可选同时下载同名 `.sha256` 校验文件）。
-2. **解压并运行向导**：将压缩包**完整解压**到本地文件夹，双击 **`安装.cmd`** 打开中文图形安装向导。支持自选安装位置（含 D 盘、中文与空格路径）、原地升级或从旧路径迁移，全程自动保留已有账号与设置。
+1. **下载单文件安装程序（推荐）**：打开 [官方最新发布页](https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest)（`https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest`），在 **Assets** 中下载 **`AHU-Campus-Helper-Windows-v<版本号>-Setup.exe`**（可选同时下载同名 `.sha256` 校验文件）。
+2. **双击直接安装**：双击下载好的 **`Setup.exe`** 即可直接打开中文 Fluent 图形安装向导——**无需手动解压，无需点击 `.cmd`，无需管理员权限**。支持自选安装位置（含 D 盘、中文与空格路径）、原地升级或从旧路径迁移，全程自动保留已有账号与设置，向导关闭后自动清理临时文件。
+   > 若首次下载运行遇到 Windows SmartScreen 提示，核对来自本官方仓库（或核验 `.sha256`）后点击「更多信息 → 仍要运行」即可。也同时提供离线压缩包 `AHU-Campus-Helper-Windows-v<版本号>.zip` 供旧版应用内一键升级或脚本部署使用。
 3. **保存校园网账号**：安装完成后打开主窗口（或右键右下角托盘图标），进入 **「账号管理」** 保存你的校园网账号和密码即可。
 
 > [!WARNING]
@@ -92,7 +93,12 @@
 
 - **运行环境**：Windows 10 / 11（基于系统内置 PowerShell 5.1 与 .NET Framework 4.8，免管理员权限）；网页登录需要 Microsoft Edge WebView2 运行时（Windows 11 默认自带）。
 - **软件更新**：已安装正式版可在托盘右键菜单或 **设置 → 启动与通知** 中点击 **「检查更新」**，发现新版本后点击 **「立即更新」** 确认即可原地升级，也可选择 **「仅下载安装包」** 手动安装。
-- **安全卸载**：在 Windows **设置 → 应用 → 已安装的应用** 中卸载「AHU 校园网助手」，或运行开始菜单 / 安装目录中的 **卸载** 入口。默认彻底清理程序、账号、Wi-Fi 副本、配置、日志、缓存与升级备份；也可切换保留模式以留存当前账号与设置（历史备份中的旧凭据副本仍会清除）。
+- **安全卸载（全程图形界面，无需点击 `.cmd`）**：可通过以下任一入口直接打开 Fluent 安全卸载向导：
+  1. 在助手 **应用设置** 页面底部点击 **「打开卸载向导」**；
+  2. 在 Windows **设置 → 应用 → 已安装的应用** 中找到「AHU 校园网助手」点击 **「卸载」**；
+  3. 在开始菜单中点击 **「卸载 AHU 校园网助手」**；
+  4. 再次双击 **`AHU-Campus-Helper-Windows-v<版本号>-Setup.exe`**，点击左下角 **「卸载已安装版本」**（或双击安装目录中的 `CampusSetup.exe`）。
+  默认彻底清理程序、账号、Wi-Fi 副本、配置、日志、缓存与升级备份；也可切换保留模式以留存当前账号与设置（历史备份中的旧凭据副本仍会清除）。
 
 ---
 
@@ -154,15 +160,15 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 
 单独测试在线更新下载校验可运行 `.\tests\ReleaseUpdates.Tests.ps1 -Live`。实网只读探针与完整验收流程请参考 [docs/验收指南.md](docs/验收指南.md)。
 
-**打包正式离线发布包**（输出至 `dist\AHU-Campus-Helper-Windows-v<版本>.zip` 与 `.sha256`）：
+**打包正式发布产物**（同时输出单文件安装程序 `dist\AHU-Campus-Helper-Windows-v<版本>-Setup.exe` 与离线包 `dist\AHU-Campus-Helper-Windows-v<版本>.zip` 及各自 `.sha256`）：
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1 -Version 1.0.21
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1 -Version 1.0.22
 ```
 
-**维护者发布要求（供应用内一键升级核验）**：
-- 须由官方维护账号 `ZhangShuo-Master`（GitHub 数字 ID `279239150`）在官方仓库发布非草稿、非预发布 Release，Tag 为 `vX.Y.Z`，并同时上传 `AHU-Campus-Helper-Windows-vX.Y.Z.zip` 与同名 `.zip.sha256`。
-- 如需独立 RSA-SHA256 发布验签，可在打包时传入 `-SigningCertificate $cert`，并额外上传生成的 `.zip.sha256.sig`。
+**维护者发布要求（供普通用户下载与应用内一键升级核验）**：
+- 须由官方维护账号 `ZhangShuo-Master`（GitHub 数字 ID `279239150`）在官方仓库发布非草稿、非预发布 Release，Tag 为 `vX.Y.Z`，并同时上传单文件安装程序 `AHU-Campus-Helper-Windows-vX.Y.Z-Setup.exe` + `.exe.sha256`，以及离线包 `AHU-Campus-Helper-Windows-vX.Y.Z.zip` + `.zip.sha256`（供已有安装执行应用内一键升级校验）。
+- 如需独立 RSA-SHA256 发布验签，可在打包时传入 `-SigningCertificate $cert`，并额外上传生成的 `.zip.sha256.sig`（及 `.exe.sha256.sig`）。
 
 **开发者隔离安装命令**：
 
@@ -179,7 +185,9 @@ Install-CampusAutoLogin -SourceRoot .\src -RootPath "$env:TEMP\AHUCampusHelper-D
 当用户委托 AI Agent 协助获取、安装、升级或卸载本项目时，必须遵守以下边界：
 
 1. **仅获取官方正式版**：仅查询官方仓库 `ZhangShuo-Master/AHU-Campus-Helper-Windows`（`https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/latest` 或 API `releases/latest`），核验 `draft == false`、`prerelease == false` 且 `tag_name` 符合 `^v(\d+\.\d+\.\d+)$`。严禁使用 `Code -> Download ZIP`、分支归档或 `Source code` 压缩包。
-2. **精确匹配附件与校验 SHA-256**：同版本匹配 `AHU-Campus-Helper-Windows-v<版本>.zip` 与 `.sha256`，使用 `Get-FileHash -Algorithm SHA256` 严格核验一致并完整解压，确认存在 `安装.cmd`、`卸载.cmd`、`scripts\CampusSetup.exe`、`scripts\Install-Release.ps1`、`scripts\Uninstall-Release.ps1` 及完整 `payload\`；任何不一致立即中止。
+2. **精确匹配附件与校验 SHA-256**：
+   - 交互安装推荐下载同版本单文件安装程序 `AHU-Campus-Helper-Windows-v<版本>-Setup.exe` 与 `.exe.sha256`，使用 `Get-FileHash -Algorithm SHA256` 严格核验一致后启动；
+   - 脚本/离线解包方式可下载 `AHU-Campus-Helper-Windows-v<版本>.zip` 与 `.zip.sha256`，严格核验一致并完整解压，确认存在 `scripts\CampusSetup.exe`、`scripts\Install-Release.ps1`、`scripts\Uninstall-Release.ps1` 及完整 `payload\`；任何不一致立即中止。
 3. **禁止盲跑与暴力删除**：严禁直接执行远程脚本（如 `iwr ... | iex`）或未经用户确认静默改机；升级/迁移前禁止手工删除原目录、`credential.xml`、`config.json` 或 `wifi-target.bin`；卸载时禁止使用 `Remove-Item -Recurse -Force` / `rmdir /s /q` 暴力删目录，必须调用正式卸载入口并先与用户确认是否保留账号与设置。
 
 **常用命令行参数**（`scripts\Install-Release.ps1` / `scripts\Uninstall-Release.ps1`）：

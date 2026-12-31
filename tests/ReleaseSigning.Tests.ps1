@@ -14,7 +14,7 @@ try {
     $files = @('Build-All.ps1','Package-Release.ps1','dist\wv-build\wv.nupkg')
     foreach ($subdir in 'src','release') {
         $files += @(Get-ChildItem -LiteralPath (Join-Path $root $subdir) -Recurse -File |
-            Where-Object { $_.Extension -in '.cs','.ps1','.psm1','.cmd','.ico','.txt' -and $_.FullName -notlike '*\src\bin\*' } |
+            Where-Object { $_.Extension -in '.cs','.ps1','.psm1','.cmd','.ico','.txt','.manifest' -and $_.FullName -notlike '*\src\bin\*' } |
             ForEach-Object { $_.FullName.Substring($root.Length + 1) })
     }
     foreach ($relative in $files) {
@@ -30,13 +30,30 @@ try {
         [Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Signature did not verify' }
     $expected = (Get-FileHash -LiteralPath $output.ZipPath -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $output.FileName
     if ([Text.Encoding]::ASCII.GetString($manifest).TrimEnd() -cne $expected) { throw 'Wrong signed manifest' }
+
+    # Verify standalone single-file Setup.exe, its SHA-256 manifest, signature, and self-test extraction + cleanup
+    if (-not [IO.File]::Exists($output.SetupExePath)) { throw 'Missing single-file Setup.exe' }
+    $setupManifest = [IO.File]::ReadAllBytes($output.SetupExeSha256Path)
+    $setupSignature = [IO.File]::ReadAllBytes($output.SetupExeSignaturePath)
+    if (!$key.VerifyData($setupManifest, $setupSignature, [Security.Cryptography.HashAlgorithmName]::SHA256,
+        [Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Setup.exe signature did not verify' }
+    $expectedSetup = (Get-FileHash -LiteralPath $output.SetupExePath -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $output.SetupExeFileName
+    if ([Text.Encoding]::ASCII.GetString($setupManifest).TrimEnd() -cne $expectedSetup) { throw 'Wrong signed Setup.exe manifest' }
+    $setupSelfReport = Join-Path $dir 'setup-bootstrap-selftest.json'
+    $setupProc = Start-Process -FilePath $output.SetupExePath -ArgumentList @('-BootstrapSelfTest', '-ReportPath', $setupSelfReport) -Wait -PassThru
+    if ($setupProc.ExitCode -ne 0) { throw ('Setup.exe -BootstrapSelfTest failed with exit code ' + $setupProc.ExitCode) }
+    $setupRepObj = [IO.File]::ReadAllText($setupSelfReport, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    if ($setupRepObj.releaseVersion -cne '1.2.10') { throw 'Wrong Setup.exe releaseVersion metadata' }
+    if ($setupRepObj.embeddedSha256 -cne $output.Sha256) { throw 'Setup.exe embeddedSha256 does not match ZIP SHA-256' }
+    if ([IO.Directory]::Exists([string]$setupRepObj.stageDir)) { throw 'Setup.exe failed to clean up temporary stage directory' }
+
     $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $dir 'src\Tray\CampusTray.exe')))
     $type = $assembly.GetType('AHU.CampusNetwork.Tray.ReleasePackage', $true)
     $pin = $type.GetMethod('PublisherCertificate', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, $null)
     if ([Convert]::ToBase64String($pin) -cne [Convert]::ToBase64String($cert.RawData)) { throw 'Wrong certificate pin' }
     $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$pin)
     try { if ($public.HasPrivateKey) { throw 'Public certificate expected' } } finally { $public.Dispose() }
-    Write-Output 'Signed ZIP, manifest, signature and embedded public certificate verified.'
+    Write-Output 'Signed ZIP, single-file Setup.exe, manifests, signatures and embedded public certificate verified.'
 } finally {
     if ($cert) { $cert.Dispose() }
     $key.Dispose()

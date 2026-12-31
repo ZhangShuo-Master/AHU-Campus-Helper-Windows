@@ -78,7 +78,7 @@ function Get-CampusAppVersion {
             }
         } catch { }
     }
-    return '1.0.21'
+    return '1.0.22'
 }
 
 function Get-CampusDedicatedFolderName {
@@ -6228,17 +6228,22 @@ function Get-CampusUninstallCommandSpec {
     $sys32 = [IO.Path]::GetFullPath((Join-Path $winDir 'System32'))
     $ps51 = [IO.Path]::GetFullPath((Join-Path $sys32 'WindowsPowerShell\v1.0\powershell.exe'))
     $uninstallPs1 = Join-Path $normRoot 'Uninstall-Release.ps1'
+    $setupExe = Join-Path $normRoot 'CampusSetup.exe'
     $trayExe = Join-Path $normRoot 'Tray\CampusTray.exe'
-    $interactiveArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $uninstallPs1 + '" -InstallRoot "' + $normRoot + '"'
+    $useGuiSetup = [IO.File]::Exists($setupExe) -and (-not (Test-CampusItemIsReparsePoint -LiteralPath $setupExe))
+    $psInteractiveArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $uninstallPs1 + '" -InstallRoot "' + $normRoot + '"'
+    $guiInteractiveArgs = '-Uninstall -InstallRoot "' + $normRoot + '"'
     $quietArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $uninstallPs1 + '" -InstallRoot "' + $normRoot + '" -RemoveTask -Quiet'
     return [pscustomobject]@{
         NormalizedRoot = $normRoot
         System32Directory = $sys32
         PowerShellPath = $ps51
+        SetupExePath = $setupExe
         UninstallScriptPath = $uninstallPs1
         DisplayIcon = ($trayExe + ',0')
-        ShortcutArguments = $interactiveArgs
-        UninstallString = ('"' + $ps51 + '" ' + $interactiveArgs)
+        ShortcutTargetPath = $(if ($useGuiSetup) { $setupExe } else { $ps51 })
+        ShortcutArguments = $(if ($useGuiSetup) { $guiInteractiveArgs } else { $psInteractiveArgs })
+        UninstallString = $(if ($useGuiSetup) { '"' + $setupExe + '" ' + $guiInteractiveArgs } else { '"' + $ps51 + '" ' + $psInteractiveArgs })
         QuietUninstallString = ('"' + $ps51 + '" ' + $quietArgs)
     }
 }
@@ -6247,23 +6252,67 @@ function Test-CampusUninstallCommandTokensOwned {
     param(
         [string[]]$Tokens,
         [Parameter(Mandatory)][string]$NormalizedRoot,
-        [switch]$HasLeadingExecutable
+        [switch]$HasLeadingExecutable,
+        [switch]$ExpectGuiSetup
     )
     if ($null -eq $Tokens) { return $false }
     $startIdx = 0
+    $isGuiSetup = [bool]$ExpectGuiSetup
+    $expectedSetupExe = Join-Path $NormalizedRoot 'CampusSetup.exe'
+
     if ($HasLeadingExecutable) {
-        if ($Tokens.Count -lt 3) { return $false }
-        $exeNorm = Resolve-CampusStrictRootedPath $Tokens[0] -AllowedEnvVars @('SystemRoot', 'WINDIR')
-        if ([string]::IsNullOrWhiteSpace($exeNorm)) { return $false }
-        $allowedExes = @(Get-CampusAllowedPowerShell51Paths)
-        $exeOk = $false
-        foreach ($ae in $allowedExes) {
-            if ([string]::Equals($exeNorm, $ae, [StringComparison]::OrdinalIgnoreCase)) { $exeOk = $true; break }
-        }
-        if (-not $exeOk) { return $false }
-        $startIdx = 1
-    } else {
         if ($Tokens.Count -lt 2) { return $false }
+        $exePsNorm = Resolve-CampusStrictRootedPath $Tokens[0] -AllowedEnvVars @('SystemRoot', 'WINDIR')
+        $exePsOk = $false
+        if (-not [string]::IsNullOrWhiteSpace($exePsNorm)) {
+            foreach ($ae in @(Get-CampusAllowedPowerShell51Paths)) {
+                if ([string]::Equals($exePsNorm, $ae, [StringComparison]::OrdinalIgnoreCase)) { $exePsOk = $true; break }
+            }
+        }
+        if ($exePsOk) {
+            if ($ExpectGuiSetup) { return $false }
+            if ($Tokens.Count -lt 3) { return $false }
+            $isGuiSetup = $false
+            $startIdx = 1
+        } else {
+            $exeSetupNorm = Resolve-CampusStrictRootedPath $Tokens[0] -AllowedEnvVars @('LOCALAPPDATA', 'USERPROFILE')
+            if ([string]::IsNullOrWhiteSpace($exeSetupNorm) -or -not [string]::Equals($exeSetupNorm, $expectedSetupExe, [StringComparison]::OrdinalIgnoreCase)) {
+                return $false
+            }
+            $isGuiSetup = $true
+            $startIdx = 1
+        }
+    } else {
+        if ($isGuiSetup) {
+            if ($Tokens.Count -lt 1) { return $false }
+        } else {
+            if ($Tokens.Count -lt 2) { return $false }
+        }
+    }
+
+    if ($isGuiSetup) {
+        $sawUninstall = $false
+        $sawInstallRoot = $false
+        $i = $startIdx
+        while ($i -lt $Tokens.Count) {
+            $tok = $Tokens[$i]
+            if ([string]::Equals($tok, '-Uninstall', [StringComparison]::OrdinalIgnoreCase)) {
+                if ($sawUninstall) { return $false }
+                $sawUninstall = $true
+                $i++
+                continue
+            }
+            if ([string]::Equals($tok, '-InstallRoot', [StringComparison]::OrdinalIgnoreCase)) {
+                if ($sawInstallRoot -or ($i + 1) -ge $Tokens.Count) { return $false }
+                $rootCand = Resolve-CampusStrictRootedPath $Tokens[$i + 1] -AllowedEnvVars @('LOCALAPPDATA', 'USERPROFILE')
+                if ([string]::IsNullOrWhiteSpace($rootCand) -or -not [string]::Equals($rootCand, $NormalizedRoot, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+                $sawInstallRoot = $true
+                $i += 2
+                continue
+            }
+            return $false
+        }
+        return ($sawUninstall -and $sawInstallRoot)
     }
 
     $expectedScript = Join-Path $NormalizedRoot 'Uninstall-Release.ps1'
@@ -6320,18 +6369,31 @@ function Test-CampusUninstallShortcutOwned {
 
     $rawTarget = ''
     try { $rawTarget = [string]$Shortcut.TargetPath } catch { $rawTarget = '' }
-    $normTarget = Resolve-CampusStrictRootedPath $rawTarget -AllowedEnvVars @('SystemRoot', 'WINDIR')
-    if ([string]::IsNullOrWhiteSpace($normTarget)) { return $false }
-    $exeMatched = $false
-    foreach ($allowedPs in @(Get-CampusAllowedPowerShell51Paths)) {
-        if ([string]::Equals($normTarget, $allowedPs, [StringComparison]::OrdinalIgnoreCase)) { $exeMatched = $true; break }
+    $normPsTarget = Resolve-CampusStrictRootedPath $rawTarget -AllowedEnvVars @('SystemRoot', 'WINDIR')
+    $exeMatchedPs = $false
+    if (-not [string]::IsNullOrWhiteSpace($normPsTarget)) {
+        foreach ($allowedPs in @(Get-CampusAllowedPowerShell51Paths)) {
+            if ([string]::Equals($normPsTarget, $allowedPs, [StringComparison]::OrdinalIgnoreCase)) { $exeMatchedPs = $true; break }
+        }
     }
-    if (-not $exeMatched) { return $false }
+    $exeMatchedGui = $false
+    if (-not $exeMatchedPs) {
+        $expectedSetupExe = Join-Path $normRoot 'CampusSetup.exe'
+        $normGuiTarget = Resolve-CampusStrictRootedPath $rawTarget -AllowedEnvVars @('LOCALAPPDATA', 'USERPROFILE')
+        if (-not [string]::IsNullOrWhiteSpace($normGuiTarget) -and [string]::Equals($normGuiTarget, $expectedSetupExe, [StringComparison]::OrdinalIgnoreCase)) {
+            $exeMatchedGui = $true
+        }
+    }
+    if (-not $exeMatchedPs -and -not $exeMatchedGui) { return $false }
 
     $rawArgs = ''
     try { $rawArgs = [string]$Shortcut.Arguments } catch { $rawArgs = '' }
     $tokens = Split-CampusWindowsCommandLine $rawArgs
-    if (-not (Test-CampusUninstallCommandTokensOwned -Tokens $tokens -NormalizedRoot $normRoot)) { return $false }
+    if ($exeMatchedGui) {
+        if (-not (Test-CampusUninstallCommandTokensOwned -Tokens $tokens -NormalizedRoot $normRoot -ExpectGuiSetup)) { return $false }
+    } else {
+        if (-not (Test-CampusUninstallCommandTokensOwned -Tokens $tokens -NormalizedRoot $normRoot)) { return $false }
+    }
 
     $rawWorkDir = ''
     try { $rawWorkDir = [string]$Shortcut.WorkingDirectory } catch { $rawWorkDir = '' }
@@ -6349,6 +6411,7 @@ function Test-CampusUninstallShortcutOwned {
     }
 
     $expectedExe = Join-Path $normRoot 'Tray\CampusTray.exe'
+    $expectedSetupIcon = Join-Path $normRoot 'CampusSetup.exe'
     $rawIcon = ''
     try { $rawIcon = [string]$Shortcut.IconLocation } catch { $rawIcon = '' }
     $trimmedIcon = if ($null -eq $rawIcon) { '' } else { $rawIcon.Trim() }
@@ -6362,7 +6425,9 @@ function Test-CampusUninstallShortcutOwned {
         if ($iconIdx -ne '0') { return $false }
         if (-not [string]::IsNullOrWhiteSpace($iconFile)) {
             $normIcon = Resolve-CampusNormalizedPath $iconFile
-            if ([string]::IsNullOrWhiteSpace($normIcon) -or -not [string]::Equals($normIcon, $expectedExe, [StringComparison]::OrdinalIgnoreCase)) {
+            if ([string]::IsNullOrWhiteSpace($normIcon) -or
+                (-not [string]::Equals($normIcon, $expectedExe, [StringComparison]::OrdinalIgnoreCase) -and
+                 -not [string]::Equals($normIcon, $expectedSetupIcon, [StringComparison]::OrdinalIgnoreCase))) {
                 return $false
             }
         }
@@ -6449,7 +6514,7 @@ function Set-CampusUninstallShortcut {
     $shell = New-Object -ComObject WScript.Shell
     try {
         $sc = $shell.CreateShortcut($shortcutPath)
-        $sc.TargetPath = $spec.PowerShellPath
+        $sc.TargetPath = $spec.ShortcutTargetPath
         $sc.Arguments = $spec.ShortcutArguments
         $sc.WorkingDirectory = $spec.System32Directory
         $sc.IconLocation = $spec.DisplayIcon
@@ -7275,7 +7340,6 @@ function Install-CampusAutoLogin {
             $normPkg = Resolve-CampusNormalizedPath $PackageRoot
             if (-not [string]::IsNullOrWhiteSpace($normPkg)) {
                 foreach ($entry in @(
-                    @{ Src = (Join-Path $normPkg '卸载.cmd'); Rel = '卸载.cmd' },
                     @{ Src = (Join-Path $normPkg 'scripts\Uninstall-Release.ps1'); Rel = 'Uninstall-Release.ps1' },
                     @{ Src = (Join-Path $normPkg 'scripts\CampusSetup.exe'); Rel = 'CampusSetup.exe' },
                     @{ Src = (Join-Path $normPkg 'scripts\启动托盘.cmd'); Rel = '启动托盘.cmd' },
@@ -7560,6 +7624,16 @@ function Install-CampusAutoLogin {
                 if ($existedConv) { $overwrittenRelatives.Add([string]$conv.Relative) } else { $newlyCreatedRelatives.Add([string]$conv.Relative) }
             }
 
+            # Retire legacy owned 卸载.cmd in installed directory when graphical CampusSetup.exe is present (restorable via rollback backup)
+            if ($hadRoot -and [IO.File]::Exists((Join-Path $normRoot 'CampusSetup.exe'))) {
+                $legacyUninstCmd = Join-Path $normRoot '卸载.cmd'
+                if ([IO.File]::Exists($legacyUninstCmd) -and (-not (Test-CampusItemIsReparsePoint -LiteralPath $legacyUninstCmd)) -and
+                    (Test-CampusManagedRelativeFileOwned -NormalizedRoot $normRoot -RelativePath '卸载.cmd')) {
+                    Remove-Item -LiteralPath $legacyUninstCmd -Force -Confirm:$false
+                    $overwrittenRelatives.Add('卸载.cmd')
+                }
+            }
+
             # --- Phase 3 (Migration): Cross-Drive Safe Copy & Hash/DPAPI Verification of User State (NO stale command.json!) ---
             $migratedLogNames = [Collections.Generic.List[string]]::new()
             $migratedVerifiedStateSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -7712,7 +7786,7 @@ function Install-CampusAutoLogin {
             $wantStartMenuUninstall = if ($PSBoundParameters.ContainsKey('CreateStartMenuUninstallShortcut')) {
                 [bool]$CreateStartMenuUninstallShortcut
             } elseif ($CreateStartMenuShortcut) {
-                [IO.File]::Exists((Join-Path $normRoot 'Uninstall-Release.ps1'))
+                ([IO.File]::Exists((Join-Path $normRoot 'CampusSetup.exe'))) -or ([IO.File]::Exists((Join-Path $normRoot 'Uninstall-Release.ps1')))
             } else {
                 $false
             }

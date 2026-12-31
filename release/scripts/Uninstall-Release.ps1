@@ -255,6 +255,16 @@ if ($fromCmdWrapper) {
     }
 }
 
+$fromSetupExe = ($env:CAMPUS_UNINSTALL_FROM_SETUP_EXE -eq '1')
+$setupExeRootMatchesTarget = $false
+if ($fromSetupExe -and (-not [string]::IsNullOrWhiteSpace($env:CAMPUS_UNINSTALL_SETUP_ROOT))) {
+    try {
+        $normSetupRoot = [IO.Path]::GetFullPath($env:CAMPUS_UNINSTALL_SETUP_ROOT).TrimEnd('\', '/')
+        $normTargetForSetup = [IO.Path]::GetFullPath($fullInstallRoot).TrimEnd('\', '/')
+        $setupExeRootMatchesTarget = [string]::Equals($normSetupRoot, $normTargetForSetup, [StringComparison]::OrdinalIgnoreCase)
+    } catch { }
+}
+
 $uninstallParams = @{
     RootPath = $fullInstallRoot
     TaskName = $TaskName
@@ -274,6 +284,7 @@ if ($PreserveUnownedSystemEntries) { $uninstallParams['PreserveUnownedSystemEntr
 if ($PSBoundParameters.ContainsKey('DesktopDirectory')) { $uninstallParams['DesktopDirectory'] = $DesktopDirectory }
 if ($PSBoundParameters.ContainsKey('StartMenuDirectory')) { $uninstallParams['StartMenuDirectory'] = $StartMenuDirectory }
 if ($runningFromInstalled -and $fromCmdWrapper -and $cmdRootMatchesTarget) { $uninstallParams['SkipUninstallCmd'] = $true }
+if ($setupExeRootMatchesTarget) { $uninstallParams['SkipCampusSetupExe'] = $true }
 
 try {
     $uninstResult = Uninstall-CampusAutoLogin @uninstallParams

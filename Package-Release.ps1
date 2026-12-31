@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [ValidatePattern('\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z')]
-    [string]$Version = '1.0.21',
+    [string]$Version = '1.0.22',
     [string]$OutputDirectory = '',
     [Security.Cryptography.X509Certificates.X509Certificate2]$SigningCertificate
 )
@@ -34,7 +34,10 @@ $packageName = 'AHU-Campus-Helper-Windows-v' + $Version
 $zipPath = Join-Path $OutputDirectory ($packageName + '.zip')
 $shaPath = $zipPath + '.sha256'
 $sigPath = $shaPath + '.sig'
-if ([IO.File]::Exists($sigPath)) { throw 'A signature already exists. Use a fresh -OutputDirectory to avoid stale release files.' }
+$setupExePath = Join-Path $OutputDirectory ($packageName + '-Setup.exe')
+$setupShaPath = $setupExePath + '.sha256'
+$setupSigPath = $setupShaPath + '.sig'
+if ([IO.File]::Exists($sigPath) -or [IO.File]::Exists($setupSigPath)) { throw 'A signature already exists. Use a fresh -OutputDirectory to avoid stale release files.' }
 $stageBase = Join-Path ([IO.Path]::GetTempPath()) ('AHU-ReleaseStage-' + [Guid]::NewGuid().ToString('N'))
 $stageRoot = Join-Path $stageBase $packageName
 
@@ -105,14 +108,75 @@ try {
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText($shaPath, ($hash + '  ' + [IO.Path]::GetFileName($zipPath) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
 
+    # Build standalone single-file Windows installer EXE embedding the exact verified release ZIP
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not [IO.File]::Exists($csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
+    if (-not [IO.File]::Exists($csc)) { throw '.NET Framework C# compiler was not found for single-file Setup.exe build.' }
+
+    $bootstrapperSrc = Join-Path $repoRoot 'src\Setup\SetupBootstrapper.cs'
+    $iconPath = Join-Path $repoRoot 'src\Tray\CampusTray.ico'
+    $manifestPath = Join-Path $repoRoot 'src\build\App.asInvoker.manifest'
+    if (-not [IO.File]::Exists($bootstrapperSrc)) { throw ('Missing SetupBootstrapper.cs: ' + $bootstrapperSrc) }
+
+    $assemblyVer = '1.0.22.0'
+    $vParts = $Version.Split('.')
+    if ($vParts.Length -eq 3 -and ([int]$vParts[0] -le 65535) -and ([int]$vParts[1] -le 65535) -and ([int]$vParts[2] -le 65535)) {
+        $assemblyVer = $Version + '.0'
+    }
+    $metaCsPath = Join-Path $stageBase 'BootstrapperMeta.g.cs'
+    $metaLines = @(
+        '[assembly: System.Reflection.AssemblyTitle("AHU 校园网助手 安装程序")]',
+        '[assembly: System.Reflection.AssemblyDescription("AHU 校园网助手 (Windows) 官方单文件安装程序")]',
+        '[assembly: System.Reflection.AssemblyProduct("AHU 校园网助手")]',
+        '[assembly: System.Reflection.AssemblyCompany("AHU Campus Helper Project")]',
+        ('[assembly: System.Reflection.AssemblyVersion("' + $assemblyVer + '")]'),
+        ('[assembly: System.Reflection.AssemblyFileVersion("' + $assemblyVer + '")]'),
+        ('[assembly: System.Reflection.AssemblyInformationalVersion("' + $Version + '")]'),
+        ('[assembly: System.Reflection.AssemblyMetadata("AHU.ReleaseVersion", "' + $Version + '")]'),
+        ('[assembly: System.Reflection.AssemblyMetadata("AHU.EmbeddedPackageFolder", "' + $packageName + '")]'),
+        ('[assembly: System.Reflection.AssemblyMetadata("AHU.EmbeddedPackageSha256", "' + $hash + '")]')
+    ) -join [Environment]::NewLine
+    [IO.File]::WriteAllText($metaCsPath, $metaLines, $utf8Bom)
+
+    if ([IO.File]::Exists($setupExePath)) { [IO.File]::Delete($setupExePath) }
+    $cscArgs = @(
+        '/nologo',
+        '/target:winexe',
+        '/platform:anycpu',
+        '/optimize+',
+        '/warn:4',
+        '/warnaserror+',
+        ('/out:' + $setupExePath),
+        '/main:AHU.CampusNetwork.SetupBootstrapper.Program',
+        ('/win32icon:' + $iconPath),
+        ('/resource:' + $zipPath + ',AHU.CampusHelper.ReleasePackage.zip'),
+        '/r:System.IO.Compression.dll',
+        '/r:System.Windows.Forms.dll',
+        '/r:System.Web.Extensions.dll'
+    )
+    if ([IO.File]::Exists($manifestPath)) {
+        $cscArgs += ('/win32manifest:' + $manifestPath)
+    }
+    $cscArgs += @($metaCsPath, $bootstrapperSrc)
+    & $csc @cscArgs
+    if ($LASTEXITCODE -ne 0 -or (-not [IO.File]::Exists($setupExePath))) {
+        throw "Single-file Setup.exe compilation failed with exit code $LASTEXITCODE."
+    }
+
+    $setupHash = (Get-FileHash -LiteralPath $setupExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText($setupShaPath, ($setupHash + '  ' + [IO.Path]::GetFileName($setupExePath) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+
     if ($SigningCertificate) {
         $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($SigningCertificate)
         try {
             $signature = $key.SignData([IO.File]::ReadAllBytes($shaPath), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
             [IO.File]::WriteAllBytes($sigPath, $signature)
+            $setupSignature = $key.SignData([IO.File]::ReadAllBytes($setupShaPath), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            [IO.File]::WriteAllBytes($setupSigPath, $setupSignature)
         } finally { if ($key) { $key.Dispose() } }
     }
     $zipInfo = New-Object IO.FileInfo($zipPath)
+    $setupExeInfo = New-Object IO.FileInfo($setupExePath)
     $output = [pscustomobject]@{
         Version = $Version
         FileName = $zipInfo.Name
@@ -122,9 +186,17 @@ try {
         Sha256 = $hash
         SizeBytes = $zipInfo.Length
         FileCount = $stagedFiles.Count
+        SetupExeFileName = $setupExeInfo.Name
+        SetupExePath = $setupExeInfo.FullName
+        SetupExeSha256Path = $setupShaPath
+        SetupExeSignaturePath = $(if ($SigningCertificate) { $setupSigPath } else { $null })
+        SetupExeSha256 = $setupHash
+        SetupExeSizeBytes = $setupExeInfo.Length
     }
-    Write-Output ("PACKAGED: {0} ({1} bytes, {2} files)" -f $output.ZipPath, $output.SizeBytes, $output.FileCount)
-    Write-Output ("SHA256:   {0}" -f $output.Sha256)
+    Write-Output ("PACKAGED:     {0} ({1} bytes, {2} files)" -f $output.ZipPath, $output.SizeBytes, $output.FileCount)
+    Write-Output ("SHA256:       {0}" -f $output.Sha256)
+    Write-Output ("SETUP_EXE:    {0} ({1} bytes)" -f $output.SetupExePath, $output.SetupExeSizeBytes)
+    Write-Output ("SETUP_SHA256: {0}" -f $output.SetupExeSha256)
     return $output
 } finally {
     Remove-Item -LiteralPath $stageBase -Recurse -Force -ErrorAction SilentlyContinue
