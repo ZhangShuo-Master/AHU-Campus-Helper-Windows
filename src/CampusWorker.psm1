@@ -236,8 +236,35 @@ function Invoke-CampusNetworkUsageInspect {
 function Invoke-CampusWlanConnectAttempt {
     param(
         [AHU.CampusNetwork.ICampusWlanReconnector]$WlanReconnector,
-        [string]$ProfileName
+        [string]$ProfileName,
+        [string]$RootPath = ''
     )
+    if ($WlanReconnector -is [AHU.CampusNetwork.NativeCampusWlanReconnector] -and
+        [string]::Equals(([string]$ProfileName).Trim(), 'ahu.dot1x', [StringComparison]::OrdinalIgnoreCase) -and
+        -not [string]::IsNullOrWhiteSpace($RootPath)) {
+        try {
+            $dot1xCredFile = Join-Path $RootPath 'dot1x-credential.xml'
+            $credScript = Join-Path $RootPath 'Set-CampusCredential.ps1'
+            if (-not [IO.File]::Exists($credScript)) { $credScript = Join-Path $moduleRoot 'Set-CampusCredential.ps1' }
+            if ([IO.File]::Exists($dot1xCredFile) -and [IO.File]::Exists($credScript)) {
+                $existingProfiles = @($WlanReconnector.GetSavedProfiles())
+                $hasDot1xProfile = $false
+                foreach ($ep in $existingProfiles) {
+                    if ([string]::Equals([string]$ep, 'ahu.dot1x', [StringComparison]::OrdinalIgnoreCase)) { $hasDot1xProfile = $true; break }
+                }
+                if (-not $hasDot1xProfile) {
+                    $listOut = @(& $credScript -Operation List -CredentialPath $dot1xCredFile)
+                    if ($listOut.Count -ge 2 -and -not [string]::IsNullOrWhiteSpace([string]$listOut[1])) {
+                        $defDot1x = & $credScript -Operation Read -SelectedUser ([string]$listOut[1]) -CredentialPath $dot1xCredFile
+                        if ($null -ne $defDot1x) {
+                            $nc = $defDot1x.GetNetworkCredential()
+                            $null = $WlanReconnector.SyncDot1xCredentials('ahu.dot1x', $nc.UserName, $nc.Password)
+                        }
+                    }
+                }
+            }
+        } catch { }
+    }
     if ($WlanReconnector -is [AHU.CampusNetwork.ICampusWlanDiagnosticsProvider]) {
         try {
             $attempt = $WlanReconnector.TryConnectDetailed($ProfileName)
@@ -572,6 +599,8 @@ function Start-CampusWorker {
             wlanRadioEnableNextAttemptUtc = ''
             wlanAirplaneMode = 'Unknown'
             broadbandState = 'None'
+            accessMedium = 'Unknown'
+            campusWifiKind = 'None'
             lastWlanRetryResult = $null
             lastCommandId = ''
             lastCommandAction = ''
@@ -1071,7 +1100,7 @@ function Start-CampusWorker {
                             $stableInternetAvailableCount = 0
                         }
                     }
-                $state.networkStage = switch ($detection.Kind) {
+                    $state.networkStage = switch ($detection.Kind) {
                     'NoUsableRoute' { 'WaitingForNetwork' }
                     'NetworkMismatch' { 'NetworkMismatch' }
                     'RouteChanged' { 'NetworkMismatch' }
@@ -1086,6 +1115,31 @@ function Start-CampusWorker {
                 $state.lastDetectionKind = $detection.Kind
                 $state.lastCheckUtc = ConvertTo-UtcText $currentTime
                 $state.lastCheckElapsedMs = $lastCheckElapsed
+
+                # Update privacy-safe access medium (Wifi / Wired / Other / None) and campus Wi-Fi kind enum
+                $activeWifiKind = 'None'
+                if ($WlanReconnector -is [AHU.CampusNetwork.NativeCampusWlanReconnector]) {
+                    try {
+                        $wifiInfo = $WlanReconnector.QueryActiveWifi()
+                        if ($null -ne $wifiInfo -and $wifiInfo.Connected) {
+                            $activeWifiKind = [string]$wifiInfo.Kind
+                        }
+                    } catch { }
+                }
+                $state.campusWifiKind = if ($activeWifiKind -in @('AhuPortal', 'AhuDot1x', 'OtherWifi', 'None')) { $activeWifiKind } else { 'None' }
+                if ($detection.Kind -eq 'NoUsableRoute') {
+                    $state.accessMedium = 'None'
+                } elseif ([int]$detection.InterfaceType -eq 71) {
+                    $state.accessMedium = 'Wifi'
+                } elseif ([int]$detection.InterfaceType -eq 6) {
+                    $state.accessMedium = 'Wired'
+                } elseif ([int]$detection.InterfaceType -gt 0) {
+                    $state.accessMedium = 'Other'
+                } elseif ($activeWifiKind -ne 'None') {
+                    $state.accessMedium = 'Wifi'
+                } else {
+                    $state.accessMedium = 'Unknown'
+                }
 
                 $manualWlanThisCheck = $forceManualWlanRetry
                 $forceManualWlanRetry = $false
@@ -1382,7 +1436,7 @@ function Start-CampusWorker {
                         $manualWlanRateLimitUntilElapsed = $currentElapsed + 5000
                         $state.wlanLastAttemptUtc = ConvertTo-UtcText $currentTime
                         Write-CampusActivity $journal Connect Requested Manual
-                        $attempt = Invoke-CampusWlanConnectAttempt -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
+                        $attempt = Invoke-CampusWlanConnectAttempt -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile -RootPath (Split-Path -Parent $CredentialPath)
                         if ($attempt.UsedTemporaryProfile) { Write-CampusActivity $journal WifiTarget Temporary Manual }
                         if ($attempt.RadioState -ne 'Unknown') {
                             $lastKnownRadioState = $attempt.RadioState
@@ -1880,7 +1934,7 @@ function Start-CampusWorker {
                                 $wlanLastAttemptElapsed = $currentElapsed
                                 $state.wlanLastAttemptUtc = ConvertTo-UtcText $currentTime
                                 Write-CampusActivity $journal Connect Requested
-                                $attempt = Invoke-CampusWlanConnectAttempt -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile
+                                $attempt = Invoke-CampusWlanConnectAttempt -WlanReconnector $WlanReconnector -ProfileName $currentTargetProfile -RootPath (Split-Path -Parent $CredentialPath)
                                 if ($attempt.UsedTemporaryProfile) { Write-CampusActivity $journal WifiTarget Temporary }
                                 if ($attempt.RadioState -ne 'Unknown') {
                                     $lastKnownRadioState = $attempt.RadioState
@@ -1955,6 +2009,7 @@ function Start-CampusWorker {
                     $auth = Invoke-CampusAuthentication -ConfigPath $ConfigPath -CredentialPath $CredentialPath -RecordPath $RecordPath `
                         -RouteProvider $RouteProvider -HttpClient $HttpClient -LockWaitSeconds 5 -Clock $Now `
                         -EntryPoint $(if ($manualThisCheck) { 'Manual' } else { 'Worker' }) -RequireCandidate -ExplicitResume:$manualThisCheck -StatusTimeoutMs $timeoutMs -InternetTimeoutMs $timeoutMs
+                    $postAuthConfirmedKind = ''
                     if ($auth.DetectionKind -eq 'InternetAvailable') {
                         $lastDetectionKind = 'InternetAvailable'
                         $internetScheduleActive = $true
@@ -1973,6 +2028,27 @@ function Start-CampusWorker {
                         }
                         $state.networkStage = if ($lastDetectionKind -eq 'OnlineExternalFailure') { 'OnlineExternalFailure' } else { 'Online' }
                         $state.lastDetectionKind = $lastDetectionKind
+                    } elseif ($auth.Outcome -in @('Accepted', 'AlreadyOnline')) {
+                        # Confirm real connectivity right after the portal accepts login or reports already online,
+                        # so the UI transitions immediately instead of remaining stuck at AuthenticationNeeded.
+                        $postAuthTimeout = [Math]::Max(1, [Math]::Min($timeoutMs, 5000))
+                        $postAuthDetection = Get-CampusNetworkDetection -RouteProvider $RouteProvider -HttpClient $HttpClient `
+                            -StatusTimeoutMs $postAuthTimeout -InternetTimeoutMs $postAuthTimeout
+                        if ($postAuthDetection.Kind -in @('AlreadyOnline', 'OnlineExternalFailure', 'InternetAvailable')) {
+                            $lastState = $postAuthDetection.State
+                            $lastDetectionKind = $postAuthDetection.Kind
+                            $internetScheduleActive = $true
+                            $lastInternetElapsed = $currentElapsed
+                            $nextInternetDueMs = $currentElapsed + $internetIntervalMs
+                            $state.lastDetectionKind = $postAuthDetection.Kind
+                            $state.networkStage = switch ($postAuthDetection.Kind) {
+                                'AlreadyOnline' { 'Online' }
+                                'OnlineExternalFailure' { 'OnlineExternalFailure' }
+                                'InternetAvailable' { 'ExternalAvailable' }
+                                default { $state.networkStage }
+                            }
+                            $postAuthConfirmedKind = $postAuthDetection.Kind
+                        }
                     }
                 } elseif ((Test-WorkerDetectionOnline $detection) -or $detection.Kind -eq 'InternetAvailable') {
                     $internetOnly = $detection.Kind -eq 'InternetAvailable'
@@ -1997,6 +2073,9 @@ function Start-CampusWorker {
                 }
                 if ($authRan -or $auth.Outcome -eq 'ConfirmedOnline') {
                     Write-CampusLoginActivity $journal $auth $source
+                    if ($authRan -and $postAuthConfirmedKind) {
+                        Write-CampusActivity $journal Detection $postAuthConfirmedKind $source -Changed:($source -eq 'Auto')
+                    }
                 } elseif ($detection.Kind -eq 'CandidateForRecheck') {
                     $why = if ($readOnlyThisCheck -or $suppressAuth) { 'ReadOnly' } elseif ($automaticPaused) { 'PausedByUser' } else { $mode }
                     Write-CampusActivity $journal Login $why $source -Changed:($source -eq 'Auto')
@@ -2111,6 +2190,11 @@ function Start-CampusWorker {
                                 # Stable InternetAvailable: throttle campus portal polls to align with internetCheckSeconds.
                                 $remainingInternetMs = [Math]::Max($intervalMs, $nextInternetDueMs - $currentElapsed)
                                 $nextCampusAuthDueMs = $currentElapsed + $remainingInternetMs
+                            } elseif ($authRan -and $auth.Outcome -in @('Accepted', 'AlreadyOnline') -and $state.networkStage -eq 'AuthenticationNeeded') {
+                                # Portal accepted/reported online but immediate post-probe has not flipped yet:
+                                # follow up promptly instead of waiting up to 30-60 minutes under custom long intervals.
+                                $confirmCapMs = if ($manualThisCheck) { 5000L } else { 30000L }
+                                $nextCampusAuthDueMs = $currentElapsed + [Math]::Min($intervalMs, $confirmCapMs)
                             } else {
                                 $nextCampusAuthDueMs = $currentElapsed + $intervalMs
                             }

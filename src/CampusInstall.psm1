@@ -78,7 +78,7 @@ function Get-CampusAppVersion {
             }
         } catch { }
     }
-    return '1.0.22'
+    return '1.0.23'
 }
 
 function Get-CampusDedicatedFolderName {
@@ -2047,40 +2047,42 @@ function Test-CampusPrerequisites {
         throw (New-CampusInstallException -Code 'PREREQUISITE_OR_CREDENTIAL_ERROR' -Message '当前系统需要 .NET Framework 4.8 或更高版本。')
     }
     if (-not [string]::IsNullOrWhiteSpace($RootPath)) {
-        $credential = Join-Path $RootPath 'credential.xml'
-        if ([IO.Directory]::Exists($credential)) {
-            $credDirItem = Get-Item -LiteralPath $credential -Force -ErrorAction SilentlyContinue
-            if ($null -ne $credDirItem -and ($credDirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw (New-CampusInstallException -Code 'ACCESS_DENIED_OR_ELEVATED' -Message ('目标安装目录凭据路径包含符号链接或目录联接，已拒绝读取：' + $credential))
-            }
-            throw (New-CampusInstallException -Code 'PROCESS_OR_FILE_IN_USE' -Message ('目标凭据文件路径被同名文件夹占用：' + $credential))
-        }
-        if ([IO.File]::Exists($credential)) {
-            $credFileItem = Get-Item -LiteralPath $credential -Force -ErrorAction Stop
-            if (($credFileItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw (New-CampusInstallException -Code 'ACCESS_DENIED_OR_ELEVATED' -Message ('目标安装目录凭据文件包含不受支持的符号链接或重解析点，已拒绝读取：' + $credential))
-            }
-            try {
-                $saved = Import-Clixml -LiteralPath $credential
-                if ($saved -isnot [Management.Automation.PSCredential]) { throw 'Invalid credential.' }
-                $null = $saved.GetNetworkCredential().Password
-                if ($null -ne $saved.PSObject.Properties['CampusAccounts'] -and -not [string]::IsNullOrWhiteSpace([string]$saved.CampusAccounts)) {
-                    $extra = ([string]$saved.CampusAccounts) | ConvertFrom-Json -ErrorAction Stop
-                    if ($null -eq $extra -or $extra.schema -ne 1 -or $extra.entries -isnot [array]) {
-                        throw 'Invalid secondary CampusAccounts payload.'
-                    }
-                    foreach ($item in $extra.entries) {
-                        if ($null -eq $item -or [string]::IsNullOrWhiteSpace([string]$item.user) -or [string]::IsNullOrWhiteSpace([string]$item.cipher)) {
-                            throw 'Invalid secondary CampusAccounts entry.'
-                        }
-                        $secObj = ConvertTo-SecureString -String ([string]$item.cipher) -ErrorAction Stop
-                        if ($null -eq $secObj -or $secObj.Length -le 0) {
-                            throw 'Empty secondary DPAPI password.'
-                        }
-                    }
+        foreach ($credFileName in @('credential.xml', 'dot1x-credential.xml')) {
+            $credential = Join-Path $RootPath $credFileName
+            if ([IO.Directory]::Exists($credential)) {
+                $credDirItem = Get-Item -LiteralPath $credential -Force -ErrorAction SilentlyContinue
+                if ($null -ne $credDirItem -and ($credDirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw (New-CampusInstallException -Code 'ACCESS_DENIED_OR_ELEVATED' -Message ('目标安装目录凭据路径包含符号链接或目录联接，已拒绝读取：' + $credential))
                 }
-            } catch {
-                throw (New-CampusInstallException -Code 'PREREQUISITE_OR_CREDENTIAL_ERROR' -Message ('目标安装目录中已有的校园网账号凭据（' + $credential + '）无法由当前 Windows 用户解密，为避免损坏已有账号已中止升级。请确认当前登录的是原安装账户。') -InnerException $_.Exception)
+                throw (New-CampusInstallException -Code 'PROCESS_OR_FILE_IN_USE' -Message ('目标凭据文件路径被同名文件夹占用：' + $credential))
+            }
+            if ([IO.File]::Exists($credential)) {
+                $credFileItem = Get-Item -LiteralPath $credential -Force -ErrorAction Stop
+                if (($credFileItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw (New-CampusInstallException -Code 'ACCESS_DENIED_OR_ELEVATED' -Message ('目标安装目录凭据文件包含不受支持的符号链接或重解析点，已拒绝读取：' + $credential))
+                }
+                try {
+                    $saved = Import-Clixml -LiteralPath $credential
+                    if ($saved -isnot [Management.Automation.PSCredential]) { throw 'Invalid credential.' }
+                    $null = $saved.GetNetworkCredential().Password
+                    if ($null -ne $saved.PSObject.Properties['CampusAccounts'] -and -not [string]::IsNullOrWhiteSpace([string]$saved.CampusAccounts)) {
+                        $extra = ([string]$saved.CampusAccounts) | ConvertFrom-Json -ErrorAction Stop
+                        if ($null -eq $extra -or $extra.schema -ne 1 -or $extra.entries -isnot [array]) {
+                            throw 'Invalid secondary CampusAccounts payload.'
+                        }
+                        foreach ($item in $extra.entries) {
+                            if ($null -eq $item -or [string]::IsNullOrWhiteSpace([string]$item.user) -or [string]::IsNullOrWhiteSpace([string]$item.cipher)) {
+                                throw 'Invalid secondary CampusAccounts entry.'
+                            }
+                            $secObj = ConvertTo-SecureString -String ([string]$item.cipher) -ErrorAction Stop
+                            if ($null -eq $secObj -or $secObj.Length -le 0) {
+                                throw 'Empty secondary DPAPI password.'
+                            }
+                        }
+                    }
+                } catch {
+                    throw (New-CampusInstallException -Code 'PREREQUISITE_OR_CREDENTIAL_ERROR' -Message ('目标安装目录中已有的校园网账号凭据（' + $credential + '）无法由当前 Windows 用户解密，为避免损坏已有账号已中止升级。请确认当前登录的是原安装账户。') -InnerException $_.Exception)
+                }
             }
         }
     }
@@ -2292,6 +2294,7 @@ function Get-CampusAllowedManagedRelativeFiles {
         '使用说明.txt',
         'config.json',
         'credential.xml',
+        'dot1x-credential.xml',
         'wifi-target.bin',
         'auth-record.json',
         'release-check.json',
@@ -3238,7 +3241,7 @@ function Get-CampusConfirmedBackupRelativeFiles {
     # up when verified Campus-owned (never sealing external PSCredential or unowned files).
     $null = Read-CampusInstallManifest -RootPath $NormalizedRoot
     $userDataNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($un in @('credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json')) { [void]$userDataNames.Add($un) }
+    foreach ($un in @('credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json')) { [void]$userDataNames.Add($un) }
 
     $confirmed = [Collections.Generic.List[string]]::new()
     foreach ($rel in @(Get-CampusBackupEligibleRelativeFiles)) {
@@ -3345,7 +3348,7 @@ function New-CampusUpgradeBackup {
         }
         [IO.File]::Copy($srcPath, $dstPath, $true)
         $fileMap[$rel] = $dstPath
-        $isUserDataSlot = ($rel -in @('credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json'))
+        $isUserDataSlot = ($rel -in @('credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json'))
         $allowLegacyCredInBackup = ($isUserDataSlot -and $null -ne $VerifiedUserDataSet -and $VerifiedUserDataSet.Contains($rel))
         if (Test-CampusManagedFileContentByPath -FilePath $dstPath -RelativePath $rel -AllowLegacyManifestVerifiedCredential:$allowLegacyCredInBackup) {
             $copiedSha = Get-CampusSha256HexFromFile -FilePath $dstPath
@@ -3922,7 +3925,7 @@ function Write-CampusInstallManifest {
     }
 
     $fileRecords = [Collections.Generic.List[object]]::new()
-    foreach ($rel in @(Get-CampusPayloadRelativeFiles) + @('卸载.cmd', 'Uninstall-Release.ps1', 'CampusSetup.exe', '启动托盘.cmd', '使用说明.txt', 'config.json', 'credential.xml', 'wifi-target.bin', 'auth-record.json')) {
+    foreach ($rel in @(Get-CampusPayloadRelativeFiles) + @('卸载.cmd', 'Uninstall-Release.ps1', 'CampusSetup.exe', '启动托盘.cmd', '使用说明.txt', 'config.json', 'credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'auth-record.json')) {
         $full = Join-Path $normRoot $rel
         if ([IO.File]::Exists($full) -and (-not (Test-CampusItemIsReparsePoint -LiteralPath $full))) {
             $cat = if ($payloadSet.Contains($rel)) { 'payload' } elseif ($convSet.Contains($rel)) { 'convenience' } else { 'userData' }
@@ -4643,7 +4646,7 @@ function Test-CampusRuntimeJsonOwned {
                     'lastWlanOutcome', 'wlanStatus', 'wlanReason', 'wlanRadioState', 'wlanNextAttemptUtc',
                     'wlanAutoEnablePhase', 'wlanAutoEnableDelaySeconds', 'wlanRadioEnableFailures',
                     'wlanRadioEnableLastAttemptUtc', 'wlanRadioEnableNextAttemptUtc', 'wlanAirplaneMode',
-                    'broadbandState', 'lastWlanRetryResult', 'lastCommandId', 'lastCommandAction',
+                    'broadbandState', 'accessMedium', 'campusWifiKind', 'lastWlanRetryResult', 'lastCommandId', 'lastCommandAction',
                     'lastCommandOutcome', 'lastCommandAtUtc', 'lastDetectResult', 'lastLoginReply',
                     'lastAuthFromClick', 'networkStage', 'lastDetectionKind', 'lastAuthOutcome', 'lastReason',
                     'configState', 'configReliable', 'usingLastValidConfig', 'paused', 'totalSubmissions',
@@ -4678,6 +4681,12 @@ function Test-CampusRuntimeJsonOwned {
                 $validNetworkStages = @('Starting', 'WaitingForNetwork', 'NetworkMismatch', 'Unknown', 'OnlineExternalFailure', 'Online', 'ExternalAvailable', 'AuthenticationNeeded')
                 if ($null -eq $obj.PSObject.Properties['networkStage'] -or ($obj.networkStage -isnot [string]) -or ($obj.networkStage -cnotin $validNetworkStages)) {
                     return $false
+                }
+                if ($null -ne $obj.PSObject.Properties['accessMedium']) {
+                    if ($obj.accessMedium -isnot [string] -or $obj.accessMedium -cnotin @('Wifi', 'Wired', 'Other', 'None', 'Unknown')) { return $false }
+                }
+                if ($null -ne $obj.PSObject.Properties['campusWifiKind']) {
+                    if ($obj.campusWifiKind -isnot [string] -or $obj.campusWifiKind -cnotin @('AhuPortal', 'AhuDot1x', 'OtherWifi', 'None')) { return $false }
                 }
                 if ($null -eq $obj.PSObject.Properties['startedUtc'] -or $null -eq $obj.PSObject.Properties['heartbeatUtc']) {
                     return $false
@@ -4756,6 +4765,7 @@ function Test-CampusManagedFileContentByPath {
     switch ($relLower) {
         'config.json' { return (Test-CampusConfigContentOwned -FilePath $FilePath) }
         'credential.xml' { return (Test-CampusCredentialContentOwned -FilePath $FilePath -AllowLegacyManifestVerified:$AllowLegacyManifestVerifiedCredential) }
+        'dot1x-credential.xml' { return (Test-CampusCredentialContentOwned -FilePath $FilePath -AllowLegacyManifestVerified:$AllowLegacyManifestVerifiedCredential) }
         'wifi-target.bin' { return (Test-CampusWifiTargetContentOwned -FilePath $FilePath) }
         'auth-record.json' { return (Test-CampusRuntimeJsonOwned -FilePath $FilePath -RelativePath $cleanRel) }
         'release-check.json' { return (Test-CampusRuntimeJsonOwned -FilePath $FilePath -RelativePath $cleanRel) }
@@ -4854,7 +4864,7 @@ function Test-CampusManagedRelativeFileOwned {
         }
     }
 
-    if ($relLower -eq 'credential.xml') {
+    if ($relLower -eq 'credential.xml' -or $relLower -eq 'dot1x-credential.xml') {
         if (Test-CampusCredentialContentOwned -FilePath $fullPath) { return $true }
         $credLegacyVerified = $false
         try {
@@ -4863,8 +4873,8 @@ function Test-CampusManagedRelativeFileOwned {
                 $credLegacyVerified = $true
             } else {
                 $retProv = Get-CampusRetainedRootProvenance -NormalizedRoot $NormalizedRoot
-                if ($retProv.Valid -and $retProv.FileHashMap.ContainsKey('credential.xml') -and
-                    [string]::Equals($curCredSha, $retProv.FileHashMap['credential.xml'], [StringComparison]::OrdinalIgnoreCase)) {
+                if ($retProv.Valid -and $retProv.FileHashMap.ContainsKey($relLower) -and
+                    [string]::Equals($curCredSha, $retProv.FileHashMap[$relLower], [StringComparison]::OrdinalIgnoreCase)) {
                     $credLegacyVerified = $true
                 }
             }
@@ -5583,7 +5593,7 @@ function Get-CampusVerifiedUserDataRelativeSet {
     }
     $eval = Get-CampusRootOwnershipEvaluation -NormalizedRoot $NormalizedRoot -HasOwnedSystemEntry $HasOwnedSystemEntry
     $manRead = $eval.ManifestRead
-    foreach ($rel in @('config.json', 'wifi-target.bin', 'auth-record.json')) {
+    foreach ($rel in @('config.json', 'dot1x-credential.xml', 'wifi-target.bin', 'auth-record.json')) {
         if (Test-CampusManagedRelativeFileOwned -NormalizedRoot $NormalizedRoot -RelativePath $rel -ManifestRead $manRead) {
             $list.Add($rel)
         }
@@ -5923,7 +5933,7 @@ function Test-CampusDiskSpaceSufficient {
     $migrateBytes = 0L
     if (-not [string]::IsNullOrWhiteSpace($MigrateFromRoot) -and [IO.Directory]::Exists($MigrateFromRoot)) {
         try {
-            foreach ($rel in @('credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json')) {
+            foreach ($rel in @('credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json')) {
                 $mf = Join-Path $MigrateFromRoot $rel
                 if ([IO.File]::Exists($mf) -and (-not (Test-CampusItemIsReparsePoint -LiteralPath $mf))) {
                     $migrateBytes += ([IO.FileInfo]::new($mf)).Length
@@ -7570,7 +7580,7 @@ function Install-CampusAutoLogin {
                     $allTargetRelatives.Add($extra)
                 }
                 if ($isMigration) {
-                    foreach ($mData in @('credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json')) {
+                    foreach ($mData in @('credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json')) {
                         $allTargetRelatives.Add($mData)
                     }
                 }
@@ -7643,7 +7653,7 @@ function Install-CampusAutoLogin {
                 foreach ($voRel in @(Get-CampusVerifiedUserDataRelativeSet -NormalizedRoot $normOldRoot -HasOwnedSystemEntry ($taskOwnedByOld -or $oldTaskOwned -or $runOwnedByOld -or $oldRunOwned -or $uninstRegOwnedByOld))) {
                     if (-not [string]::IsNullOrWhiteSpace([string]$voRel)) { [void]$verifiedOldUserDataSet.Add([string]$voRel) }
                 }
-                foreach ($stateRel in @('credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json')) {
+                foreach ($stateRel in @('credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'config.json', 'auth-record.json')) {
                     $oldStateFile = Assert-CampusRelativeTargetNoReparseOrEscape -NormalizedRoot $normOldRoot -RelativePath $stateRel
                     if ([IO.File]::Exists($oldStateFile)) {
                         if (-not $verifiedOldUserDataSet.Contains($stateRel)) {
@@ -7659,7 +7669,7 @@ function Install-CampusAutoLogin {
                         if (-not [string]::Equals($srcHash, $dstHash, [StringComparison]::OrdinalIgnoreCase)) {
                             throw (New-CampusInstallException -Code 'INSTALL_FAILED' -Message ('迁移用户数据文件哈希核验不一致（' + $stateRel + '），已自动中止并回滚。'))
                         }
-                        if ($stateRel -eq 'credential.xml') {
+                        if ($stateRel -eq 'credential.xml' -or $stateRel -eq 'dot1x-credential.xml') {
                             Test-CampusPrerequisites -RootPath $normRoot
                         }
                         [void]$verifiedTargetUserDataSet.Add($stateRel)
@@ -8911,6 +8921,19 @@ function Get-CampusUninstallInspection {
             }
         } catch { }
     }
+    $dot1xCredPath = Join-Path $normRoot 'dot1x-credential.xml'
+    if (Test-CampusManagedRelativeFileOwned -NormalizedRoot $normRoot -RelativePath 'dot1x-credential.xml' -ManifestRead $manRead) {
+        try {
+            $dObj = Import-Clixml -LiteralPath $dot1xCredPath -ErrorAction Stop
+            $acctCount += 1
+            if ($null -ne $dObj.PSObject.Properties['CampusAccounts'] -and -not [string]::IsNullOrWhiteSpace([string]$dObj.CampusAccounts)) {
+                $dExtra = ([string]$dObj.CampusAccounts) | ConvertFrom-Json -ErrorAction SilentlyContinue
+                if ($null -ne $dExtra -and $null -ne $dExtra.PSObject.Properties['entries'] -and $dExtra.entries -is [array]) {
+                    $acctCount += @($dExtra.entries).Count
+                }
+            }
+        } catch { }
+    }
     $hasWifi = [bool]$eval.HasWifi
     $hasCfg = [bool]$eval.HasConfig
     $ownedLogs = @($eval.OwnedLogs)
@@ -9147,7 +9170,7 @@ function Uninstall-CampusAutoLogin {
 
         $retainedRelSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         if ($effectiveKeepAccountAndSettings) {
-            foreach ($kr in @('credential.xml', 'wifi-target.bin', 'config.json')) { [void]$retainedRelSet.Add($kr) }
+            foreach ($kr in @('credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'config.json')) { [void]$retainedRelSet.Add($kr) }
         }
         $deferredOrder = @('CampusSetup.exe', '卸载.cmd', 'Runtime.ps1', 'CampusInstall.psm1', 'Uninstall-Release.ps1', 'install-manifest.json')
         $deferredRelSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -9567,7 +9590,7 @@ function Uninstall-CampusAutoLogin {
                 $retainedOwnedNames = [Collections.Generic.List[string]]::new()
                 foreach ($remCand in $remainingNow) {
                     if ($remCand.PSIsContainer -or $unownedSameNamePaths.Contains($remCand.FullName)) { continue }
-                    if ($effectiveKeepAccountAndSettings -and ($remCand.Name -in @('credential.xml', 'wifi-target.bin', 'config.json'))) {
+                    if ($effectiveKeepAccountAndSettings -and ($remCand.Name -in @('credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'config.json'))) {
                         $retainedOwnedNames.Add($remCand.Name)
                     } elseif ((-not $effectiveRemoveLogs) -and (Test-CampusLogFileOwned -FilePath $remCand.FullName)) {
                         $retainedOwnedNames.Add($remCand.Name)
@@ -9596,7 +9619,7 @@ function Uninstall-CampusAutoLogin {
                                 $cat = 'UnownedSameNameOrReplaced'
                                 $reason = '同名文件内容或签名与本程序不一致（属于用户无关文件或已被外部替换），已按零误删原则安全保留。'
                                 $preservedEntries.Add(('目录内检测到同名非本程序或已被替换的文件，已安全保留：' + $remItem.FullName))
-                            } elseif ($effectiveKeepAccountAndSettings -and ($remItem.Name -in @('credential.xml', 'wifi-target.bin', 'config.json'))) {
+                            } elseif ($effectiveKeepAccountAndSettings -and ($remItem.Name -in @('credential.xml', 'dot1x-credential.xml', 'wifi-target.bin', 'config.json'))) {
                                 $cat = 'RetainedAccountOrConfig'
                                 $reason = '按用户选择保留的账号凭据、加密 Wi-Fi 配置或个性化设置，供日后重装直接沿用。'
                             } elseif ((-not $effectiveRemoveLogs) -and (Test-CampusLogFileOwned -FilePath $remItem.FullName)) {

@@ -30,9 +30,16 @@ namespace AHU.CampusNetwork.Tray
     {
         private readonly Border[] dots = new Border[4];
         private readonly TextBlock[] dotGlyphs = new TextBlock[4];
+        private readonly TextBlock[] titleTexts = new TextBlock[4];
         private readonly TextBlock[] subTexts = new TextBlock[4];
         private readonly Border[] lines = new Border[3];
+        private readonly StatusTone[] nodeTones = new StatusTone[4];
         private StatusViewModel lastVm;
+
+        internal string GetNodeTitle(int idx) { return idx >= 0 && idx < 4 ? (titleTexts[idx].Text ?? "") : ""; }
+        internal string GetNodeSubtitle(int idx) { return idx >= 0 && idx < 4 ? (subTexts[idx].Text ?? "") : ""; }
+        internal string GetNodeGlyph(int idx) { return idx >= 0 && idx < 4 ? (dotGlyphs[idx].Text ?? "") : ""; }
+        internal StatusTone GetNodeTone(int idx) { return idx >= 0 && idx < 4 ? nodeTones[idx] : StatusTone.Neutral; }
 
         public ConnectionPipelineControl()
         {
@@ -50,7 +57,7 @@ namespace AHU.CampusNetwork.Tray
                 if (i < 3) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
             }
 
-            string[] titles = new[] { "本机网卡", "校园网络", "认证网关", "公共互联网" };
+            string[] titles = new[] { "网络接入", "校园连接", "认证状态", "网络连通" };
             string[] defaultSubs = new[] { "检测中", "等待检测", "172.16.253.3", "待检测" };
 
             for (int i = 0; i < 4; i++)
@@ -78,14 +85,14 @@ namespace AHU.CampusNetwork.Tray
                 nodePanel.Children.Add(dots[i]);
 
                 var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                var titleTb = new TextBlock
+                titleTexts[i] = new TextBlock
                 {
                     Text = titles[i],
                     FontSize = 11.5,
                     FontWeight = FontWeights.SemiBold,
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
-                titleTb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
+                titleTexts[i].SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
                 subTexts[i] = new TextBlock
                 {
                     Text = defaultSubs[i],
@@ -93,7 +100,7 @@ namespace AHU.CampusNetwork.Tray
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
                 subTexts[i].SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
-                textStack.Children.Add(titleTb);
+                textStack.Children.Add(titleTexts[i]);
                 textStack.Children.Add(subTexts[i]);
                 nodePanel.Children.Add(textStack);
 
@@ -119,8 +126,17 @@ namespace AHU.CampusNetwork.Tray
             ThemeSystem.ThemeChanged += () => { if (lastVm != null) Apply(lastVm); };
         }
 
+        private void SetTitles(string t0, string t1, string t2, string t3)
+        {
+            titleTexts[0].Text = t0;
+            titleTexts[1].Text = t1;
+            titleTexts[2].Text = t2;
+            titleTexts[3].Text = t3;
+        }
+
         private void SetNode(int idx, StatusTone tone, string glyph, string sub)
         {
+            nodeTones[idx] = tone;
             SolidColorBrush acc, bg, bd, txt;
             ThemeSystem.GetToneBrushes(tone, out acc, out bg, out bd, out txt);
             dots[idx].Background = bg;
@@ -151,10 +167,18 @@ namespace AHU.CampusNetwork.Tray
             string stage = vm.RawNetworkStage ?? "";
             string auth = vm.RawAuthOutcome ?? "";
             string radio = vm.RawWlanRadioState ?? "";
-            string wifiName = !String.IsNullOrWhiteSpace(vm.TargetWifiName) ? vm.TargetWifiName : "校园网链路";
+            string medium = vm.AccessMedium ?? "Unknown";
+            string wifiKind = vm.CampusWifiKind ?? "None";
+            bool isWired = String.Equals(medium, "Wired", StringComparison.OrdinalIgnoreCase);
+            bool isDot1x = String.Equals(wifiKind, "AhuDot1x", StringComparison.OrdinalIgnoreCase);
+            bool isPortalWifi = String.Equals(wifiKind, "AhuPortal", StringComparison.OrdinalIgnoreCase);
+            bool isWifi = isPortalWifi || isDot1x || String.Equals(medium, "Wifi", StringComparison.OrdinalIgnoreCase);
+            string targetCampusWifi = !String.IsNullOrWhiteSpace(vm.TargetWifiName) ? vm.TargetWifiName : "ahu.portal";
+            string radioOnLabel = (radio == "SoftwareOff" || radio == "HardwareOff") ? "Wi-Fi 已关闭" : "Wi-Fi 已开启";
 
             if (!vm.WorkerRunning)
             {
+                SetTitles("网络接入", "校园连接", "认证状态", "网络连通");
                 SetNode(0, StatusTone.Neutral, "–", "待启动");
                 SetNode(1, StatusTone.Neutral, "–", "未监测");
                 SetNode(2, StatusTone.Neutral, "–", "172.16.253.3");
@@ -167,18 +191,48 @@ namespace AHU.CampusNetwork.Tray
 
             if (stage == "Online")
             {
-                SetNode(0, StatusTone.Success, "✓", "网卡就绪");
-                SetNode(1, StatusTone.Success, "✓", wifiName);
-                SetNode(2, StatusTone.Success, "✓", "172.16.253.3");
-                SetNode(3, StatusTone.Success, "✓", "连通正常");
+                if (isWired)
+                {
+                    SetTitles("有线网卡", "网线连接", "网页认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", "网卡就绪");
+                    SetNode(1, StatusTone.Success, "✓", "有线已连接");
+                    SetNode(2, StatusTone.Success, "✓", "已通过认证");
+                    SetNode(3, StatusTone.Success, "✓", "可正常上网");
+                }
+                else if (isDot1x)
+                {
+                    SetTitles("Wi-Fi 开关", "校园 Wi-Fi", "802.1X 认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", radioOnLabel);
+                    SetNode(1, StatusTone.Success, "✓", "ahu.dot1x");
+                    SetNode(2, StatusTone.Success, "✓", "已认证在线");
+                    SetNode(3, StatusTone.Success, "✓", "可正常上网");
+                }
+                else
+                {
+                    SetTitles(isWifi ? "Wi-Fi 开关" : "网络接入", isWifi ? "校园 Wi-Fi" : "校园连接", "网页认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", isWifi ? radioOnLabel : "网卡就绪");
+                    SetNode(1, StatusTone.Success, "✓", isPortalWifi ? "ahu.portal" : (isWifi ? targetCampusWifi : "校园直连"));
+                    SetNode(2, StatusTone.Success, "✓", "已通过认证");
+                    SetNode(3, StatusTone.Success, "✓", "可正常上网");
+                }
                 SetLine(0, StatusTone.Success, true);
                 SetLine(1, StatusTone.Success, true);
                 SetLine(2, StatusTone.Success, true);
             }
             else if (stage == "OnlineExternalFailure")
             {
-                SetNode(0, StatusTone.Success, "✓", "网卡就绪");
-                SetNode(1, StatusTone.Success, "✓", wifiName);
+                if (isWired)
+                {
+                    SetTitles("有线网卡", "网线连接", "网页认证", "公共互联网");
+                    SetNode(0, StatusTone.Success, "✓", "网卡就绪");
+                    SetNode(1, StatusTone.Success, "✓", "有线已连接");
+                }
+                else
+                {
+                    SetTitles(isWifi ? "Wi-Fi 开关" : "网络接入", isWifi ? "校园 Wi-Fi" : "校园连接", "网页认证", "公共互联网");
+                    SetNode(0, StatusTone.Success, "✓", isWifi ? radioOnLabel : "网卡就绪");
+                    SetNode(1, StatusTone.Success, "✓", isPortalWifi ? "ahu.portal" : (isDot1x ? "ahu.dot1x" : (isWifi ? targetCampusWifi : "校园直连")));
+                }
                 SetNode(2, StatusTone.Success, "✓", "已认证在线");
                 SetNode(3, StatusTone.Warning, "!", "暂不可达");
                 SetLine(0, StatusTone.Success, true);
@@ -187,41 +241,93 @@ namespace AHU.CampusNetwork.Tray
             }
             else if (stage == "ExternalAvailable")
             {
-                SetNode(0, StatusTone.Success, "✓", "网卡就绪");
-                SetNode(1, StatusTone.Success, "✓", "其他网络");
-                SetNode(2, StatusTone.Neutral, "–", "已跳过认证");
-                SetNode(3, StatusTone.Success, "✓", "可直接上网");
-                SetLine(0, StatusTone.Success, true);
-                SetLine(1, StatusTone.Neutral, false);
-                SetLine(2, StatusTone.Success, true);
+                if (isDot1x)
+                {
+                    SetTitles("Wi-Fi 开关", "校园 Wi-Fi", "802.1X 认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", radioOnLabel);
+                    SetNode(1, StatusTone.Success, "✓", "ahu.dot1x");
+                    SetNode(2, StatusTone.Success, "✓", "已认证");
+                    SetNode(3, StatusTone.Success, "✓", "可正常上网");
+                    SetLine(0, StatusTone.Success, true);
+                    SetLine(1, StatusTone.Success, true);
+                    SetLine(2, StatusTone.Success, true);
+                }
+                else if (isPortalWifi)
+                {
+                    SetTitles("Wi-Fi 开关", "校园 Wi-Fi", "网页认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", radioOnLabel);
+                    SetNode(1, StatusTone.Success, "✓", "ahu.portal");
+                    SetNode(2, StatusTone.Success, "✓", "已认证");
+                    SetNode(3, StatusTone.Success, "✓", "可正常上网");
+                    SetLine(0, StatusTone.Success, true);
+                    SetLine(1, StatusTone.Success, true);
+                    SetLine(2, StatusTone.Success, true);
+                }
+                else if (isWired)
+                {
+                    SetTitles("有线网卡", "网线连接", "网页认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", "网卡就绪");
+                    SetNode(1, StatusTone.Success, "✓", "有线已连接");
+                    SetNode(2, StatusTone.Success, "✓", "已认证");
+                    SetNode(3, StatusTone.Success, "✓", "可正常上网");
+                    SetLine(0, StatusTone.Success, true);
+                    SetLine(1, StatusTone.Success, true);
+                    SetLine(2, StatusTone.Success, true);
+                }
+                else
+                {
+                    SetTitles("网络接入", "当前网络", "校园网认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", "网卡就绪");
+                    SetNode(1, StatusTone.Success, "✓", "其他网络");
+                    SetNode(2, StatusTone.Neutral, "–", "已跳过认证");
+                    SetNode(3, StatusTone.Success, "✓", "可直接上网");
+                    SetLine(0, StatusTone.Success, true);
+                    SetLine(1, StatusTone.Neutral, false);
+                    SetLine(2, StatusTone.Success, true);
+                }
             }
             else if (stage == "AuthenticationNeeded")
             {
                 bool rejected = auth == "Rejected" || vm.Tone == StatusTone.Danger;
-                StatusTone authTone = rejected ? StatusTone.Danger : StatusTone.Warning;
-                SetNode(0, StatusTone.Success, "✓", "网卡就绪");
-                SetNode(1, StatusTone.Success, "✓", wifiName);
-                SetNode(2, authTone, rejected ? "✕" : "!", rejected ? "认证未通过" : "等待认证");
-                SetNode(3, StatusTone.Neutral, "–", "受限");
+                bool authResponded = !rejected && (auth == "Accepted" || auth == "AlreadyOnline");
+                StatusTone authTone = rejected ? StatusTone.Danger : (authResponded ? StatusTone.Info : StatusTone.Warning);
+                if (isWired)
+                {
+                    SetTitles("有线网卡", "网线连接", "网页认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", "网卡就绪");
+                    SetNode(1, StatusTone.Success, "✓", "有线已连接");
+                }
+                else
+                {
+                    SetTitles(isWifi ? "Wi-Fi 开关" : "网络接入", isWifi ? "校园 Wi-Fi" : "校园连接", "网页认证", "网络连通");
+                    SetNode(0, StatusTone.Success, "✓", isWifi ? radioOnLabel : "网卡就绪");
+                    SetNode(1, StatusTone.Success, "✓", isPortalWifi ? "ahu.portal" : (isWifi ? targetCampusWifi : "校园直连"));
+                }
+                SetNode(2, authTone, rejected ? "✕" : (authResponded ? "✓" : "!"),
+                    rejected ? "认证未通过" : (auth == "AlreadyOnline" ? "已返回在线" : (auth == "Accepted" ? "已提交认证" : "等待网页认证")));
+                SetNode(3, authResponded ? StatusTone.Info : StatusTone.Neutral, authResponded ? "…" : "–",
+                    authResponded ? "正在确认连通" : "认证后上网");
                 SetLine(0, StatusTone.Success, true);
                 SetLine(1, authTone, true);
-                SetLine(2, StatusTone.Neutral, false);
+                SetLine(2, authResponded ? StatusTone.Info : StatusTone.Neutral, authResponded);
             }
             else if (stage == "WaitingForNetwork")
             {
                 bool radioOff = radio == "SoftwareOff" || radio == "HardwareOff";
+                SetTitles("Wi-Fi / 有线", "校园连接", "账号认证", "网络连通");
                 SetNode(0, radioOff ? StatusTone.Warning : StatusTone.Info, radioOff ? "!" : "✓", radioOff ? "Wi-Fi 已关闭" : "等待接入");
-                SetNode(1, StatusTone.Info, "…", "等待校园网");
-                SetNode(2, StatusTone.Neutral, "–", "未检测");
-                SetNode(3, StatusTone.Neutral, "–", "未连通");
+                SetNode(1, StatusTone.Info, "…", "等待 " + targetCampusWifi + " / 网线");
+                SetNode(2, StatusTone.Neutral, "–", "待连接后认证");
+                SetNode(3, StatusTone.Neutral, "–", "未联网");
                 SetLine(0, StatusTone.Neutral, false);
                 SetLine(1, StatusTone.Neutral, false);
                 SetLine(2, StatusTone.Neutral, false);
             }
             else if (stage == "NetworkMismatch")
             {
+                SetTitles("网络接入", "当前网络", "校园网认证", "网络连通");
                 SetNode(0, StatusTone.Success, "✓", "网卡就绪");
-                SetNode(1, StatusTone.Warning, "!", "非直连环境");
+                SetNode(1, StatusTone.Warning, "!", "非校园直连");
                 SetNode(2, StatusTone.Neutral, "–", "已跳过认证");
                 SetNode(3, StatusTone.Neutral, "–", "未知");
                 SetLine(0, StatusTone.Warning, true);
@@ -230,6 +336,7 @@ namespace AHU.CampusNetwork.Tray
             }
             else
             {
+                SetTitles("网络接入", "校园连接", "认证状态", "网络连通");
                 SetNode(0, StatusTone.Info, "…", "检查中");
                 SetNode(1, StatusTone.Neutral, "–", "待确认");
                 SetNode(2, StatusTone.Neutral, "–", "172.16.253.3");
@@ -242,7 +349,7 @@ namespace AHU.CampusNetwork.Tray
     }
 
     // =========================================================================
-    // PAGE 2: AccountsPageView (Embedded Multi-Account Cards)
+    // PAGE 2: AccountsPageView (Dual-Network Multi-Account Cards: ahu.portal/Wired + ahu.dot1x)
     // =========================================================================
     internal sealed class AccountsPageView : UserControl
     {
@@ -261,15 +368,29 @@ namespace AHU.CampusNetwork.Tray
         private readonly Button addBtn;
         private readonly Border unreadableBanner;
         private readonly TextBlock unreadableText;
+        private readonly Button portalTabBtn;
+        private readonly Button dot1xTabBtn;
+        private readonly TextBlock scopeHintText;
+        private readonly Border syncStatusBanner;
+        private readonly TextBlock syncStatusText;
 
         private readonly List<PasswordField> liveSavedFields = new List<PasswordField>();
+        private bool isDot1xScope;
         private string revision;
         private string[] accounts = new string[0];
+        private int portalAccountCount;
+        private int dot1xAccountCount;
         private string editingTargetUser = "";
         private bool isAdding;
         private CredentialReadStatus currentState;
 
-        internal int AccountCount { get { return accounts != null ? accounts.Length : 0; } }
+        internal int AccountCount { get { return portalAccountCount + dot1xAccountCount; } }
+        internal int PortalAccountCount { get { return portalAccountCount; } }
+        internal int Dot1xAccountCount { get { return dot1xAccountCount; } }
+        internal bool IsDot1xScope { get { return isDot1xScope; } }
+
+        private string CurrentCredentialFileName { get { return isDot1xScope ? "dot1x-credential.xml" : "credential.xml"; } }
+        private string CurrentScopeLabel { get { return isDot1xScope ? "ahu.dot1x（802.1X）" : "ahu.portal / 有线网"; } }
 
         public AccountsPageView(string rootPath, Action<string> toast, Action changed)
         {
@@ -280,7 +401,7 @@ namespace AHU.CampusNetwork.Tray
             var pageStack = new StackPanel();
 
             // Page Header
-            var headDock = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
+            var headDock = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             addBtn = new Button
             {
                 Content = "+ 新建账号",
@@ -294,9 +415,61 @@ namespace AHU.CampusNetwork.Tray
 
             var titleStack = new StackPanel();
             titleStack.Children.Add(ThemeSystem.CreatePageTitle("账号管理"));
-            titleStack.Children.Add(ThemeSystem.CreatePageSubtitle("管理本机加密保存的校园网账号，支持多账号快速切换默认登录身份。"));
+            titleStack.Children.Add(ThemeSystem.CreatePageSubtitle("分别为 ahu.portal（含校园有线网）与 ahu.dot1x 配置独立加密账号，两套密码互不影响。"));
             headDock.Children.Add(titleStack);
             pageStack.Children.Add(headDock);
+
+            // Dual-Network Scope Switcher (ahu.portal / Wired vs ahu.dot1x)
+            var scopeBarPanel = new StackPanel { Orientation = Orientation.Horizontal };
+            portalTabBtn = new Button
+            {
+                Content = "ahu.portal / 校园有线网",
+                Style = ThemeSystem.FluentSegmentedButtonStyle,
+                FontSize = 12.5,
+                Padding = new Thickness(14, 6, 14, 6)
+            };
+            portalTabBtn.Click += (s, e) => SwitchScope(false);
+            dot1xTabBtn = new Button
+            {
+                Content = "ahu.dot1x（802.1X 无线）",
+                Style = ThemeSystem.FluentSegmentedButtonStyle,
+                FontSize = 12.5,
+                Padding = new Thickness(14, 6, 14, 6),
+                Margin = new Thickness(4, 0, 0, 0)
+            };
+            dot1xTabBtn.Click += (s, e) => SwitchScope(true);
+            scopeBarPanel.Children.Add(portalTabBtn);
+            scopeBarPanel.Children.Add(dot1xTabBtn);
+
+            var scopeBarWrap = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(3),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 0, 10),
+                Child = scopeBarPanel
+            };
+            scopeBarWrap.SetResourceReference(Border.BackgroundProperty, "Brush.CardSubtle");
+            scopeBarWrap.SetResourceReference(Border.BorderBrushProperty, "Brush.Divider");
+            pageStack.Children.Add(scopeBarWrap);
+
+            scopeHintText = ThemeSystem.CreateHintText("");
+            scopeHintText.Margin = new Thickness(0, 0, 0, 12);
+            pageStack.Children.Add(scopeHintText);
+
+            // 802.1X sync feedback banner (hidden by default)
+            syncStatusText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+            syncStatusBanner = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 8, 12, 8),
+                Margin = new Thickness(0, 0, 0, 12),
+                Visibility = Visibility.Collapsed,
+                Child = syncStatusText
+            };
+            pageStack.Children.Add(syncStatusBanner);
 
             // Unreadable warning banner
             unreadableText = new TextBlock { FontSize = 12.5, TextWrapping = TextWrapping.Wrap };
@@ -396,12 +569,77 @@ namespace AHU.CampusNetwork.Tray
             shield.VerticalAlignment = VerticalAlignment.Top;
             DockPanel.SetDock(shield, Dock.Left);
             secDock.Children.Add(shield);
-            var secText = ThemeSystem.CreateHintText("所有账号密码仅通过当前 Windows 用户的 DPAPI 加密写入本地 credential.xml；窗口失焦或切换页面时自动隐藏明文，绝不写入日志或诊断报告。");
+            var secText = ThemeSystem.CreateHintText("两套账号分别由当前 Windows 用户 DPAPI 加密保存于本地 credential.xml（ahu.portal/有线）与 dot1x-credential.xml（ahu.dot1x）；窗口失焦或切换页面时自动隐藏明文，绝不写入日志或诊断报告。");
             secDock.Children.Add(secText);
             pageStack.Children.Add(ThemeSystem.CreateSubtleBox(secDock, new Thickness(12, 10, 12, 10), new Thickness(0, 4, 0, 0), 8));
 
             Content = pageStack;
+            ThemeSystem.ThemeChanged += UpdateScopeTabStyles;
             Reload();
+        }
+
+        internal void SwitchScope(bool dot1x)
+        {
+            if (isDot1xScope == dot1x) return;
+            isDot1xScope = dot1x;
+            syncStatusBanner.Visibility = Visibility.Collapsed;
+            formCard.Visibility = Visibility.Collapsed;
+            Reload();
+        }
+
+        private void UpdateScopeTabStyles()
+        {
+            portalTabBtn.Content = "ahu.portal / 校园有线网" + (portalAccountCount > 0 ? " (" + portalAccountCount + ")" : "");
+            dot1xTabBtn.Content = "ahu.dot1x（802.1X）" + (dot1xAccountCount > 0 ? " (" + dot1xAccountCount + ")" : "");
+
+            Action<Button, bool> styleTab = (btn, active) =>
+            {
+                btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+                if (active)
+                {
+                    btn.SetResourceReference(Control.BackgroundProperty, "Brush.CardBg");
+                    btn.SetResourceReference(Control.ForegroundProperty, "Brush.TextPrimary");
+                    btn.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
+                }
+                else
+                {
+                    btn.Background = Brushes.Transparent;
+                    btn.BorderBrush = Brushes.Transparent;
+                    btn.SetResourceReference(Control.ForegroundProperty, "Brush.TextSecondary");
+                }
+            };
+            styleTab(portalTabBtn, !isDot1xScope);
+            styleTab(dot1xTabBtn, isDot1xScope);
+
+            scopeHintText.Text = isDot1xScope
+                ? "用于 ahu.dot1x 无线网的 802.1X 认证（无需网页登录），账号密码可与 ahu.portal 不同。保存或切换默认账号时将自动同步至当前用户的 Windows 无线配置（免管理员权限）。"
+                : "用于 ahu.portal 无线网与校园有线网的网页认证（172.16.253.3），支持多账号与默认账号切换。与 ahu.dot1x 账号相互独立。";
+        }
+
+        private void ShowSyncFeedback(StatusTone tone, string message)
+        {
+            SolidColorBrush acc, bg, bd, txt;
+            ThemeSystem.GetToneBrushes(tone, out acc, out bg, out bd, out txt);
+            syncStatusBanner.Background = bg;
+            syncStatusBanner.BorderBrush = bd;
+            syncStatusText.Foreground = txt;
+            syncStatusText.Text = message;
+            syncStatusBanner.Visibility = Visibility.Visible;
+        }
+
+        private int TryCountAccountsForFile(string fileName)
+        {
+            try
+            {
+                string path = System.IO.Path.Combine(root, fileName);
+                if (!File.Exists(path)) return 0;
+                var list = RunActionForPath(path, "List", null, null, null, null).Select(o => Convert.ToString(o.BaseObject)).ToArray();
+                return Math.Max(0, list.Length - 1);
+            }
+            catch
+            {
+                return 0;
+            }
         }
 
         internal void ConcealAll()
@@ -433,13 +671,25 @@ namespace AHU.CampusNetwork.Tray
                 currentState = CredentialReadStatus.Unreadable;
             }
 
+            if (isDot1xScope)
+            {
+                dot1xAccountCount = accounts.Length;
+                portalAccountCount = TryCountAccountsForFile("credential.xml");
+            }
+            else
+            {
+                portalAccountCount = accounts.Length;
+                dot1xAccountCount = TryCountAccountsForFile("dot1x-credential.xml");
+            }
+            UpdateScopeTabStyles();
+
             addBtn.IsEnabled = currentState != CredentialReadStatus.Unreadable;
             saveBtn.IsEnabled = currentState != CredentialReadStatus.Unreadable;
 
             if (currentState == CredentialReadStatus.Unreadable)
             {
                 formCard.Visibility = Visibility.Collapsed;
-                unreadableText.Text = "已保存的账号文件（credential.xml）无法读取。为保护现有账号，已阻止覆盖。请检查 Windows 登录用户与目录权限，或从备份恢复。";
+                unreadableText.Text = "已保存的账号文件（" + CurrentCredentialFileName + "）无法读取。为保护现有账号，已阻止覆盖。请检查 Windows 登录用户与目录权限，或从备份恢复。";
                 unreadableBanner.Visibility = Visibility.Visible;
                 return;
             }
@@ -447,9 +697,17 @@ namespace AHU.CampusNetwork.Tray
             if (currentState == CredentialReadStatus.Missing)
             {
                 var emptyStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 8) };
-                var emptyTitle = new TextBlock { Text = "尚未保存校园网账号", FontSize = 14, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
+                var emptyTitle = new TextBlock
+                {
+                    Text = isDot1xScope ? "尚未保存 ahu.dot1x（802.1X）账号" : "尚未保存 ahu.portal / 有线网账号",
+                    FontSize = 14,
+                    FontWeight = FontWeights.SemiBold,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
                 emptyTitle.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
-                var emptySub = ThemeSystem.CreateHintText("保存后将自动设为默认账号，用于开机登录、手动登录与后台自动重连。");
+                var emptySub = ThemeSystem.CreateHintText(isDot1xScope
+                    ? "保存后将加密存储并自动同步至当前 Windows 用户的 ahu.dot1x 无线配置，可与 ahu.portal 使用不同账号密码。"
+                    : "保存后将自动设为默认账号，用于 ahu.portal 与校园有线网的开机登录、手动登录与后台自动重连。");
                 emptySub.TextAlignment = TextAlignment.Center;
                 emptySub.Margin = new Thickness(0, 4, 0, 0);
                 emptyStack.Children.Add(emptyTitle);
@@ -513,13 +771,16 @@ namespace AHU.CampusNetwork.Tray
             nameTb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextPrimary");
             nameRow.Children.Add(nameTb);
             TextBlock pillTb;
-            var pill = ThemeSystem.CreateStatusPill(isDefault ? "默认账号" : "备用账号", isDefault ? StatusTone.Success : StatusTone.Neutral, out pillTb);
+            var pill = ThemeSystem.CreateStatusPill(
+                isDefault ? (isDot1xScope ? "当前 802.1X 账号" : "默认账号") : "备用账号",
+                isDefault ? StatusTone.Success : StatusTone.Neutral,
+                out pillTb);
             nameRow.Children.Add(pill);
             infoStack.Children.Add(nameRow);
 
-            var descTb = ThemeSystem.CreateHintText(isDefault
-                ? "手动登录、开机登录和后台自动重连均使用此账号。"
-                : "已加密保存，点击右侧“设为默认”即可在下次登录时生效。");
+            var descTb = ThemeSystem.CreateHintText(isDot1xScope
+                ? (isDefault ? "用于连接 ahu.dot1x 的 802.1X 无线认证（与 ahu.portal 独立）。" : "已加密保存，点击“设为默认”将切换并同步至 Windows ahu.dot1x 配置。")
+                : (isDefault ? "用于 ahu.portal 无线网与校园有线网的手动登录、开机登录和后台自动重连。" : "已加密保存，点击右侧“设为默认”即可在下次网页认证时生效。"));
             descTb.Margin = new Thickness(0, 3, 0, 7);
             infoStack.Children.Add(descTb);
 
@@ -536,6 +797,12 @@ namespace AHU.CampusNetwork.Tray
 
             // Right actions
             var actPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (isDot1xScope && isDefault)
+            {
+                var syncBtn = new Button { Content = "同步到系统 Wi-Fi", Style = ThemeSystem.CompactSecondaryButtonStyle, Margin = new Thickness(0, 0, 6, 0) };
+                syncBtn.Click += (s, e) => SyncCurrentDot1xToWindows(userName);
+                actPanel.Children.Add(syncBtn);
+            }
             if (!isDefault)
             {
                 var defBtn = new Button { Content = "设为默认", Style = ThemeSystem.CompactPrimaryButtonStyle, Margin = new Thickness(0, 0, 6, 0) };
@@ -558,11 +825,13 @@ namespace AHU.CampusNetwork.Tray
             delBtn.Click += (s, e) =>
             {
                 ConcealAll();
-                string warning = accounts.Length == 1 ? "\n删除后，自动登录将无法使用，直到重新保存账号。" : "";
+                string warning = accounts.Length == 1
+                    ? (isDot1xScope ? "\n删除后将移除本助手保存的 ahu.dot1x 加密副本（不影响 ahu.portal / 有线网账号）。" : "\n删除后，ahu.portal 与校园有线网自动登录将无法使用，直到重新保存账号。")
+                    : "";
                 Window owner = Window.GetWindow(this);
                 MessageBoxResult ans = owner != null
-                    ? MessageBox.Show(owner, "从本机删除“" + userName + "”及其密码？" + warning, "删除账号", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
-                    : MessageBox.Show("从本机删除“" + userName + "”及其密码？" + warning, "删除账号", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+                    ? MessageBox.Show(owner, "从本机删除 " + CurrentScopeLabel + " 账号“" + userName + "”及其密码？" + warning, "删除账号", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+                    : MessageBox.Show("从本机删除 " + CurrentScopeLabel + " 账号“" + userName + "”及其密码？" + warning, "删除账号", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
                 if (ans == MessageBoxResult.Yes) ExecuteSelectionAction("Delete", userName);
             };
             actPanel.Children.Add(delBtn);
@@ -578,15 +847,37 @@ namespace AHU.CampusNetwork.Tray
             return card;
         }
 
+        private void SyncCurrentDot1xToWindows(string userName)
+        {
+            if (!isDot1xScope || String.IsNullOrWhiteSpace(userName)) return;
+            string pwd = RevealPasswordFor(userName);
+            if (String.IsNullOrEmpty(pwd))
+            {
+                ShowSyncFeedback(StatusTone.Warning, "无法读取本地 ahu.dot1x 加密密码，请重新编辑保存。");
+                return;
+            }
+            var res = new AHU.CampusNetwork.NativeCampusWlanReconnector(root).SyncDot1xCredentials(
+                AHU.CampusNetwork.NativeCampusWlanReconnector.AhuDot1xProfileName,
+                userName,
+                pwd);
+            ShowSyncFeedback(res.Succeeded ? StatusTone.Success : StatusTone.Warning, res.Message);
+            if (notifyToast != null)
+                notifyToast(res.Succeeded ? ("ahu.dot1x 802.1X 凭据已同步至 Windows（" + res.EapMethod + "）") : "已保存本地副本，但系统 802.1X 凭据同步未完成");
+        }
+
         private void OpenForm(bool create, string targetUser)
         {
             ConcealAll();
             isAdding = create;
             editingTargetUser = targetUser ?? "";
             errorText.Visibility = Visibility.Collapsed;
-            formTitleText.Text = create ? "新建校园网账号" : ("编辑账号 · " + editingTargetUser);
+            formTitleText.Text = create
+                ? ("新建 " + CurrentScopeLabel + " 账号")
+                : ("编辑 " + CurrentScopeLabel + " 账号 · " + editingTargetUser);
             formHintText.Text = create
-                ? "密码由当前 Windows 用户 DPAPI 加密保存。未设为默认时，原默认账号继续用于登录。"
+                ? (isDot1xScope
+                    ? "用于 ahu.dot1x 无线认证，可与 ahu.portal 账号不同；保存为默认账号时将自动同步至 Windows 802.1X 无线配置。"
+                    : "密码由当前 Windows 用户 DPAPI 加密保存。未设为默认时，原默认账号继续用于登录。")
                 : "请输入此账号的新密码；取消编辑或留空密码不会覆盖已保存的内容。";
             userBox.Text = create ? "" : editingTargetUser;
             newPasswordField.Input.Clear();
@@ -633,9 +924,19 @@ namespace AHU.CampusNetwork.Tray
                 RunAction(operation, targetUser, null, null);
                 Program.InvalidateCredentialSummaryCache();
                 Reload();
+                if (isDot1xScope && operation == "Default" && accounts.Length > 0)
+                {
+                    SyncCurrentDot1xToWindows(accounts[0]);
+                }
+                else if (isDot1xScope && operation == "Delete" && accounts.Length == 0)
+                {
+                    syncStatusBanner.Visibility = Visibility.Collapsed;
+                }
                 if (onAccountsChanged != null) onAccountsChanged();
                 if (notifyToast != null)
-                    notifyToast(operation == "Default" ? ("已将 " + targetUser + " 设为默认账号，下次登录生效") : ("已删除账号 " + targetUser));
+                    notifyToast(operation == "Default"
+                        ? ("已将 " + targetUser + " 设为 " + CurrentScopeLabel + " 默认账号")
+                        : ("已删除 " + CurrentScopeLabel + " 账号 " + targetUser));
             }
             catch (Exception ex)
             {
@@ -655,6 +956,7 @@ namespace AHU.CampusNetwork.Tray
                 userBox.Focus();
                 return;
             }
+            bool shouldSyncDot1x = false;
             try
             {
                 using (SecureString secure = newPasswordField.Input.SecurePassword)
@@ -670,14 +972,21 @@ namespace AHU.CampusNetwork.Tray
                     }
                     secure.MakeReadOnly();
                     string op = (isAdding || currentState == CredentialReadStatus.Missing) ? "Add" : "Edit";
+                    bool wasDefaultEdit = !isAdding && accounts.Length > 0 && String.Equals(editingTargetUser, accounts[0], StringComparison.Ordinal);
+                    shouldSyncDot1x = isDot1xScope && (currentState == CredentialReadStatus.Missing || makeDefaultToggle.IsChecked == true || wasDefaultEdit);
                     RunAction(op, editingTargetUser, userText, secure);
                 }
                 newPasswordField.Input.Clear();
                 formCard.Visibility = Visibility.Collapsed;
                 Program.InvalidateCredentialSummaryCache();
                 Reload();
+                if (shouldSyncDot1x && accounts.Length > 0)
+                {
+                    SyncCurrentDot1xToWindows(accounts[0]);
+                }
                 if (onAccountsChanged != null) onAccountsChanged();
-                if (notifyToast != null) notifyToast("校园网账号 " + userText + " 已使用 DPAPI 加密保存");
+                if (!shouldSyncDot1x && notifyToast != null)
+                    notifyToast(CurrentScopeLabel + " 账号 " + userText + " 已使用 DPAPI 加密保存");
             }
             catch (Exception ex)
             {
@@ -688,6 +997,17 @@ namespace AHU.CampusNetwork.Tray
 
         private PSObject[] RunAction(string operation, string selectedUser, string user, SecureString secret)
         {
+            return RunActionForPath(
+                System.IO.Path.Combine(root, CurrentCredentialFileName),
+                operation,
+                revision,
+                selectedUser,
+                user,
+                secret);
+        }
+
+        private PSObject[] RunActionForPath(string credFilePath, string operation, string expectedRev, string selectedUser, string user, SecureString secret)
+        {
             Runspace rs;
             using (PowerShell ps = Program.CreateSanitizedPowerShell(out rs))
             {
@@ -695,8 +1015,8 @@ namespace AHU.CampusNetwork.Tray
                 {
                     ps.AddCommand(System.IO.Path.Combine(root, "Set-CampusCredential.ps1"))
                         .AddParameter("Operation", operation)
-                        .AddParameter("CredentialPath", System.IO.Path.Combine(root, "credential.xml"));
-                    if (operation != "List") ps.AddParameter("ExpectedRevision", revision);
+                        .AddParameter("CredentialPath", credFilePath);
+                    if (operation != "List") ps.AddParameter("ExpectedRevision", expectedRev);
                     if (operation != "List" && operation != "Add") ps.AddParameter("SelectedUser", selectedUser);
                     if (secret != null)
                     {
@@ -1422,7 +1742,7 @@ namespace AHU.CampusNetwork.Tray
             AddToggleRow(wifiStack, "reconnectWifi", "断网时自动尝试连接校园 Wi-Fi", "仅在无有线宽带且无其他有效网络连接时尝试连回目标网络。", false);
 
             var profileRow = new DockPanel { Margin = new Thickness(0, 8, 0, 8) };
-            profilesCombo = new ComboBox { Width = 200, IsEditable = false, VerticalAlignment = VerticalAlignment.Center };
+            profilesCombo = new ComboBox { Width = 248, IsEditable = false, VerticalAlignment = VerticalAlignment.Center };
             ThemeSystem.StyleInputControl(profilesCombo);
             profilesCombo.SelectionChanged += (s, e) => RefreshWifiHint();
             DockPanel.SetDock(profilesCombo, Dock.Right);
@@ -1621,12 +1941,8 @@ namespace AHU.CampusNetwork.Tray
             ((TextBox)controls["retentionDays"]).Text = IntervalsWindow.ReadIntOrDefault(log, "retentionDays", 14).ToString(CultureInfo.InvariantCulture);
             ((TextBox)controls["maxFileSizeMb"]).Text = IntervalsWindow.ReadIntOrDefault(log, "maxFileSizeMb", 5).ToString(CultureInfo.InvariantCulture);
 
-            profilesCombo.Items.Clear();
-            profilesCombo.Items.Add("");
-            try { foreach (string p in new AHU.CampusNetwork.NativeCampusWlanReconnector().GetSavedProfiles()) profilesCombo.Items.Add(p); } catch { }
             string curProf = w.ContainsKey("targetWifiProfile") && w["targetWifiProfile"] != null ? Convert.ToString(w["targetWifiProfile"]) : "";
-            if (!String.IsNullOrEmpty(curProf) && !profilesCombo.Items.Contains(curProf)) profilesCombo.Items.Add(curProf);
-            profilesCombo.SelectedItem = curProf;
+            SettingsWindow.PopulateCampusWifiProfiles(profilesCombo, root, curProf);
 
             RefreshWifiHint();
             RefreshIntervalsSummary(w);
@@ -1649,14 +1965,33 @@ namespace AHU.CampusNetwork.Tray
 
         private void RefreshWifiHint()
         {
-            string selected = profilesCombo.SelectedItem as string;
+            string selected = SettingsWindow.ExtractSelectedProfileName(profilesCombo);
             bool stored = false;
             try { stored = new AHU.CampusNetwork.NativeCampusWlanReconnector(root).HasRememberedTarget(selected); } catch { }
-            wifiBackupPillText.Text = stored ? "已保存加密配置副本" : (String.IsNullOrEmpty(selected) ? "未指定目标" : "保存后加密保留副本");
-            ThemeSystem.ApplyPillTone(wifiBackupPill, wifiBackupPillText, stored ? StatusTone.Success : StatusTone.Neutral);
-            targetHintText.Text = stored
-                ? "即使 Windows 忘记该网络，助手也能使用加密副本临时重连，不污染系统配置。"
-                : "开启自动重连并保存后，助手会加密保留所选网络的连接配置。";
+            bool isDot1x = String.Equals(selected, AHU.CampusNetwork.NativeCampusWlanReconnector.AhuDot1xProfileName, StringComparison.OrdinalIgnoreCase);
+            bool hasDot1xCred = isDot1x && File.Exists(System.IO.Path.Combine(root, "dot1x-credential.xml"));
+            if (isDot1x)
+            {
+                wifiBackupPillText.Text = hasDot1xCred ? "已配置 802.1X 账号" : (stored ? "已保存配置副本" : "802.1X 无线认证");
+                ThemeSystem.ApplyPillTone(wifiBackupPill, wifiBackupPillText, (hasDot1xCred || stored) ? StatusTone.Success : StatusTone.Info);
+                targetHintText.Text = hasDot1xCred
+                    ? "ahu.dot1x 使用 802.1X 认证（与 ahu.portal 账号独立），连上即直接联网，无需网页登录。"
+                    : "ahu.dot1x 使用 802.1X 认证（无需网页登录），可在「账号管理 → ahu.dot1x」单独设置 802.1X 账号密码。";
+            }
+            else if (String.Equals(selected, AHU.CampusNetwork.NativeCampusWlanReconnector.AhuPortalProfileName, StringComparison.OrdinalIgnoreCase))
+            {
+                wifiBackupPillText.Text = stored ? "已保存加密配置副本" : "保存后加密保留副本";
+                ThemeSystem.ApplyPillTone(wifiBackupPill, wifiBackupPillText, stored ? StatusTone.Success : StatusTone.Neutral);
+                targetHintText.Text = stored
+                    ? "已加密保留 ahu.portal 副本（系统忘记也可重连），连上后使用「账号管理 → ahu.portal / 有线网」完成网页认证。"
+                    : "保存后将加密保留 ahu.portal 连接配置；连上后自动提交网页认证。";
+            }
+            else
+            {
+                wifiBackupPillText.Text = String.IsNullOrEmpty(selected) ? "未指定目标" : (stored ? "已保存加密配置副本" : "保存后加密保留副本");
+                ThemeSystem.ApplyPillTone(wifiBackupPill, wifiBackupPillText, stored ? StatusTone.Success : StatusTone.Neutral);
+                targetHintText.Text = "仅保留校园 Wi-Fi（ahu.portal / ahu.dot1x），已自动过滤家庭 Wi-Fi 与手机热点。";
+            }
         }
 
         private void RefreshIntervalsSummary(Dictionary<string, object> w)
@@ -1676,14 +2011,18 @@ namespace AHU.CampusNetwork.Tray
             {
                 errorText.Visibility = Visibility.Collapsed;
                 RefreshWifiHint();
-                string selected = profilesCombo.SelectedItem as string;
+                string selected = SettingsWindow.ExtractSelectedProfileName(profilesCombo);
                 bool retain = ((CheckBox)controls["reconnectWifi"]).IsChecked == true && !String.IsNullOrWhiteSpace(selected);
                 bool stored = false;
                 try { stored = new AHU.CampusNetwork.NativeCampusWlanReconnector(root).HasRememberedTarget(selected); } catch { }
-                bool warn = retain ? !stored : File.Exists(System.IO.Path.Combine(root, "wifi-target.bin"));
+                bool isDot1xSelected = String.Equals(selected, AHU.CampusNetwork.NativeCampusWlanReconnector.AhuDot1xProfileName, StringComparison.OrdinalIgnoreCase);
+                bool hasDot1xCred = isDot1xSelected && File.Exists(System.IO.Path.Combine(root, "dot1x-credential.xml"));
+                bool warn = retain ? (!stored && !hasDot1xCred) : File.Exists(System.IO.Path.Combine(root, "wifi-target.bin"));
                 string msg = !warn
-                    ? (retain ? "设置已保存，并已加密保留所选校园 Wi-Fi 配置副本" : "应用设置已保存")
-                    : (retain ? "设置已保存，但暂无法读取该 Wi-Fi 配置，请先在 Windows 中连接一次再保存" : "设置已保存，但清理旧 Wi-Fi 副本失败，请稍后重试");
+                    ? (retain
+                        ? (isDot1xSelected && !stored ? "设置已保存，断网重连 ahu.dot1x 时将使用已保存的 802.1X 账号配置" : "设置已保存，并已加密保留所选校园 Wi-Fi 配置副本")
+                        : "应用设置已保存")
+                    : (retain ? "设置已保存，但暂无法读取该 Wi-Fi 配置，请先在 Windows 中连接一次（或在账号管理中保存 ahu.dot1x 账号）后再保存" : "设置已保存，但清理旧 Wi-Fi 副本失败，请稍后重试");
                 if (onSaved != null) onSaved();
                 if (notifyToast != null) notifyToast(msg);
             }
@@ -2013,8 +2352,13 @@ namespace AHU.CampusNetwork.Tray
         private readonly ProgressBar progressBar;
         private readonly Border[] stepChips = new Border[5];
         private readonly TextBlock[] stepLabels = new TextBlock[5];
+        private readonly TextBlock notesHeaderText;
         private readonly TextBlock notesText;
         private readonly Button recheckBtn;
+
+        internal string HeroTitleValue { get { return heroTitleText.Text ?? ""; } }
+        internal string TransferMessageValue { get { return transferText.Text ?? ""; } }
+        internal string NotesHeaderValue { get { return notesHeaderText.Text ?? ""; } }
         private readonly Button skipBtn;
         private readonly Button laterBtn;
         private readonly Button pageBtn;
@@ -2104,7 +2448,8 @@ namespace AHU.CampusNetwork.Tray
 
             // Release Notes Card
             var notesStack = new StackPanel();
-            notesStack.Children.Add(ThemeSystem.CreateSectionTitle("版本更新说明"));
+            notesHeaderText = ThemeSystem.CreateSectionTitle("版本更新说明");
+            notesStack.Children.Add(notesHeaderText);
             notesText = new TextBlock { Text = "等待查询发布说明…", TextWrapping = TextWrapping.Wrap, FontSize = 12.5, LineHeight = 20 };
             notesText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextSecondary");
             var notesScroll = new ScrollViewer
@@ -2235,13 +2580,14 @@ namespace AHU.CampusNetwork.Tray
             return value >= 1048576 ? (value / 1048576.0).ToString("0.00") + " MB" : (value / 1024.0).ToString("0.0") + " KB";
         }
 
-        private void DisplayRelease(ReleaseInfo info)
+        internal void DisplayRelease(ReleaseInfo info)
         {
             release = info;
             savedFilePath = null;
             SetUpgradeStep(-1);
             if (info == null)
             {
+                notesHeaderText.Text = "版本更新说明";
                 heroTitleText.Text = "暂时无法获取更新信息";
                 transferText.Text = "请确认当前可以访问公共互联网与 GitHub，稍后可点击“重新检查”。";
                 notesText.Text = "也可点击下方“打开发布页”在浏览器中手动查看最新正式版。";
@@ -2249,9 +2595,17 @@ namespace AHU.CampusNetwork.Tray
                 return;
             }
             bool newer = service.InstalledVersion != null && info.Number > service.InstalledVersion;
+            bool ahead = service.InstalledVersion != null && service.InstalledVersion > info.Number;
             heroTitleText.Text = service.InstalledVersion == null
                 ? ("官方最新正式版 v" + info.Number)
-                : (newer ? ("发现官方正式版 v" + info.Number) : ("当前已是最新版本（v" + info.Number + "）"));
+                : (newer
+                    ? ("发现官方正式版 v" + info.Number)
+                    : (ahead
+                        ? "当前版本高于最新正式版"
+                        : ("当前已是最新版本（v" + info.Number + "）")));
+            notesHeaderText.Text = ahead
+                ? ("GitHub 最新正式版说明（v" + info.Number + "）")
+                : ("版本更新说明（v" + info.Number + "）");
             notesText.Text = String.IsNullOrEmpty(info.Notes) ? "此版本未附带更新说明。" : info.Notes;
             skipBtn.Visibility = laterBtn.Visibility = newer ? Visibility.Visible : Visibility.Collapsed;
 
@@ -2267,7 +2621,9 @@ namespace AHU.CampusNetwork.Tray
             if (!newer)
             {
                 upgradeBtn.Visibility = downloadBtn.Visibility = Visibility.Collapsed;
-                transferText.Text = "当前版本与 GitHub 最新正式版一致，无需升级。";
+                transferText.Text = ahead
+                    ? ("当前运行 v" + service.InstalledVersion + "，高于 GitHub 最新正式版（v" + info.Number + "），无需升级。")
+                    : "当前版本与 GitHub 最新正式版一致，无需升级。";
                 return;
             }
             if (info.Package == null)

@@ -20,8 +20,8 @@ $gac = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL'
 if ($ReleaseVersion -and $ReleaseVersion -cnotmatch '\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z') {
     throw 'Expected release version X.Y.Z.'
 }
-$infoVer = if ($ReleaseVersion) { $ReleaseVersion } else { '1.0.22' }
-$assemblyVer = '1.0.22.0'
+$infoVer = if ($ReleaseVersion) { $ReleaseVersion } else { '1.0.23' }
+$assemblyVer = '1.0.23.0'
 if ($ReleaseVersion) {
     $vParts = $ReleaseVersion.Split('.')
     if ($vParts.Length -eq 3 -and ([int]$vParts[0] -le 65535) -and ([int]$vParts[1] -le 65535) -and ([int]$vParts[2] -le 65535)) {

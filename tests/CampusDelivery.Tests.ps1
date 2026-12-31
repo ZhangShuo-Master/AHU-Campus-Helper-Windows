@@ -2441,7 +2441,7 @@ try {
             # =========================================================================
             $mockUninstReg = ([IO.File]::ReadAllText((Join-Path $s3MockDir 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).AHUCampusHelper
             Assert-Equal 'Windows Installed Apps entry owned by migrated custom root' $true (Test-CampusUninstallRegistryOwned -Entry $mockUninstReg -RootPath $migTargetRoot)
-            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.22' '1.0.22' ([string]$mockUninstReg.DisplayVersion)
+            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.23' '1.0.23' ([string]$mockUninstReg.DisplayVersion)
             Assert-Equal 'Windows Installed Apps InstallLocation exact' $migTargetRoot ([string]$mockUninstReg.InstallLocation)
             Assert-Equal 'Windows Installed Apps DisplayIcon points to CampusTray.exe,0' ((Join-Path $migTargetRoot 'Tray\CampusTray.exe') + ',0') ([string]$mockUninstReg.DisplayIcon)
             Assert-Equal 'Windows Installed Apps UninstallString uses direct GUI CampusSetup.exe' ('"' + (Join-Path $migTargetRoot 'CampusSetup.exe') + '" -Uninstall -InstallRoot "' + $migTargetRoot + '"') ([string]$mockUninstReg.UninstallString)
@@ -5452,6 +5452,45 @@ public sealed class RealWv2Seeder4K : Form {
     Assert-Equal 'uninstall preserves unowned personal release-check.json' '{"personal":"keep-my-notes"}' ([IO.File]::ReadAllText($relPersonalCache))
     Assert-Equal 'uninstall retains root when personal release-check.json exists' $false $relUninstRes2.RemovedEmptyRootDirectory
 
+    # Verify dot1x-credential.xml ownership, backup/migration, retain-uninstall & complete-uninstall,
+    # and worker-state.json accessMedium/campusWifiKind enum validation
+    $d1xLab = Join-Path $testRoot 'dot1x-lifecycle'
+    $d1xRootA = Join-Path $d1xLab 'instA\AHU-Campus-Helper-Windows'
+    $d1xRootB = Join-Path $d1xLab 'instB\AHU-Campus-Helper-Windows'
+    $null = Install-CampusAutoLogin -SourceRoot (Join-Path $repoRoot 'src') -RootPath $d1xRootA
+    $d1xPass = ConvertTo-SecureString 'Dot1xSecret#99' -AsPlainText -Force
+    $pPass = ConvertTo-SecureString 'PortalSecret#11' -AsPlainText -Force
+    $null = & (Join-Path $d1xRootA 'Set-CampusCredential.ps1') -Operation Save -UserName 'portalUser' -Password $pPass -CredentialPath (Join-Path $d1xRootA 'credential.xml')
+    $null = & (Join-Path $d1xRootA 'Set-CampusCredential.ps1') -Operation Save -UserName 'dot1xUser' -Password $d1xPass -CredentialPath (Join-Path $d1xRootA 'dot1x-credential.xml')
+    Assert-Equal 'dot1x-credential.xml owned by CampusInstall' $true (Test-CampusManagedRelativeFileOwned -NormalizedRoot $d1xRootA -RelativePath 'dot1x-credential.xml')
+
+    $nowD1xIso = [DateTime]::UtcNow.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    $wsValid = [ordered]@{
+        schemaVersion = 1; instanceId = 'd1x-state-01'; pid = 1234; startedUtc = $nowD1xIso; heartbeatUtc = $nowD1xIso
+        heartbeatIntervalSeconds = 15; running = $true; paused = $false; automaticPaused = $false; networkStage = 'ExternalAvailable'
+        accessMedium = 'Wifi'; campusWifiKind = 'AhuDot1x'
+    } | ConvertTo-Json -Depth 4 -Compress
+    [IO.File]::WriteAllText((Join-Path $d1xRootA 'worker-state.json'), $wsValid, [Text.UTF8Encoding]::new($false))
+    Assert-Equal 'worker-state.json with valid accessMedium/campusWifiKind owned' $true (Test-CampusManagedRelativeFileOwned -NormalizedRoot $d1xRootA -RelativePath 'worker-state.json')
+    $wsInvalid = $wsValid.Replace('"AhuDot1x"', '"MyPrivateHomeWifi"')
+    [IO.File]::WriteAllText((Join-Path $d1xRootA 'worker-state.json'), $wsInvalid, [Text.UTF8Encoding]::new($false))
+    Assert-Equal 'worker-state.json with arbitrary private SSID rejected' $false (Test-CampusManagedRelativeFileOwned -NormalizedRoot $d1xRootA -RelativePath 'worker-state.json')
+    [IO.File]::WriteAllText((Join-Path $d1xRootA 'worker-state.json'), $wsValid, [Text.UTF8Encoding]::new($false))
+
+    # Migrate from instA -> instB: both credential.xml and dot1x-credential.xml migrate intact and decrypt independently
+    $null = Install-CampusAutoLogin -SourceRoot (Join-Path $repoRoot 'src') -RootPath $d1xRootB -MigrateFrom $d1xRootA
+    $migPortalCred = & (Join-Path $d1xRootB 'Set-CampusCredential.ps1') -Operation Read -SelectedUser 'portalUser' -CredentialPath (Join-Path $d1xRootB 'credential.xml')
+    $migDot1xCred = & (Join-Path $d1xRootB 'Set-CampusCredential.ps1') -Operation Read -SelectedUser 'dot1xUser' -CredentialPath (Join-Path $d1xRootB 'dot1x-credential.xml')
+    Assert-Equal 'migrated portal credential independent' 'PortalSecret#11' $migPortalCred.GetNetworkCredential().Password
+    Assert-Equal 'migrated dot1x credential independent' 'Dot1xSecret#99' $migDot1xCred.GetNetworkCredential().Password
+
+    # Retain uninstall keeps both credential.xml and dot1x-credential.xml; Complete uninstall removes both and empty root
+    $null = Uninstall-CampusAutoLogin -RootPath $d1xRootB -KeepAccountAndSettings -NoShortcuts -NoUninstallEntry -PassThru
+    Assert-Equal 'retain uninstall keeps dot1x-credential.xml' $true ([IO.File]::Exists((Join-Path $d1xRootB 'dot1x-credential.xml')))
+    Assert-Equal 'retain uninstall keeps credential.xml' $true ([IO.File]::Exists((Join-Path $d1xRootB 'credential.xml')))
+    $d1xComplete = Uninstall-CampusAutoLogin -RootPath $d1xRootB -Complete -NoShortcuts -NoUninstallEntry -PassThru
+    Assert-Equal 'complete uninstall removes dot1x-credential.xml and empty root' $true ($d1xComplete.RemovedEmptyRootDirectory -and -not [IO.Directory]::Exists($d1xRootB))
+
     # =========================================================================
     # Stage 5: Single-File Setup.exe Installer, asInvoker Manifest, Legacy Upgrade & Integrated Uninstall
     # =========================================================================
@@ -5484,11 +5523,11 @@ public sealed class RealWv2Seeder4K : Form {
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($s5Dst))
             Copy-Item -LiteralPath (Join-Path $repoRoot $s5Rel) -Destination $s5Dst -Force
         }
-        $pkgOut5 = & (Join-Path $s5RepoCopy 'Package-Release.ps1') -Version '1.0.22' -OutputDirectory $s5OutDir | Select-Object -Last 1
+        $pkgOut5 = & (Join-Path $s5RepoCopy 'Package-Release.ps1') -Version '1.0.23' -OutputDirectory $s5OutDir | Select-Object -Last 1
         Assert-Equal 'S5A ZIP asset exists' $true ([IO.File]::Exists($pkgOut5.ZipPath))
         Assert-Equal 'S5A ZIP sha256 file exists' $true ([IO.File]::Exists($pkgOut5.Sha256Path))
         Assert-Equal 'S5A single-file Setup.exe exists' $true ([IO.File]::Exists($pkgOut5.SetupExePath))
-        Assert-Equal 'S5A single-file Setup.exe filename matches convention' 'AHU-Campus-Helper-Windows-v1.0.22-Setup.exe' ([string]$pkgOut5.SetupExeFileName)
+        Assert-Equal 'S5A single-file Setup.exe filename matches convention' 'AHU-Campus-Helper-Windows-v1.0.23-Setup.exe' ([string]$pkgOut5.SetupExeFileName)
         Assert-Equal 'S5A single-file Setup.exe sha256 file exists' $true ([IO.File]::Exists($pkgOut5.SetupExeSha256Path))
         $setupShaExpected = (Get-FileHash -LiteralPath $pkgOut5.SetupExePath -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $pkgOut5.SetupExeFileName
         Assert-Equal 'S5A single-file Setup.exe sha256 file matches actual hash' $setupShaExpected ([IO.File]::ReadAllText($pkgOut5.SetupExeSha256Path).Trim())
@@ -5512,7 +5551,7 @@ public sealed class RealWv2Seeder4K : Form {
         $null = $s5SelfP.WaitForExit(30000)
         Assert-Equal 'S5A Setup.exe -BootstrapSelfTest exits 0' 0 $s5SelfP.ExitCode
         $s5SelfObj = [IO.File]::ReadAllText($s5SelfRep, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        Assert-Equal 'S5A bootstrap releaseVersion is 1.0.22' '1.0.22' ([string]$s5SelfObj.releaseVersion)
+        Assert-Equal 'S5A bootstrap releaseVersion is 1.0.23' '1.0.23' ([string]$s5SelfObj.releaseVersion)
         Assert-Equal 'S5A bootstrap embeddedSha256 matches ZIP hash' ([string]$pkgOut5.Sha256) ([string]$s5SelfObj.embeddedSha256)
         Assert-Equal 'S5A bootstrap inner WPF SelfTest passed' 0 ([int]$s5SelfObj.innerExitCode)
         Assert-Equal 'S5A bootstrap inner WPF has uninstall switch button' $true ([bool]$s5SelfObj.innerReport.hasUninstallSwitchButton)

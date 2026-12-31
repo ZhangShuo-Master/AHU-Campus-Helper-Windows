@@ -53,7 +53,7 @@ namespace AHU.CampusNetwork.Tray
             { "Login.Challenge", "学校要求额外验证，请使用浏览器登录" },
             { "Detection.AlreadyOnline", "已确认校园网已认证" },
             { "Detection.OnlineExternalFailure", "校园网已认证，但上网检测未通过，不重复登录" },
-            { "Detection.InternetAvailable", "校园网未认证，当前网络可上网，跳过登录" },
+            { "Detection.InternetAvailable", "当前网络可正常上网，无需登录校园网" },
             { "Detection.NetworkMismatch", "网络地址与校园网返回的地址不一致，跳过登录" },
             { "Detection.RouteChanged", "检测期间网络发生切换，等待重新检测" },
             { "Detection.Unknown", "无法确认校园网认证状态，跳过登录" },

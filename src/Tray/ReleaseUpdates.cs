@@ -136,6 +136,7 @@ namespace AHU.CampusNetwork.Tray
                 http.MaxResponseContentBufferSize = 524288;
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("AHU-Campus-Helper-Windows");
                 http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+                http.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
                 return Parse(http.GetStringAsync(Api).GetAwaiter().GetResult());
             }
         }
@@ -822,8 +823,14 @@ namespace AHU.CampusNetwork.Tray
                 return;
             }
             bool newer = updates.InstalledVersion != null && result.Number > updates.InstalledVersion;
-            status.Text = newer ? "发现新版本 v" + result.Number :
-                (updates.InstalledVersion == null ? "最新正式版 v" : "未发现更新 · 最新正式版 v") + result.Number;
+            bool ahead = updates.InstalledVersion != null && updates.InstalledVersion > result.Number;
+            status.Text = newer
+                ? ("发现新版本 v" + result.Number)
+                : (updates.InstalledVersion == null
+                    ? ("最新正式版 v" + result.Number)
+                    : (ahead
+                        ? ("当前版本高于最新正式版（v" + result.Number + "）")
+                        : ("当前已是最新版本（v" + result.Number + "）")));
             if (newer) skip.Visibility = later.Visibility = Visibility.Visible;
             ConfigureActions(newer);
             notes.Text = String.IsNullOrEmpty(result.Notes) ? "本次发布没有附带更新说明。" : result.Notes;

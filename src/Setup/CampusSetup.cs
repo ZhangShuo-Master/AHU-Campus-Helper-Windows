@@ -1414,9 +1414,9 @@ namespace AHU.CampusNetwork.Setup
                 var res = ps.Invoke();
                 if (res != null && res.Count > 0 && res[0] != null)
                 {
-                    return Convert.ToString(res[0].BaseObject, CultureInfo.InvariantCulture) ?? "1.0.22";
+                    return Convert.ToString(res[0].BaseObject, CultureInfo.InvariantCulture) ?? "1.0.23";
                 }
-                return "1.0.22";
+                return "1.0.23";
             }
         }
 
@@ -2133,7 +2133,7 @@ Uninstall-CampusAutoLogin @Params
         {
             options = ctx;
             precheck = pkgCheck;
-            appVersion = "1.0.22";
+            appVersion = "1.0.23";
             discoveredInstalls = new List<DiscoveredInstallInfo>();
             CurrentPageName = "Config";
             FinalExitCode = 0;
@@ -3824,7 +3824,7 @@ Uninstall-CampusAutoLogin @Params
             KeepAccountCheckBox = new CheckBox
             {
                 Style = SetupTheme.FluentToggleCheckStyle,
-                Content = "保留校园网账号密码（DPAPI 加密凭据）、校园 Wi-Fi 加密副本与个性化设置（credential.xml / wifi-target.bin / config.json）",
+                Content = "保留校园网账号密码（DPAPI 加密凭据）、校园 Wi-Fi 加密副本与个性化设置（credential.xml / dot1x-credential.xml / wifi-target.bin / config.json）",
                 IsChecked = true,
                 Margin = new Thickness(0, 2, 0, 6)
             };

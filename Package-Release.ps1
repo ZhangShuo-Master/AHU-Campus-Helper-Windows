@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [ValidatePattern('\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z')]
-    [string]$Version = '1.0.22',
+    [string]$Version = '1.0.23',
     [string]$OutputDirectory = '',
     [Security.Cryptography.X509Certificates.X509Certificate2]$SigningCertificate
 )
@@ -92,7 +92,7 @@ try {
     }
 
     # Privacy & cleanliness gate: forbid credentials, ledgers, states, commands, manifests, logs, shortcuts, or backups in release package
-    $forbiddenPattern = '(^|\\)(credential\.xml|wifi-target\.bin.*|auth-record\.json|release-check\.json|worker-state\.json(\.heartbeat\.json)?|command\.json|install-manifest\.json|.*\.log(\..*)?|.*\.lnk|tray-runtime.*\.json|campus-backup-.*)$'
+    $forbiddenPattern = '(^|\\)((dot1x-)?credential\.xml|wifi-target\.bin.*|auth-record\.json|release-check\.json|worker-state\.json(\.heartbeat\.json)?|command\.json|install-manifest\.json|.*\.log(\..*)?|.*\.lnk|tray-runtime.*\.json|campus-backup-.*)$'
     $stagedFiles = @(Get-ChildItem -LiteralPath $stageRoot -Recurse -File)
     foreach ($file in $stagedFiles) {
         $relPath = $file.FullName.Substring($stageRoot.Length).TrimStart('\')

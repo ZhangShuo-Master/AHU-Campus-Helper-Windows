@@ -691,6 +691,7 @@ $m.Dispose()
         $null = Start-TestWorker $state 2
         $ws = Read-WorkerState $state
         Assert-Equal "manual login with working Internet, online=$online" 'Accepted' $ws.lastCommandOutcome
+        Assert-Equal "manual login confirms connectivity immediately, online=$online" $(if ($online -eq 1) { 'Online' } else { 'ExternalAvailable' }) $ws.networkStage
         Assert-Equal "exactly one form request, online=$online" ($before + 1) $script:server.LoginRequestCount
         Assert-Equal "explicit source, online=$online" $true (@(Read-ActivityEvents $state) -contains 'Login/Submitted/Manual')
         Assert-Equal 'reply command matches' $ws.lastCommandId $ws.lastLoginReply.commandId
@@ -698,6 +699,32 @@ $m.Dispose()
         Assert-Equal 'worker reply exact' ('  test-reply + [7]' + [char]10 + 'line 2.  ') ([AHU.CampusNetwork.PortalReply]::Open($ws.lastLoginReply.protectedText))
         Assert-Equal 'no plaintext message on disk' $false ([IO.File]::ReadAllText($state.StatePath).Contains('test-reply'))
     }
+    # Manual login when portal chkstatus returns result=0 while terminal IP is already online (ret_code=2) & Internet works
+    $state = New-WorkerState 'manual-already-online-external'
+    $script:activeStatePath = $state.StatePath
+    $script:waitMode = 'command-authenticate'
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('Microsoft Connect Test')
+    $script:server.LoginBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"ret_code":2,"msg":"IP already online!"}')
+    $null = Start-TestWorker $state 2
+    $wsAo = Read-WorkerState $state
+    Assert-Equal 'manual AlreadyOnline preserves outcome' 'AlreadyOnline' $wsAo.lastCommandOutcome
+    Assert-Equal 'manual AlreadyOnline transitions immediately to ExternalAvailable' 'ExternalAvailable' $wsAo.networkStage
+    Assert-Equal 'manual AlreadyOnline records InternetAvailable detection' 'InternetAvailable' $wsAo.lastDetectionKind
+    Assert-Equal 'manual AlreadyOnline keeps exact reply' 'IP already online!' ([AHU.CampusNetwork.PortalReply]::Open($wsAo.lastLoginReply.protectedText))
+
+    # Manual Accepted when firewall takes a moment to open under long 1800s checkIntervalSeconds must recheck in <= 5s
+    $state = New-WorkerState 'manual-accepted-fast-confirm-1800s'
+    [IO.File]::WriteAllText($state.ConfigPath, '{"schemaVersion":1,"worker":{"enabled":true,"intervalPreset":"custom","checkIntervalSeconds":1800,"internetCheckSeconds":1800,"retryBaseSeconds":60,"retryMaxSeconds":900,"requestTimeoutSeconds":10,"networkReadyTimeoutSeconds":120}}', [Text.UTF8Encoding]::new($false))
+    $script:activeStatePath = $state.StatePath
+    $script:waitMode = 'command-authenticate'
+    $script:server.StatusBody = [Text.Encoding]::ASCII.GetBytes('{"result":0,"v46ip":"127.0.0.1","ss4":"AABBCCDDEEFF"}')
+    $script:server.InternetBody = [Text.Encoding]::ASCII.GetBytes('unavailable')
+    $script:server.LoginBody = [Text.Encoding]::ASCII.GetBytes('{"result":1,"msg":"ok"}')
+    $null = Start-TestWorker $state 2
+    $wsFast = Read-WorkerState $state
+    Assert-Equal 'manual Accepted under 1800s interval still succeeds' 'Accepted' $wsFast.lastCommandOutcome
+    Assert-Equal 'manual Accepted unconfirmed post-probe caps follow-up check to 5s' 5000 ($wsFast.nextCheckElapsedMs - $wsFast.lastCheckElapsedMs)
     $script:server.LoginBody = $savedLogin
     $script:server.StatusBody = $savedStatus
     $script:server.InternetBody = $savedInternet

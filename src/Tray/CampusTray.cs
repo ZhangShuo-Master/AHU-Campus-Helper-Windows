@@ -73,6 +73,8 @@ namespace AHU.CampusNetwork.Tray
         public string RawAuthOutcome { get; set; }
         public string RawWlanStatus { get; set; }
         public string RawWlanRadioState { get; set; }
+        public string AccessMedium { get; set; }
+        public string CampusWifiKind { get; set; }
         public string HeartbeatLocalText { get; set; }
         public string NextCheckLocalText { get; set; }
         public string DefaultUserName { get; set; }
@@ -1471,6 +1473,111 @@ namespace AHU.CampusNetwork.Tray
                 wakeState["lastCommandOutcome"] = "Detected";
                 wakeState["lastWakeUtc"] = DateTime.UtcNow.AddSeconds(-10).ToString("o");
                 results["wakeGraceNoRestart"] = !Program.ShouldRestartWorker(wakeState, DateTime.UtcNow.AddSeconds(-45), DateTime.UtcNow);
+                // Verify dynamic 4-node ConnectionPipelineControl (Wired / ahu.dot1x / ahu.portal / Other),
+                // campus-only Wi-Fi dropdown filtering, and 3-state UpdatesPageView!
+                var pipeCtrl = new ConnectionPipelineControl();
+                var wiredVm = new StatusViewModel
+                {
+                    WorkerRunning = true, RawNetworkStage = "Online", AccessMedium = "Wired",
+                    CampusWifiKind = "None", TargetWifiName = "ahu.portal"
+                };
+                pipeCtrl.Apply(wiredVm);
+                bool pipeWiredOk = pipeCtrl.GetNodeTitle(0) == "有线网卡" &&
+                    pipeCtrl.GetNodeTitle(1) == "网线连接" &&
+                    pipeCtrl.GetNodeSubtitle(1) == "有线已连接" &&
+                    pipeCtrl.GetNodeSubtitle(1) != "ahu.portal";
+
+                var dot1xExtDict = new Dictionary<string, object>(uiState);
+                dot1xExtDict["running"] = true;
+                dot1xExtDict["lastCommandOutcome"] = "Detected";
+                dot1xExtDict["networkStage"] = "ExternalAvailable";
+                dot1xExtDict["lastDetectionKind"] = "InternetAvailable";
+                dot1xExtDict["accessMedium"] = "Wifi";
+                dot1xExtDict["campusWifiKind"] = "AhuDot1x";
+                var dot1xVm = BuildStatusViewModel(dot1xExtDict, true, true, new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = "test" }, null, "", root);
+                pipeCtrl.Apply(dot1xVm);
+                bool pipeDot1xOk = dot1xVm.Headline.Contains("ahu.dot1x") &&
+                    dot1xVm.BadgeText.Contains("802.1X") &&
+                    pipeCtrl.GetNodeSubtitle(1) == "ahu.dot1x" &&
+                    pipeCtrl.GetNodeTitle(2) == "802.1X 认证" &&
+                    pipeCtrl.GetNodeGlyph(2) == "✓" &&
+                    pipeCtrl.GetNodeTone(2) == StatusTone.Success;
+
+                var portalExtDict = new Dictionary<string, object>(dot1xExtDict);
+                portalExtDict["campusWifiKind"] = "AhuPortal";
+                var portalExtVm = BuildStatusViewModel(portalExtDict, true, true, new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = "test" }, null, "", root);
+                pipeCtrl.Apply(portalExtVm);
+                bool pipePortalExtOk = portalExtVm.Headline.Contains("ahu.portal") &&
+                    portalExtVm.BadgeText == "已认证" &&
+                    pipeCtrl.GetNodeSubtitle(1) == "ahu.portal" &&
+                    pipeCtrl.GetNodeTitle(2) == "网页认证" &&
+                    pipeCtrl.GetNodeSubtitle(2) == "已认证" &&
+                    pipeCtrl.GetNodeGlyph(2) == "✓" &&
+                    pipeCtrl.GetNodeTone(2) == StatusTone.Success &&
+                    pipeCtrl.GetNodeSubtitle(3) == "可正常上网";
+
+                var wiredExtDict = new Dictionary<string, object>(dot1xExtDict);
+                wiredExtDict["accessMedium"] = "Wired";
+                wiredExtDict["campusWifiKind"] = "None";
+                var wiredExtVm = BuildStatusViewModel(wiredExtDict, true, true, new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = "test" }, null, "", root);
+                pipeCtrl.Apply(wiredExtVm);
+                bool pipeWiredExtOk = wiredExtVm.Headline.Contains("校园有线网") &&
+                    wiredExtVm.BadgeText == "已认证" &&
+                    pipeCtrl.GetNodeTitle(1) == "网线连接" &&
+                    pipeCtrl.GetNodeTitle(2) == "网页认证" &&
+                    pipeCtrl.GetNodeSubtitle(2) == "已认证" &&
+                    pipeCtrl.GetNodeGlyph(2) == "✓" &&
+                    pipeCtrl.GetNodeTone(2) == StatusTone.Success;
+
+                var otherExtDict = new Dictionary<string, object>(dot1xExtDict);
+                otherExtDict["accessMedium"] = "Other";
+                otherExtDict["campusWifiKind"] = "OtherWifi";
+                var otherExtVm = BuildStatusViewModel(otherExtDict, true, true, new CredentialSummary { Status = CredentialReadStatus.Saved, UserName = "test" }, null, "", root);
+                pipeCtrl.Apply(otherExtVm);
+                bool pipeOtherExtOk = pipeCtrl.GetNodeTitle(1) == "当前网络" && pipeCtrl.GetNodeTitle(1) != "校园网络" &&
+                    pipeCtrl.GetNodeGlyph(2) == "–" && pipeCtrl.GetNodeSubtitle(2) == "已跳过认证";
+
+                var authRespVm = new StatusViewModel
+                {
+                    WorkerRunning = true, RawNetworkStage = "AuthenticationNeeded", RawAuthOutcome = "AlreadyOnline",
+                    Tone = StatusTone.Info, AccessMedium = "Wifi", CampusWifiKind = "AhuPortal", TargetWifiName = "ahu.portal"
+                };
+                pipeCtrl.Apply(authRespVm);
+                bool pipeAuthRespondedOk = pipeCtrl.GetNodeGlyph(2) == "✓" &&
+                    pipeCtrl.GetNodeTone(2) == StatusTone.Info &&
+                    pipeCtrl.GetNodeSubtitle(2) == "已返回在线" &&
+                    pipeCtrl.GetNodeSubtitle(2) != "等待网页认证" &&
+                    pipeCtrl.GetNodeSubtitle(3) == "正在确认连通";
+                results["dynamicPipelineFlows"] = pipeWiredOk && pipeDot1xOk && pipePortalExtOk && pipeWiredExtOk && pipeOtherExtOk && pipeAuthRespondedOk;
+
+                var testWifiCombo = new ComboBox();
+                SettingsWindow.PopulateCampusWifiProfiles(testWifiCombo, root, "ahu.portal");
+                var comboValues = new List<string>();
+                foreach (object item in testWifiCombo.Items)
+                {
+                    var opt = item as SettingsWindow.CampusWifiOption;
+                    if (opt != null) comboValues.Add(opt.Value);
+                }
+                results["campusWifiFilterOnly"] =
+                    comboValues.Count == 3 &&
+                    comboValues[0] == "" &&
+                    comboValues[1] == "ahu.portal" &&
+                    comboValues[2] == "ahu.dot1x" &&
+                    SettingsWindow.ExtractSelectedProfileName(testWifiCombo) == "ahu.portal";
+
+                var updView = new UpdatesPageView(null);
+                var updSvc = new ReleaseUpdates(root, () => null, new Version(1, 0, 22), true);
+                updView.AttachService(updSvc, new ReleaseInfo { Number = new Version(1, 0, 21), Notes = "v1.0.21 notes" });
+                bool aheadOk = updView.HeroTitleValue == "当前版本高于最新正式版" &&
+                    updView.TransferMessageValue.Contains("v1.0.22") &&
+                    updView.TransferMessageValue.Contains("v1.0.21") &&
+                    !updView.TransferMessageValue.Contains("一致") &&
+                    updView.NotesHeaderValue.Contains("v1.0.21");
+                updView.DisplayRelease(new ReleaseInfo { Number = new Version(1, 0, 22), Notes = "v1.0.22 notes" });
+                bool equalOk = updView.HeroTitleValue == "当前已是最新版本（v1.0.22）" &&
+                    updView.TransferMessageValue.Contains("一致");
+                results["updatesVersionThreeState"] = aheadOk && equalOk;
+
                 results["psModulePathClean"] = !Environment.GetEnvironmentVariable("PSModulePath").ToLowerInvariant().Contains("windowsapps");
 
                 int reportIndex = Array.IndexOf(args, "-ReportPath");
@@ -2957,6 +3064,8 @@ namespace AHU.CampusNetwork.Tray
                 RawAuthOutcome = "",
                 RawWlanStatus = "",
                 RawWlanRadioState = "",
+                AccessMedium = "Unknown",
+                CampusWifiKind = "None",
                 HeartbeatLocalText = "无",
                 NextCheckLocalText = "无",
                 DefaultUserName = "",
@@ -3056,6 +3165,10 @@ namespace AHU.CampusNetwork.Tray
             vm.RawAuthOutcome = authOutcome;
             vm.RawWlanStatus = GetString(state, "wlanStatus");
             vm.RawWlanRadioState = GetString(state, "wlanRadioState");
+            vm.AccessMedium = GetString(state, "accessMedium");
+            if (String.IsNullOrEmpty(vm.AccessMedium)) vm.AccessMedium = "Unknown";
+            vm.CampusWifiKind = GetString(state, "campusWifiKind");
+            if (String.IsNullOrEmpty(vm.CampusWifiKind)) vm.CampusWifiKind = "None";
             vm.HeartbeatLocalText = hbLocal;
             vm.NextCheckLocalText = FormatLocalDateTimeFull(nextCheckUtc, "无");
             vm.WorkerRunning = running && lastCmdOutcome != "Stopped";
@@ -3075,6 +3188,8 @@ namespace AHU.CampusNetwork.Tray
             string wlanStatusTech = GetString(state, "wlanStatus");
             string wlanRadioTech = GetString(state, "wlanRadioState");
             string wlanPhaseTech = GetString(state, "wlanAutoEnablePhase");
+            if (!String.IsNullOrEmpty(vm.AccessMedium) && vm.AccessMedium != "Unknown")
+                tech.Add("接入方式：" + vm.AccessMedium + (vm.CampusWifiKind != "None" ? "   校园 Wi-Fi 分类：" + vm.CampusWifiKind : ""));
             if (!String.IsNullOrEmpty(wlanStatusTech) || !String.IsNullOrEmpty(wlanRadioTech))
                 tech.Add("Wi-Fi 状态：" + (String.IsNullOrEmpty(wlanStatusTech) ? "无" : wlanStatusTech) +
                     "   开关：" + (String.IsNullOrEmpty(wlanRadioTech) ? "Unknown" : wlanRadioTech) +
@@ -3151,7 +3266,11 @@ namespace AHU.CampusNetwork.Tray
                     vm.Tone = StatusTone.Success;
                     vm.Headline = "校园网已登录";
                     vm.BadgeText = "已登录";
-                    vm.SummaryGuidance = "校园网认证已生效，当前网络可正常使用。";
+                    vm.SummaryGuidance = vm.AccessMedium == "Wired"
+                        ? "已通过校园有线网完成网页认证，当前可正常访问公共互联网。"
+                        : (vm.CampusWifiKind == "AhuPortal"
+                            ? "已连接 ahu.portal 并完成网页认证，当前可正常访问公共互联网。"
+                            : "校园网认证已生效，当前网络可正常使用。");
                     vm.TrayTooltipText = "校园网助手 - 校园网已登录";
                     break;
 
@@ -3165,10 +3284,34 @@ namespace AHU.CampusNetwork.Tray
 
                 case "ExternalAvailable":
                     vm.Tone = StatusTone.Success;
-                    vm.Headline = "当前网络可上网";
-                    vm.BadgeText = "暂无需校园网登录";
-                    vm.SummaryGuidance = "当前网络可直接访问公共互联网，暂无需校园网登录。公共互联网检测" + PublicInternetProbeNote + "。网络可用时，助手会停止重试。";
-                    vm.TrayTooltipText = "校园网助手 - 当前网络可上网";
+                    if (vm.CampusWifiKind == "AhuDot1x")
+                    {
+                        vm.Headline = "已通过 ahu.dot1x 联网";
+                        vm.BadgeText = "802.1X 已认证";
+                        vm.SummaryGuidance = "当前已连接 ahu.dot1x 并通过 802.1X 认证直接访问公共互联网，无需再提交网页认证。";
+                        vm.TrayTooltipText = "校园网助手 - ahu.dot1x 已联网";
+                    }
+                    else if (vm.CampusWifiKind == "AhuPortal")
+                    {
+                        vm.Headline = "已通过 ahu.portal 联网";
+                        vm.BadgeText = "已认证";
+                        vm.SummaryGuidance = "当前已连接 ahu.portal 且可直接访问公共互联网，当前终端已认证在线，无需再次提交网页登录。网络可用时，助手会停止重试。";
+                        vm.TrayTooltipText = "校园网助手 - ahu.portal 已联网";
+                    }
+                    else if (vm.AccessMedium == "Wired")
+                    {
+                        vm.Headline = "已通过校园有线网联网";
+                        vm.BadgeText = "已认证";
+                        vm.SummaryGuidance = "当前通过校园有线网已可直接访问公共互联网，当前终端已认证在线，无需再次提交网页登录。网络可用时，助手会停止重试。";
+                        vm.TrayTooltipText = "校园网助手 - 校园有线网已联网";
+                    }
+                    else
+                    {
+                        vm.Headline = "当前网络可上网";
+                        vm.BadgeText = "暂无需校园网登录";
+                        vm.SummaryGuidance = "当前网络可直接访问公共互联网，暂无需校园网登录。公共互联网检测" + PublicInternetProbeNote + "。网络可用时，助手会停止重试。";
+                        vm.TrayTooltipText = "校园网助手 - 当前网络可上网";
+                    }
                     break;
 
                 case "AuthenticationNeeded":
@@ -5214,7 +5357,11 @@ namespace AHU.CampusNetwork.Tray
         private static string SelectHeroIconPath(StatusViewModel vm)
         {
             if (vm == null) return FluentIcons.Alert;
-            if (vm.RawNetworkStage == "ExternalAvailable") return FluentIcons.Globe;
+            if (vm.RawNetworkStage == "ExternalAvailable")
+            {
+                bool campusVerified = vm.CampusWifiKind == "AhuPortal" || vm.CampusWifiKind == "AhuDot1x" || vm.AccessMedium == "Wired";
+                return campusVerified ? FluentIcons.Check : FluentIcons.Globe;
+            }
             if (vm.RawNetworkStage == "WaitingForNetwork") return FluentIcons.Wifi;
             if (vm.Tone == StatusTone.Success) return FluentIcons.Check;
             if (vm.Tone == StatusTone.Danger) return FluentIcons.Cross;
@@ -5532,19 +5679,31 @@ namespace AHU.CampusNetwork.Tray
             });
             Profiles = new ComboBox { IsEditable = false, Margin = new Thickness(0, 0, 0, 6), HorizontalAlignment = HorizontalAlignment.Stretch };
             UiTheme.StyleInputControl(Profiles);
-            Profiles.Items.Add("");
-            try { foreach (string profile in new AHU.CampusNetwork.NativeCampusWlanReconnector().GetSavedProfiles()) Profiles.Items.Add(profile); } catch { }
             string currentProfile = Convert.ToString(worker.ContainsKey("targetWifiProfile") && worker["targetWifiProfile"] != null ? worker["targetWifiProfile"] : "");
-            if (!String.IsNullOrEmpty(currentProfile) && !Profiles.Items.Contains(currentProfile)) Profiles.Items.Add(currentProfile);
-            Profiles.SelectedItem = currentProfile;
+            PopulateCampusWifiProfiles(Profiles, root, currentProfile);
             wifiStack.Children.Add(Profiles);
             var targetHint = UiTheme.CreateHintText("");
             Action refreshTargetHint = () =>
             {
-                string selected = Profiles.SelectedItem as string;
+                string selected = ExtractSelectedProfileName(Profiles);
                 bool stored = new AHU.CampusNetwork.NativeCampusWlanReconnector(root).HasRememberedTarget(selected);
-                targetHint.Text = (stored ? "助手已加密保存此网络的连接配置。" : "开启自动重连并保存设置后，助手会加密保留所选网络的连接配置。") +
-                    "即使在 Windows 中忘记此网络，助手仍会尝试重连。关闭自动重连或清空选择并保存，可删除助手的副本。";
+                if (String.Equals(selected, AHU.CampusNetwork.NativeCampusWlanReconnector.AhuDot1xProfileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    bool hasDot1xCred = File.Exists(Path.Combine(root, "dot1x-credential.xml"));
+                    targetHint.Text = (hasDot1xCred
+                        ? "ahu.dot1x 使用 802.1X 无线认证，已配置独立 802.1X 账号（与 ahu.portal 网页账号独立）。"
+                        : "ahu.dot1x 使用 802.1X 无线认证（无需网页登录），可在「账号管理 → ahu.dot1x」单独设置 802.1X 账号密码。") +
+                        (stored ? " 已保存配置副本。" : "");
+                }
+                else if (String.Equals(selected, AHU.CampusNetwork.NativeCampusWlanReconnector.AhuPortalProfileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetHint.Text = (stored ? "已加密保存 ahu.portal 配置副本（即使系统忘记也可临时重连）。" : "开启自动重连并保存后，将加密保留 ahu.portal 连接配置。") +
+                        " 连上后自动使用「账号管理 → ahu.portal / 校园有线网」完成网页认证。";
+                }
+                else
+                {
+                    targetHint.Text = "仅保留校园 Wi-Fi（ahu.portal / ahu.dot1x），已自动过滤家庭 Wi-Fi 与手机热点。";
+                }
             };
             Profiles.SelectionChanged += (s, e) => refreshTargetHint();
             refreshTargetHint();
@@ -5674,7 +5833,7 @@ namespace AHU.CampusNetwork.Tray
                 if (error == null)
                 {
                     ErrorText.Visibility = Visibility.Collapsed;
-                    string selected = Profiles.SelectedItem as string;
+                    string selected = ExtractSelectedProfileName(Profiles);
                     bool retain = ((CheckBox)Controls["reconnectWifi"]).IsChecked == true && !String.IsNullOrWhiteSpace(selected);
                     bool stored = new AHU.CampusNetwork.NativeCampusWlanReconnector(root).HasRememberedTarget(selected);
                     bool failed = retain ? !stored : File.Exists(Path.Combine(root, "wifi-target.bin"));
@@ -5713,6 +5872,67 @@ namespace AHU.CampusNetwork.Tray
             rootGrid.Children.Add(footerBorder);
 
             Content = rootGrid;
+        }
+
+        internal sealed class CampusWifiOption
+        {
+            internal readonly string Value;
+            internal readonly string Label;
+            internal CampusWifiOption(string value, string label) { Value = value ?? ""; Label = label ?? ""; }
+            public override string ToString() { return Label; }
+        }
+
+        internal static string ExtractSelectedProfileName(ComboBox profiles)
+        {
+            if (profiles == null) return "";
+            var opt = profiles.SelectedItem as CampusWifiOption;
+            if (opt != null) return opt.Value ?? "";
+            if (profiles.SelectedItem != null) return Convert.ToString(profiles.SelectedItem) ?? "";
+            return profiles.Text ?? "";
+        }
+
+        internal static void PopulateCampusWifiProfiles(ComboBox combo, string rootPath, string currentProfile)
+        {
+            if (combo == null) return;
+            combo.Items.Clear();
+
+            var savedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (string p in new AHU.CampusNetwork.NativeCampusWlanReconnector().GetSavedProfiles())
+                {
+                    if (!String.IsNullOrWhiteSpace(p)) savedSet.Add(p.Trim());
+                }
+            }
+            catch { }
+
+            string cur = (currentProfile ?? "").Trim();
+            bool hasDot1xSaved = savedSet.Contains(AHU.CampusNetwork.NativeCampusWlanReconnector.AhuDot1xProfileName);
+            bool hasDot1xCred = !String.IsNullOrWhiteSpace(rootPath) && File.Exists(Path.Combine(rootPath, "dot1x-credential.xml"));
+
+            var options = new List<CampusWifiOption>();
+            options.Add(new CampusWifiOption("", "不指定（关闭自动重连）"));
+            options.Add(new CampusWifiOption(
+                AHU.CampusNetwork.NativeCampusWlanReconnector.AhuPortalProfileName,
+                "ahu.portal（网页认证 · 推荐）"));
+            options.Add(new CampusWifiOption(
+                AHU.CampusNetwork.NativeCampusWlanReconnector.AhuDot1xProfileName,
+                (hasDot1xSaved || hasDot1xCred) ? "ahu.dot1x（802.1X 认证 · 已配置）" : "ahu.dot1x（802.1X 认证 · 独立账号）"));
+
+            if (!String.IsNullOrEmpty(cur) &&
+                !AHU.CampusNetwork.NativeCampusWlanReconnector.IsCampusWifiProfileName(cur))
+            {
+                options.Add(new CampusWifiOption(cur, cur + "（历史自定义配置）"));
+            }
+
+            CampusWifiOption matched = options[0];
+            foreach (var opt in options)
+            {
+                combo.Items.Add(opt);
+                if (String.Equals(opt.Value, cur, StringComparison.OrdinalIgnoreCase))
+                    matched = opt;
+            }
+            combo.SelectedItem = matched;
         }
 
         private void OpenLinkedIntervals()
@@ -5914,7 +6134,7 @@ namespace AHU.CampusNetwork.Tray
                 err = ValidateNumericField(controls, "maxFileSizeMb", "单个日志文件大小上限", 1, 100, "MB", out maxFileSizeMb);
                 if (err != null) { invalidKey = "maxFileSizeMb"; return err; }
 
-                string profileName = profiles.SelectedItem != null ? Convert.ToString(profiles.SelectedItem) : (profiles.Text ?? "");
+                string profileName = ExtractSelectedProfileName(profiles);
                 if (profileName.Length > 256)
                 {
                     invalidKey = "targetWifiProfile";

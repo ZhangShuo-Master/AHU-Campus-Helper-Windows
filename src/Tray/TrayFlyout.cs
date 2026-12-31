@@ -350,8 +350,11 @@ namespace AHU.CampusNetwork.Tray
 
             headlineText.Text = vm.Headline;
             string sub = vm.LastCheckLocalText == "尚未检测" ? "尚未检测" : vm.LastCheckLocalText;
-            if (!String.IsNullOrEmpty(vm.TargetWifiName))
-                sub = vm.TargetWifiName + " · " + sub;
+            string activeLabel = vm.AccessMedium == "Wired" ? "校园有线"
+                : (vm.CampusWifiKind == "AhuDot1x" ? "ahu.dot1x"
+                : (vm.CampusWifiKind == "AhuPortal" ? "ahu.portal" : vm.TargetWifiName));
+            if (!String.IsNullOrEmpty(activeLabel))
+                sub = activeLabel + " · " + sub;
             subtitleText.Text = sub;
 
             string daemonBadge = vm.AutoConnectActionKind == "Pause" ? "自动守护中"

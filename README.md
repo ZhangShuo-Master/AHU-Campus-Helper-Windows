@@ -41,16 +41,16 @@
 
 ### 校园 Wi-Fi 辅助恢复
 
-断网时自动重连指定的校园 Wi-Fi，可按需开启「无宽带时自动打开 Wi-Fi」。即使 Windows 忘记该网络，也能通过本地加密副本临时连回，不污染系统配置。
+目标网络聚焦校园 Wi-Fi（`ahu.portal` 与 `ahu.dot1x`，自动过滤家庭路由器与手机热点），断网时自动重连并可按需开启「无宽带时自动打开 Wi-Fi」。即使 Windows 忘记该网络，也能通过本地加密副本临时连回，不污染系统配置。
 
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 
-### 多账号加密管理
+### 多账号与双网络独立管理
 
-在「账号管理」中保存多个校园网账号并随时切换默认账号。所有密码均由当前 Windows 用户的 DPAPI 加密保存，默认遮挡且不写入日志或诊断报告。
+在「账号管理」中分别为 `ahu.portal / 校园有线网`（Dr.COM 网页认证）与 `ahu.dot1x`（802.1X 无线认证）保存独立账号密码，两套凭据互不影响；`ahu.dot1x` 凭据保存后自动以当前用户权限同步至 Windows 无线配置（免管理员权限）。所有密码均由当前 Windows 用户的 DPAPI 加密保存，默认遮挡且不写入日志或诊断报告。
 
 </td>
 <td width="50%" valign="top">
@@ -163,7 +163,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 **打包正式发布产物**（同时输出单文件安装程序 `dist\AHU-Campus-Helper-Windows-v<版本>-Setup.exe` 与离线包 `dist\AHU-Campus-Helper-Windows-v<版本>.zip` 及各自 `.sha256`）：
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1 -Version 1.0.22
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1 -Version 1.0.23
 ```
 
 **维护者发布要求（供普通用户下载与应用内一键升级核验）**：

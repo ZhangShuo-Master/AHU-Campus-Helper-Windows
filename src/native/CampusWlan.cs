@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Security;
+using System.Text;
+using System.Xml;
 using Microsoft.Win32;
 
 namespace AHU.CampusNetwork
@@ -31,6 +35,31 @@ namespace AHU.CampusNetwork
         ActivePppoeBroadband = 2,
         ActiveWireless = 3,
         BroadbandStatusUnknown = 4
+    }
+
+    public enum CampusWifiKind
+    {
+        None = 0,
+        AhuPortal = 1,
+        AhuDot1x = 2,
+        OtherWifi = 3
+    }
+
+    public sealed class CampusActiveWifiInfo
+    {
+        public bool Connected { get; set; }
+        public CampusWifiKind Kind { get; set; }
+        public string CampusProfileName { get; set; }
+    }
+
+    public sealed class CampusDot1xSyncResult
+    {
+        public bool Succeeded { get; set; }
+        public bool CreatedProfile { get; set; }
+        public uint Win32Error { get; set; }
+        public uint ReasonCode { get; set; }
+        public string EapMethod { get; set; }
+        public string Message { get; set; }
     }
 
     public sealed class CampusWlanProbeResult
@@ -154,7 +183,12 @@ namespace AHU.CampusNetwork
 
     public sealed partial class NativeCampusWlanReconnector : ICampusWlanReconnector, ICampusWlanDiagnosticsProvider, ICampusWlanRadioController
     {
+        public const string AhuPortalProfileName = "ahu.portal";
+        public const string AhuDot1xProfileName = "ahu.dot1x";
         private const int WlanIntfOpcodeRadioState = 4;
+        private const int WlanIntfOpcodeCurrentConnection = 7;
+        private const int WlanInterfaceStateConnected = 1;
+        private const uint WlanProfileUser = 2;
         private const int Dot11RadioStateUnknown = 0;
         private const int Dot11RadioStateOn = 1;
         private const int Dot11RadioStateOff = 2;
@@ -187,6 +221,427 @@ namespace AHU.CampusNetwork
         public CampusWlanProbeResult ProbeRadioStateForProfile(string profileName)
         {
             return ProbeRadioStateInternal(profileName);
+        }
+
+        public static CampusWifiKind ClassifyWifiProfileName(string profileName)
+        {
+            if (String.IsNullOrWhiteSpace(profileName)) return CampusWifiKind.None;
+            string trimmed = profileName.Trim();
+            if (String.Equals(trimmed, AhuPortalProfileName, StringComparison.OrdinalIgnoreCase))
+                return CampusWifiKind.AhuPortal;
+            if (String.Equals(trimmed, AhuDot1xProfileName, StringComparison.OrdinalIgnoreCase))
+                return CampusWifiKind.AhuDot1x;
+            return CampusWifiKind.OtherWifi;
+        }
+
+        public static bool IsCampusWifiProfileName(string profileName)
+        {
+            CampusWifiKind kind = ClassifyWifiProfileName(profileName);
+            return kind == CampusWifiKind.AhuPortal || kind == CampusWifiKind.AhuDot1x;
+        }
+
+        public static string CanonicalCampusWifiName(string profileName)
+        {
+            CampusWifiKind kind = ClassifyWifiProfileName(profileName);
+            if (kind == CampusWifiKind.AhuPortal) return AhuPortalProfileName;
+            if (kind == CampusWifiKind.AhuDot1x) return AhuDot1xProfileName;
+            return "";
+        }
+
+        // Returns only privacy-safe campus classification (ahu.portal / ahu.dot1x / OtherWifi / None).
+        // Private non-campus SSIDs are NEVER returned or persisted.
+        public CampusActiveWifiInfo QueryActiveWifi()
+        {
+            var result = new CampusActiveWifiInfo { Connected = false, Kind = CampusWifiKind.None, CampusProfileName = "" };
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                uint negotiated;
+                if (WlanOpenHandle(2, IntPtr.Zero, out negotiated, out handle) != 0) return result;
+                uint enumError;
+                List<Guid> interfaces = EnumerateWirelessInterfaces(handle, out enumError);
+                if (enumError != 0) return result;
+
+                foreach (Guid id in interfaces)
+                {
+                    Guid iface = id;
+                    uint size = 0;
+                    IntPtr data = IntPtr.Zero;
+                    int valueType = 0;
+                    try
+                    {
+                        uint qErr = WlanQueryInterface(handle, ref iface, WlanIntfOpcodeCurrentConnection, IntPtr.Zero, out size, out data, out valueType);
+                        if (qErr != 0 || data == IntPtr.Zero || size < 520) continue;
+                        int state = Marshal.ReadInt32(data, 0);
+                        if (state != WlanInterfaceStateConnected) continue;
+                        string rawName = Marshal.PtrToStringUni(IntPtr.Add(data, 8), 256) ?? "";
+                        int nul = rawName.IndexOf('\0');
+                        if (nul >= 0) rawName = rawName.Substring(0, nul);
+                        rawName = rawName.Trim();
+                        CampusWifiKind kind = ClassifyWifiProfileName(rawName);
+                        if (kind == CampusWifiKind.AhuPortal || kind == CampusWifiKind.AhuDot1x)
+                        {
+                            return new CampusActiveWifiInfo
+                            {
+                                Connected = true,
+                                Kind = kind,
+                                CampusProfileName = CanonicalCampusWifiName(rawName)
+                            };
+                        }
+                        if (!result.Connected)
+                        {
+                            result.Connected = true;
+                            result.Kind = kind == CampusWifiKind.None ? CampusWifiKind.OtherWifi : kind;
+                            result.CampusProfileName = "";
+                        }
+                    }
+                    finally
+                    {
+                        if (data != IntPtr.Zero) WlanFreeMemory(data);
+                    }
+                }
+                return result;
+            }
+            catch
+            {
+                return result;
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero) WlanCloseHandle(handle, IntPtr.Zero);
+            }
+        }
+
+        public static string BuildDefaultDot1xProfileXml(string profileName)
+        {
+            string safeName = String.IsNullOrWhiteSpace(profileName) ? AhuDot1xProfileName : profileName.Trim();
+            string xmlName = SecurityElement.Escape(safeName);
+            byte[] ssidBytes = Encoding.UTF8.GetBytes(safeName);
+            var hex = new StringBuilder(ssidBytes.Length * 2);
+            for (int i = 0; i < ssidBytes.Length; i++) hex.Append(ssidBytes[i].ToString("X2"));
+
+            return
+                "<?xml version=\"1.0\"?>\r\n" +
+                "<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\r\n" +
+                "  <name>" + xmlName + "</name>\r\n" +
+                "  <SSIDConfig>\r\n" +
+                "    <SSID>\r\n" +
+                "      <hex>" + hex.ToString() + "</hex>\r\n" +
+                "      <name>" + xmlName + "</name>\r\n" +
+                "    </SSID>\r\n" +
+                "    <nonBroadcast>false</nonBroadcast>\r\n" +
+                "  </SSIDConfig>\r\n" +
+                "  <connectionType>ESS</connectionType>\r\n" +
+                "  <connectionMode>auto</connectionMode>\r\n" +
+                "  <autoSwitch>false</autoSwitch>\r\n" +
+                "  <MSM>\r\n" +
+                "    <security>\r\n" +
+                "      <authEncryption>\r\n" +
+                "        <authentication>WPA2</authentication>\r\n" +
+                "        <encryption>AES</encryption>\r\n" +
+                "        <useOneX>true</useOneX>\r\n" +
+                "      </authEncryption>\r\n" +
+                "      <OneX xmlns=\"http://www.microsoft.com/networking/OneX/v1\">\r\n" +
+                "        <cacheUserData>true</cacheUserData>\r\n" +
+                "        <authMode>user</authMode>\r\n" +
+                "        <EAPConfig>\r\n" +
+                "          <EapHostConfig xmlns=\"http://www.microsoft.com/provisioning/EapHostConfig\">\r\n" +
+                "            <EapMethod>\r\n" +
+                "              <Type xmlns=\"http://www.microsoft.com/provisioning/EapCommon\">25</Type>\r\n" +
+                "              <VendorId xmlns=\"http://www.microsoft.com/provisioning/EapCommon\">0</VendorId>\r\n" +
+                "              <VendorType xmlns=\"http://www.microsoft.com/provisioning/EapCommon\">0</VendorType>\r\n" +
+                "              <AuthorId xmlns=\"http://www.microsoft.com/provisioning/EapCommon\">0</AuthorId>\r\n" +
+                "            </EapMethod>\r\n" +
+                "            <Config xmlns=\"http://www.microsoft.com/provisioning/EapHostConfig\">\r\n" +
+                "              <Eap xmlns=\"http://www.microsoft.com/provisioning/BaseEapConnectionPropertiesV1\">\r\n" +
+                "                <Type>25</Type>\r\n" +
+                "                <EapType xmlns=\"http://www.microsoft.com/provisioning/MsPeapConnectionPropertiesV1\">\r\n" +
+                "                  <ServerValidation>\r\n" +
+                "                    <DisableUserPromptForServerValidation>true</DisableUserPromptForServerValidation>\r\n" +
+                "                    <ServerNames></ServerNames>\r\n" +
+                "                  </ServerValidation>\r\n" +
+                "                  <FastReconnect>true</FastReconnect>\r\n" +
+                "                  <InnerEapOptional>false</InnerEapOptional>\r\n" +
+                "                  <Eap xmlns=\"http://www.microsoft.com/provisioning/BaseEapConnectionPropertiesV1\">\r\n" +
+                "                    <Type>26</Type>\r\n" +
+                "                    <EapType xmlns=\"http://www.microsoft.com/provisioning/MsChapV2ConnectionPropertiesV1\">\r\n" +
+                "                      <UseWinLogonCredentials>false</UseWinLogonCredentials>\r\n" +
+                "                    </EapType>\r\n" +
+                "                  </Eap>\r\n" +
+                "                  <EnableQuarantineChecks>false</EnableQuarantineChecks>\r\n" +
+                "                  <RequireCryptoBinding>false</RequireCryptoBinding>\r\n" +
+                "                  <PeapExtensions>\r\n" +
+                "                    <PerformServerValidation xmlns=\"http://www.microsoft.com/provisioning/MsPeapConnectionPropertiesV2\">false</PerformServerValidation>\r\n" +
+                "                    <AcceptServerName xmlns=\"http://www.microsoft.com/provisioning/MsPeapConnectionPropertiesV2\">false</AcceptServerName>\r\n" +
+                "                  </PeapExtensions>\r\n" +
+                "                </EapType>\r\n" +
+                "              </Eap>\r\n" +
+                "            </Config>\r\n" +
+                "          </EapHostConfig>\r\n" +
+                "        </EAPConfig>\r\n" +
+                "      </OneX>\r\n" +
+                "    </security>\r\n" +
+                "  </MSM>\r\n" +
+                "</WLANProfile>";
+        }
+
+        public static string BuildDot1xEapUserXml(string username, string password, string existingProfileXml, out string detectedMethod)
+        {
+            string safeUser = SecurityElement.Escape(username ?? "");
+            string safePass = SecurityElement.Escape(password ?? "");
+            bool isTtls = false;
+            bool isTtlsPap = false;
+
+            if (!String.IsNullOrWhiteSpace(existingProfileXml))
+            {
+                try
+                {
+                    var doc = new XmlDocument { XmlResolver = null };
+                    var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+                    using (var reader = XmlReader.Create(new StringReader(existingProfileXml), settings)) doc.Load(reader);
+                    XmlNodeList types = doc.SelectNodes("//*[local-name()='EapMethod']/*[local-name()='Type']");
+                    if (types != null)
+                    {
+                        foreach (XmlNode tn in types)
+                        {
+                            if (tn != null && String.Equals((tn.InnerText ?? "").Trim(), "21", StringComparison.Ordinal))
+                            {
+                                isTtls = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (isTtls)
+                    {
+                        XmlNodeList papNodes = doc.SelectNodes("//*[local-name()='Phase2Authentication']/*[local-name()='PAPAuthentication']");
+                        if (papNodes != null && papNodes.Count > 0) isTtlsPap = true;
+                    }
+                }
+                catch { }
+            }
+
+            if (isTtls)
+            {
+                detectedMethod = isTtlsPap ? "TTLS-PAP" : "TTLS-MSCHAPv2";
+                string inner = isTtlsPap
+                    ? ("        <PAPAuthentication xmlns=\"http://www.microsoft.com/provisioning/EapTtlsUserPropertiesV1\">\r\n" +
+                       "          <Username>" + safeUser + "</Username>\r\n" +
+                       "          <Password>" + safePass + "</Password>\r\n" +
+                       "        </PAPAuthentication>\r\n")
+                    : ("        <baseEap:Eap>\r\n" +
+                       "          <baseEap:Type>26</baseEap:Type>\r\n" +
+                       "          <MsChapV2:EapType>\r\n" +
+                       "            <MsChapV2:Username>" + safeUser + "</MsChapV2:Username>\r\n" +
+                       "            <MsChapV2:Password>" + safePass + "</MsChapV2:Password>\r\n" +
+                       "            <MsChapV2:LogonDomain></MsChapV2:LogonDomain>\r\n" +
+                       "          </MsChapV2:EapType>\r\n" +
+                       "        </baseEap:Eap>\r\n");
+
+                return
+                    "<?xml version=\"1.0\"?>\r\n" +
+                    "<EapHostUserCredentials xmlns=\"http://www.microsoft.com/provisioning/EapHostUserCredentials\"\r\n" +
+                    "                        xmlns:eapCommon=\"http://www.microsoft.com/provisioning/EapCommon\"\r\n" +
+                    "                        xmlns:baseEap=\"http://www.microsoft.com/provisioning/BaseEapMethodUserCredentials\">\r\n" +
+                    "  <EapMethod>\r\n" +
+                    "    <eapCommon:Type>21</eapCommon:Type>\r\n" +
+                    "    <eapCommon:AuthorId>311</eapCommon:AuthorId>\r\n" +
+                    "  </EapMethod>\r\n" +
+                    "  <Credentials xmlns:eapUser=\"http://www.microsoft.com/provisioning/EapUserPropertiesV1\"\r\n" +
+                    "               xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\r\n" +
+                    "               xmlns:baseEap=\"http://www.microsoft.com/provisioning/BaseEapUserPropertiesV1\"\r\n" +
+                    "               xmlns:MsChapV2=\"http://www.microsoft.com/provisioning/MsChapV2UserPropertiesV1\">\r\n" +
+                    "    <eapTtls:EapTtls xmlns:eapTtls=\"http://www.microsoft.com/provisioning/EapTtlsUserPropertiesV1\">\r\n" +
+                    "      <eapTtls:Username>" + safeUser + "</eapTtls:Username>\r\n" +
+                    "      <eapTtls:Password>" + safePass + "</eapTtls:Password>\r\n" +
+                    inner +
+                    "    </eapTtls:EapTtls>\r\n" +
+                    "  </Credentials>\r\n" +
+                    "</EapHostUserCredentials>";
+            }
+
+            detectedMethod = "PEAP-MSCHAPv2";
+            return
+                "<?xml version=\"1.0\"?>\r\n" +
+                "<EapHostUserCredentials xmlns=\"http://www.microsoft.com/provisioning/EapHostUserCredentials\"\r\n" +
+                "                        xmlns:eapCommon=\"http://www.microsoft.com/provisioning/EapCommon\"\r\n" +
+                "                        xmlns:baseEap=\"http://www.microsoft.com/provisioning/BaseEapMethodUserCredentials\">\r\n" +
+                "  <EapMethod>\r\n" +
+                "    <eapCommon:Type>25</eapCommon:Type>\r\n" +
+                "    <eapCommon:AuthorId>0</eapCommon:AuthorId>\r\n" +
+                "  </EapMethod>\r\n" +
+                "  <Credentials xmlns:eapUser=\"http://www.microsoft.com/provisioning/EapUserPropertiesV1\"\r\n" +
+                "               xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\r\n" +
+                "               xmlns:baseEap=\"http://www.microsoft.com/provisioning/BaseEapUserPropertiesV1\"\r\n" +
+                "               xmlns:MsPeap=\"http://www.microsoft.com/provisioning/MsPeapUserPropertiesV1\"\r\n" +
+                "               xmlns:MsChapV2=\"http://www.microsoft.com/provisioning/MsChapV2UserPropertiesV1\">\r\n" +
+                "    <baseEap:Eap>\r\n" +
+                "      <baseEap:Type>25</baseEap:Type>\r\n" +
+                "      <MsPeap:EapType>\r\n" +
+                "        <MsPeap:RoutingIdentity>" + safeUser + "</MsPeap:RoutingIdentity>\r\n" +
+                "        <baseEap:Eap>\r\n" +
+                "          <baseEap:Type>26</baseEap:Type>\r\n" +
+                "          <MsChapV2:EapType>\r\n" +
+                "            <MsChapV2:Username>" + safeUser + "</MsChapV2:Username>\r\n" +
+                "            <MsChapV2:Password>" + safePass + "</MsChapV2:Password>\r\n" +
+                "            <MsChapV2:LogonDomain></MsChapV2:LogonDomain>\r\n" +
+                "          </MsChapV2:EapType>\r\n" +
+                "        </baseEap:Eap>\r\n" +
+                "      </MsPeap:EapType>\r\n" +
+                "    </baseEap:Eap>\r\n" +
+                "  </Credentials>\r\n" +
+                "</EapHostUserCredentials>";
+        }
+
+        // Syncs per-user 802.1X EAP credentials (dwFlags = 0, current Windows user only, no admin required)
+        // for ahu.dot1x into Windows WLAN AutoConfig. Creates a per-user PEAP-MSCHAPv2 profile if absent.
+        public CampusDot1xSyncResult SyncDot1xCredentials(string profileName, string username, string password)
+        {
+            string target = String.IsNullOrWhiteSpace(profileName) ? AhuDot1xProfileName : profileName.Trim();
+            if (!String.Equals(target, AhuDot1xProfileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return new CampusDot1xSyncResult
+                {
+                    Succeeded = false,
+                    Win32Error = 87,
+                    Message = "802.1X 凭据同步仅支持 ahu.dot1x 校园无线网络。"
+                };
+            }
+            if (String.IsNullOrWhiteSpace(username) || String.IsNullOrEmpty(password))
+            {
+                return new CampusDot1xSyncResult
+                {
+                    Succeeded = false,
+                    Win32Error = 87,
+                    Message = "802.1X 账号与密码不能为空。"
+                };
+            }
+            for (int i = 0; i < username.Length; i++)
+            {
+                if (username[i] < 0x20)
+                {
+                    return new CampusDot1xSyncResult { Succeeded = false, Win32Error = 87, Message = "802.1X 账号包含不支持的控制字符。" };
+                }
+            }
+
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                uint negotiated;
+                uint openErr = WlanOpenHandle(2, IntPtr.Zero, out negotiated, out handle);
+                if (openErr != 0)
+                {
+                    return new CampusDot1xSyncResult
+                    {
+                        Succeeded = false,
+                        Win32Error = openErr,
+                        Message = openErr == ErrorServiceNotActive
+                            ? "Windows WLAN 服务未运行，已仅保存在本地加密文件。"
+                            : ("无法访问系统无线服务（错误码 " + openErr + "），已仅保存在本地加密文件。")
+                    };
+                }
+
+                uint enumErr;
+                List<Guid> interfaces = EnumerateWirelessInterfaces(handle, out enumErr);
+                if (enumErr != 0 || interfaces.Count == 0)
+                {
+                    return new CampusDot1xSyncResult
+                    {
+                        Succeeded = false,
+                        Win32Error = enumErr,
+                        Message = "当前未检测到可用无线网卡，已保存在本地加密文件；连接 Wi-Fi 时可点击同步或重试。"
+                    };
+                }
+
+                bool anySuccess = false;
+                bool anyCreated = false;
+                uint lastErr = 0;
+                uint lastReason = 0;
+                string methodUsed = "PEAP-MSCHAPv2";
+
+                foreach (Guid adapter in interfaces)
+                {
+                    Guid id = adapter;
+                    string existingXml = null;
+                    uint getFlags = 0, access = 0;
+                    IntPtr profPtr = IntPtr.Zero;
+                    try
+                    {
+                        if (WlanGetProfile(handle, ref id, target, IntPtr.Zero, out profPtr, ref getFlags, out access) == 0 &&
+                            profPtr != IntPtr.Zero)
+                        {
+                            existingXml = Marshal.PtrToStringUni(profPtr);
+                        }
+                    }
+                    finally { if (profPtr != IntPtr.Zero) WlanFreeMemory(profPtr); }
+
+                    if (String.IsNullOrEmpty(existingXml))
+                    {
+                        string defaultXml = BuildDefaultDot1xProfileXml(target);
+                        uint reasonCode = 0;
+                        uint setErr = WlanSetProfile(handle, ref id, WlanProfileUser, defaultXml, null, false, IntPtr.Zero, out reasonCode);
+                        if (setErr == 0)
+                        {
+                            anyCreated = true;
+                            existingXml = defaultXml;
+                        }
+                        else
+                        {
+                            lastErr = setErr;
+                            lastReason = reasonCode;
+                            continue;
+                        }
+                    }
+
+                    string detectedMethod;
+                    string userXml = BuildDot1xEapUserXml(username.Trim(), password, existingXml, out detectedMethod);
+                    methodUsed = detectedMethod;
+                    uint eapErr = WlanSetProfileEapXmlUserData(handle, ref id, target, 0, userXml, IntPtr.Zero);
+                    if (eapErr == 0)
+                    {
+                        anySuccess = true;
+                    }
+                    else
+                    {
+                        lastErr = eapErr;
+                    }
+                }
+
+                if (anySuccess)
+                {
+                    return new CampusDot1xSyncResult
+                    {
+                        Succeeded = true,
+                        CreatedProfile = anyCreated,
+                        EapMethod = methodUsed,
+                        Message = anyCreated
+                            ? ("已保存并自动创建当前用户 ahu.dot1x 无线配置（" + methodUsed + "），同时写入系统 802.1X 凭据。")
+                            : ("已保存并同步当前用户的 ahu.dot1x 802.1X 凭据（" + methodUsed + "）至 Windows 无线配置。")
+                    };
+                }
+
+                return new CampusDot1xSyncResult
+                {
+                    Succeeded = false,
+                    Win32Error = lastErr,
+                    ReasonCode = lastReason,
+                    EapMethod = methodUsed,
+                    Message = lastErr == ErrorAccessDenied
+                        ? "已加密保存到本地，但当前用户权限无法写入系统 ahu.dot1x 凭据（可能该网络由系统全局或组策略管理）；可先在 Windows 中手动连接一次 ahu.dot1x。"
+                        : ("已加密保存到本地，但同步到 Windows ahu.dot1x 配置未成功（错误码 " + lastErr + "）；建议在 Windows 中连接一次 ahu.dot1x 后再点「同步到系统 Wi-Fi」。")
+                };
+            }
+            catch (Exception ex)
+            {
+                return new CampusDot1xSyncResult
+                {
+                    Succeeded = false,
+                    Message = "已加密保存到本地，同步系统 ahu.dot1x 凭据时发生异常：" + ex.Message
+                };
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero) WlanCloseHandle(handle, IntPtr.Zero);
+            }
         }
 
         private CampusWlanProbeResult ProbeRadioStateInternal(string profileName)
