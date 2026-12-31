@@ -45,10 +45,15 @@ try {
     & $exe $dir ([string]$Live.IsPresent)
     if ($LASTEXITCODE) { throw 'Release tests failed.' }
     if ($Live -and [IO.DriveInfo]::new([IO.Path]::GetPathRoot($dir)).DriveFormat -eq 'NTFS') {
-        $zip = Get-ChildItem -LiteralPath $dir -File -Filter 'AHU-Campus-Helper-Windows-v*.zip' | Select-Object -First 1
-        $mark = Get-Content -LiteralPath $zip.FullName -Stream Zone.Identifier -Raw
-        if ($mark -notmatch 'ZoneId=3') { throw 'Missing Internet zone mark.' }
-        Write-Output 'Internet zone mark verified.'
+        $downloaded = @(Get-ChildItem -LiteralPath $dir -File | Where-Object {
+            $_.Name -like 'AHU-Campus-Helper-Windows-v*-Setup.exe' -or $_.Name -like 'AHU-Campus-Helper-Windows-v*.zip'
+        })
+        if ($downloaded.Count -eq 0) { throw 'No live downloaded release asset found.' }
+        foreach ($assetFile in $downloaded) {
+            $mark = Get-Content -LiteralPath $assetFile.FullName -Stream Zone.Identifier -Raw
+            if ($mark -notmatch 'ZoneId=3') { throw ('Missing Internet zone mark on ' + $assetFile.Name) }
+        }
+        Write-Output ('Internet zone mark verified (' + ($downloaded.Name -join ', ') + ').')
     }
 } finally {
     if ([IO.Path]::GetDirectoryName($dir).TrimEnd('\') -eq [IO.Path]::GetTempPath().TrimEnd('\') -and

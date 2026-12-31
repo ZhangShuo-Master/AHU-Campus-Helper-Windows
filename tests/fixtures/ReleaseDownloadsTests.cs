@@ -686,5 +686,205 @@ internal static partial class ReleaseUpdatesTests
             builtArgs.Contains("-WaitPid 4321") && builtArgs.Contains("-RestoreWorkerRunning true") &&
             builtArgs.Contains(installedDir) && builtArgs.Contains(handedStaged.StageBase), "upgrade CLI arguments formatted");
         Expect(ReleasePackage.TryCleanupStageDirectory(handedStaged.StageBase, stageTemp), "cleanup test handed stage");
+
+        await DualChannelSetupExeTests(dir, stageTemp, installedDir, tray1210, tray129, setupStub, goodZip);
+    }
+
+    private static byte[] CompileTestSetupExe(string workDir, string tag, string infoVersion, byte[] embeddedZipBytes)
+    {
+        string csc = Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "csc.exe");
+        string sub = Directory.CreateDirectory(Path.Combine(workDir, "exe-" + tag + "-" + Guid.NewGuid().ToString("N").Substring(0, 6))).FullName;
+        string csPath = Path.Combine(sub, "StubSetup.cs");
+        string outPath = Path.Combine(sub, "StubSetup.exe");
+        string attr = infoVersion != null
+            ? ("[assembly: System.Reflection.AssemblyInformationalVersion(\"" + infoVersion + "\")]")
+            : "";
+        File.WriteAllText(csPath, attr + "\r\nclass StubSetup { static void Main() {} }\r\n", new UTF8Encoding(false));
+        var args = new List<string> { "/nologo", "/target:exe", "/out:\"" + outPath + "\"" };
+        if (embeddedZipBytes != null)
+        {
+            string resZip = Path.Combine(sub, "embedded.zip");
+            File.WriteAllBytes(resZip, embeddedZipBytes);
+            args.Add("/resource:\"" + resZip + "\"," + ReleasePackage.EmbeddedZipResourceName);
+        }
+        args.Add("\"" + csPath + "\"");
+        var psi = new System.Diagnostics.ProcessStartInfo(csc, String.Join(" ", args.ToArray()))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        using (var proc = System.Diagnostics.Process.Start(psi))
+        {
+            string so = proc.StandardOutput.ReadToEnd();
+            string se = proc.StandardError.ReadToEnd();
+            proc.WaitForExit();
+            if (proc.ExitCode != 0 || !File.Exists(outPath))
+                throw new Exception("CompileTestSetupExe failed: " + so + " " + se);
+        }
+        return File.ReadAllBytes(outPath);
+    }
+
+    private static Server CreateDualChannelServer(string versionTag, byte[] setupExeBytes, byte[] zipBytes, bool includeSetupSha = true, bool includeZipSha = true)
+    {
+        string baseUrl = "https://github.com/ZhangShuo-Master/AHU-Campus-Helper-Windows/releases/download/v" + versionTag + "/";
+        var server = new Server();
+        server.Item["tag_name"] = "v" + versionTag;
+        server.Files.Clear();
+        server.Assets.Clear();
+        Action<string, byte[]> addAsset = (fn, bytes) =>
+        {
+            server.Files[fn] = bytes;
+            server.Assets.Add(new Map { { "name", fn }, { "state", "uploaded" }, { "size", bytes.Length },
+                { "digest", "sha256:" + Digest(bytes) }, { "browser_download_url", baseUrl + fn },
+                { "uploader", new Map { { "id", 279239150 } } } });
+        };
+        if (setupExeBytes != null)
+        {
+            string exeName = "AHU-Campus-Helper-Windows-v" + versionTag + "-Setup.exe";
+            addAsset(exeName, setupExeBytes);
+            if (includeSetupSha)
+                addAsset(exeName + ".sha256", Encoding.ASCII.GetBytes(Digest(setupExeBytes) + "  " + exeName + "\r\n"));
+        }
+        if (zipBytes != null)
+        {
+            string zipName = "AHU-Campus-Helper-Windows-v" + versionTag + ".zip";
+            addAsset(zipName, zipBytes);
+            if (includeZipSha)
+                addAsset(zipName + ".sha256", Encoding.ASCII.GetBytes(Digest(zipBytes) + "  " + zipName + "\r\n"));
+        }
+        return server;
+    }
+
+    private static async Task DualChannelSetupExeTests(
+        string dir,
+        string stageTemp,
+        string installedDir,
+        byte[] tray1210,
+        byte[] tray129,
+        byte[] setupStub,
+        byte[] goodZip)
+    {
+        string exeBuildDir = Directory.CreateDirectory(Path.Combine(dir, "dual-build")).FullName;
+        byte[] goodSetupExe = CompileTestSetupExe(exeBuildDir, "good", "1.2.10", goodZip);
+
+        // 1. Pure read-only ECMA-335 PE resource extraction matches embedded ZIP byte-for-byte
+        using (var ms = new MemoryStream(goodSetupExe, false))
+        {
+            long off, len;
+            bool located = ReleasePackage.TryLocateEmbeddedResource(ms, ReleasePackage.EmbeddedZipResourceName, out off, out len);
+            Expect(located && len == goodZip.Length, "read-only PE parser locates embedded ZIP resource");
+            byte[] extracted = new byte[len];
+            ms.Position = off;
+            ms.Read(extracted, 0, extracted.Length);
+            Expect(extracted.SequenceEqual(goodZip), "embedded ZIP bytes extracted bit-for-bit identically");
+        }
+
+        // 2. Dual Release (Setup.exe + ZIP): prefers Setup.exe, and explicit Zip selector still works
+        var dualServer = CreateDualChannelServer("1.2.10", goodSetupExe, goodZip);
+        var dualSelected = dualServer.Package();
+        Expect(dualSelected != null && dualSelected.IsSetupExe &&
+            dualSelected.Name == "AHU-Campus-Helper-Windows-v1.2.10-Setup.exe" &&
+            dualSelected.PackageFolderName == "AHU-Campus-Helper-Windows-v1.2.10",
+            "dual release prefers Setup.exe");
+        var explicitZip = ReleasePackage.Select(dualServer.Item, new Version("1.2.10"), null, ReleaseAssetKind.Zip);
+        Expect(explicitZip != null && !explicitZip.IsSetupExe &&
+            explicitZip.Name == "AHU-Campus-Helper-Windows-v1.2.10.zip",
+            "dual release still supports explicit Zip channel");
+
+        // 3. Fallback when Setup.exe is missing .sha256 while ZIP + .sha256 are complete
+        var fallbackServer = CreateDualChannelServer("1.2.10", goodSetupExe, goodZip, includeSetupSha: false, includeZipSha: true);
+        var fallbackPkg = fallbackServer.Package();
+        Expect(fallbackPkg != null && !fallbackPkg.IsSetupExe &&
+            fallbackPkg.Name == "AHU-Campus-Helper-Windows-v1.2.10.zip",
+            "missing Setup.exe sha256 gracefully falls back to ZIP");
+
+        // 4. EXE-only Release (NO ZIP at all!): Download + DownloadAndStage + UpdateWindow UI
+        var exeOnlyServer = CreateDualChannelServer("1.2.10", goodSetupExe, null);
+        var exeOnlyPkg = exeOnlyServer.Package();
+        Expect(exeOnlyPkg != null && exeOnlyPkg.IsSetupExe, "EXE-only release selected cleanly");
+
+        string exeDlDir = Directory.CreateDirectory(Path.Combine(dir, "exe-dl")).FullName;
+        string savedExe = await exeOnlyPkg.Download(exeDlDir, null, CancellationToken.None, exeOnlyServer);
+        Expect(File.Exists(savedExe) && Path.GetFileName(savedExe) == "AHU-Campus-Helper-Windows-v1.2.10-Setup.exe" &&
+            File.ReadAllBytes(savedExe).SequenceEqual(goodSetupExe),
+            "EXE-only manual download verifies and saves Setup.exe");
+        File.Delete(savedExe);
+
+        // UpdateWindow manual download copy mentions double-click setup exe rather than unzip+cmd
+        var exeRel = Release("v1.2.10");
+        exeRel.Package = CreateDualChannelServer("1.2.10", goodSetupExe, null).Package();
+        var exeWin = new UpdateWindow(new ReleaseUpdates(installedDir, () => exeRel), exeRel);
+        Expect(exeWin.TransferText.Text.Contains("单文件安装程序"), "UpdateWindow identifies single-file Setup.exe");
+        await exeWin.SavePackage(exeDlDir, CreateDualChannelServer("1.2.10", goodSetupExe, null));
+        Expect(exeWin.TransferText.Text.Contains("直接双击该安装程序") && !exeWin.TransferText.Text.Contains("安装.cmd"),
+            "UpdateWindow Setup.exe download copy guides double-click install");
+        exeWin.Close();
+        File.Delete(Path.Combine(exeDlDir, "AHU-Campus-Helper-Windows-v1.2.10-Setup.exe"));
+
+        // EXE-only one-click DownloadAndStage extracts embedded ZIP, validates all 30 files + CampusTray version, deletes temp exe
+        var exeStageServer = CreateDualChannelServer("1.2.10", goodSetupExe, null);
+        StagedRelease exeStaged = await exeStageServer.Package().DownloadAndStage(new Version("1.2.9"), null, CancellationToken.None, exeStageServer, stageTemp);
+        Expect(exeStaged != null && exeStaged.Version == new Version("1.2.10") &&
+            exeStaged.BinaryVersion == new Version("1.2.10") &&
+            File.Exists(exeStaged.SetupExePath) &&
+            Directory.GetFiles(exeStaged.StageBase, "*.part").Length == 0,
+            "EXE-only one-click DownloadAndStage stages verified release cleanly");
+        Expect(ReleasePackage.TryCleanupStageDirectory(exeStaged.StageBase, stageTemp), "cleanup EXE-staged dir");
+
+        // 5. Signed EXE-only Release (unsigned refused, forged signature stops before download, valid signature succeeds)
+        using (var key = new RSACng(2048))
+        {
+            var req = new CertificateRequest("CN=AHU exe sign test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using (var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1)))
+            {
+                var unsignedExeSrv = CreateDualChannelServer("1.2.10", goodSetupExe, null);
+                Expect(unsignedExeSrv.Package(cert.RawData) == null, "signed client refuses unsigned Setup.exe");
+
+                string exeShaKey = "AHU-Campus-Helper-Windows-v1.2.10-Setup.exe.sha256";
+                byte[] exeSig = key.SignData(unsignedExeSrv.Files[exeShaKey], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+                var forgedExeSrv = CreateDualChannelServer("1.2.10", goodSetupExe, null);
+                byte[] badExeSig = (byte[])exeSig.Clone();
+                badExeSig[0] ^= 1;
+                string sigName = exeShaKey + ".sig";
+                forgedExeSrv.Files[sigName] = badExeSig;
+                forgedExeSrv.Assets.Add(new Map { { "name", sigName }, { "state", "uploaded" }, { "size", badExeSig.Length },
+                    { "digest", "sha256:" + Digest(badExeSig) }, { "browser_download_url", ReleasePath + sigName },
+                    { "uploader", new Map { { "id", 279239150 } } } });
+                await RejectStage<CryptographicException>(forgedExeSrv.Package(cert.RawData), new Version("1.2.9"), forgedExeSrv, stageTemp, "signed Setup.exe rejects forged signature");
+                Expect(forgedExeSrv.Requests == 2, "forged Setup.exe signature stops before EXE download");
+
+                var signedExeSrv = CreateDualChannelServer("1.2.10", goodSetupExe, null);
+                signedExeSrv.Files[sigName] = exeSig;
+                signedExeSrv.Assets.Add(new Map { { "name", sigName }, { "state", "uploaded" }, { "size", exeSig.Length },
+                    { "digest", "sha256:" + Digest(exeSig) }, { "browser_download_url", ReleasePath + sigName },
+                    { "uploader", new Map { { "id", 279239150 } } } });
+                StagedRelease signedExeStaged = await signedExeSrv.Package(cert.RawData).DownloadAndStage(new Version("1.2.9"), null, CancellationToken.None, signedExeSrv, stageTemp);
+                Expect(signedExeStaged != null && signedExeStaged.BinaryVersion == new Version("1.2.10"), "signed Setup.exe stages cleanly");
+                Expect(ReleasePackage.TryCleanupStageDirectory(signedExeStaged.StageBase, stageTemp), "cleanup signed EXE stage");
+            }
+        }
+
+        // 6. Security rejections on Setup.exe (non-PE, missing resource, wrong outer version, downgraded inner tray, embedded Zip-Slip)
+        var junkExeSrv = CreateDualChannelServer("1.2.10", Encoding.ASCII.GetBytes("not an exe at all"), null);
+        await RejectStage<InvalidDataException>(junkExeSrv.Package(), new Version("1.2.9"), junkExeSrv, stageTemp, "reject non-PE Setup.exe");
+
+        byte[] noResExe = CompileTestSetupExe(exeBuildDir, "nores", "1.2.10", null);
+        var noResSrv = CreateDualChannelServer("1.2.10", noResExe, null);
+        await RejectStage<InvalidDataException>(noResSrv.Package(), new Version("1.2.9"), noResSrv, stageTemp, "reject Setup.exe without embedded ZIP resource");
+
+        byte[] wrongOuterVerExe = CompileTestSetupExe(exeBuildDir, "wrongver", "1.2.9", goodZip);
+        var wrongOuterSrv = CreateDualChannelServer("1.2.10", wrongOuterVerExe, null);
+        await RejectStage<InvalidDataException>(wrongOuterSrv.Package(), new Version("1.2.9"), wrongOuterSrv, stageTemp, "reject Setup.exe with mismatched outer version");
+
+        byte[] innerDowngradeExe = CompileTestSetupExe(exeBuildDir, "innerdown", "1.2.10", CreateFullUpgradeZip("1.2.10", tray129, setupStub));
+        var innerDownSrv = CreateDualChannelServer("1.2.10", innerDowngradeExe, null);
+        await RejectStage<InvalidDataException>(innerDownSrv.Package(), new Version("1.2.9"), innerDownSrv, stageTemp, "reject Setup.exe with downgraded inner CampusTray.exe");
+
+        byte[] innerSlipExe = CompileTestSetupExe(exeBuildDir, "innerslip", "1.2.10", CreateFullUpgradeZip("1.2.10", tray1210, setupStub, null, "AHU-Campus-Helper-Windows-v1.2.10/scripts/../../evil.txt"));
+        var innerSlipSrv = CreateDualChannelServer("1.2.10", innerSlipExe, null);
+        await RejectStage<InvalidDataException>(innerSlipSrv.Package(), new Version("1.2.9"), innerSlipSrv, stageTemp, "reject Setup.exe with Zip-Slip embedded archive");
     }
 }

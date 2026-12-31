@@ -18,6 +18,12 @@ using System.Threading.Tasks;
 
 namespace AHU.CampusNetwork.Tray
 {
+    internal enum ReleaseAssetKind
+    {
+        Zip,
+        SetupExe
+    }
+
     internal enum UpgradeStage
     {
         CheckingManifest,
@@ -62,7 +68,8 @@ namespace AHU.CampusNetwork.Tray
         internal const int MaxExtractedEntries = 256;
         internal const long MaxSingleEntryBytes = 64L * 1024 * 1024;
         internal const int MaxStageTempRootLength = 120;
-        internal const string TempRootTooLongMessage = "当前系统临时目录（%TEMP%）路径过长，超出 Windows 260 字符路径限制；请点击“仅下载安装包”保存到较浅目录（如 D:\\Temp）后完整解压运行“安装.cmd”升级。";
+        internal const string EmbeddedZipResourceName = "AHU.CampusHelper.ReleasePackage.zip";
+        internal const string TempRootTooLongMessage = "当前系统临时目录（%TEMP%）路径过长，超出 Windows 260 字符路径限制；请点击“仅下载安装包”保存到较浅目录（如 D:\\Temp）后直接运行安装程序（或解压运行“安装.cmd”）升级。";
         private static readonly Regex SemVerPattern = new Regex(@"\A(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}\z", RegexOptions.Compiled);
         private static readonly Regex StageLeafPattern = new Regex(@"\AAHU-UpdateStage-[0-9a-f]{32}\z", RegexOptions.Compiled);
         private static readonly HashSet<string> ReservedWindowsNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -105,7 +112,10 @@ namespace AHU.CampusNetwork.Tray
             "payload\\Tray\\CampusNetwork.Core.dll"
         };
         internal readonly Version Version;
+        internal readonly ReleaseAssetKind Kind;
         internal readonly string Name;
+        internal readonly string PackageFolderName;
+        internal bool IsSetupExe { get { return Kind == ReleaseAssetKind.SetupExe; } }
         internal long Size { get { return archive.Size; } }
         internal bool Signed { get { return pinnedCertificate != null; } }
         private readonly byte[] pinnedCertificate;
@@ -117,10 +127,14 @@ namespace AHU.CampusNetwork.Tray
             internal long Size;
         }
 
-        private ReleasePackage(Version version, byte[] certificate)
+        private ReleasePackage(Version version, ReleaseAssetKind kind, byte[] certificate)
         {
             Version = version;
-            Name = "AHU-Campus-Helper-Windows-v" + version + ".zip";
+            Kind = kind;
+            PackageFolderName = "AHU-Campus-Helper-Windows-v" + version;
+            Name = kind == ReleaseAssetKind.SetupExe
+                ? (PackageFolderName + "-Setup.exe")
+                : (PackageFolderName + ".zip");
             pinnedCertificate = certificate;
         }
 
@@ -168,13 +182,9 @@ namespace AHU.CampusNetwork.Tray
             return match;
         }
 
-        // Missing/untrusted assets still allow the user to see the release notes.
-        internal static ReleasePackage Select(Dictionary<string, object> item, Version version, byte[] certificate)
+        private static ReleasePackage TryBuildCandidate(IList assets, Version version, ReleaseAssetKind kind, byte[] certificate)
         {
-            var assets = Field(item, "assets") as IList;
-            if (assets == null || !Official(Field(item, "author")) || (Field(item, "tag_name") as string) != "v" + version ||
-                !false.Equals(Field(item, "draft")) || !false.Equals(Field(item, "prerelease"))) return null;
-            var package = new ReleasePackage(version, certificate);
+            var package = new ReleasePackage(version, kind, certificate);
             package.archive = package.Find(assets, package.Name, 64 * 1024 * 1024);
             package.checksum = package.Find(assets, package.Name + ".sha256", 512);
             if (package.archive == null || package.checksum == null) return null;
@@ -184,6 +194,24 @@ namespace AHU.CampusNetwork.Tray
                 if (package.signature == null) return null;
             }
             return package;
+        }
+
+        // Missing/untrusted assets still allow the user to see the release notes.
+        // Prefer standalone Setup.exe (+ .exe.sha256 / optional .sig) when present, and fall back to legacy ZIP.
+        internal static ReleasePackage Select(Dictionary<string, object> item, Version version, byte[] certificate)
+        {
+            return Select(item, version, certificate, null);
+        }
+
+        internal static ReleasePackage Select(Dictionary<string, object> item, Version version, byte[] certificate, ReleaseAssetKind? requiredKind)
+        {
+            var assets = Field(item, "assets") as IList;
+            if (assets == null || !Official(Field(item, "author")) || (Field(item, "tag_name") as string) != "v" + version ||
+                !false.Equals(Field(item, "draft")) || !false.Equals(Field(item, "prerelease"))) return null;
+            if (requiredKind.HasValue)
+                return TryBuildCandidate(assets, version, requiredKind.Value, certificate);
+            return TryBuildCandidate(assets, version, ReleaseAssetKind.SetupExe, certificate)
+                ?? TryBuildCandidate(assets, version, ReleaseAssetKind.Zip, certificate);
         }
 
         private static bool TrustedRedirect(Uri target)
@@ -271,12 +299,12 @@ namespace AHU.CampusNetwork.Tray
             }
         }
 
-        private void CheckLayout(FileStream file)
+        private void CheckLayout(Stream zipStream)
         {
-            file.Position = 0;
-            string prefix = Path.GetFileNameWithoutExtension(Name) + "/";
+            zipStream.Position = 0;
+            string prefix = PackageFolderName + "/";
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using (var zip = new ZipArchive(file, ZipArchiveMode.Read, true))
+            using (var zip = new ZipArchive(zipStream, ZipArchiveMode.Read, true))
             {
                 foreach (var entry in zip.Entries)
                 {
@@ -290,6 +318,401 @@ namespace AHU.CampusNetwork.Tray
             }
             foreach (var required in new[] { "安装.cmd", "scripts/Install-Release.ps1", "scripts/CampusSetup.exe", "payload/Tray/CampusTray.exe" })
                 if (!names.Contains(prefix + required)) throw new InvalidDataException();
+        }
+
+        private sealed class BoundedSubStream : Stream
+        {
+            private readonly Stream inner;
+            private readonly long start;
+            private readonly long length;
+            private long position;
+
+            internal BoundedSubStream(Stream inner, long start, long length)
+            {
+                this.inner = inner;
+                this.start = start;
+                this.length = length;
+            }
+
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return true; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return length; } }
+            public override long Position
+            {
+                get { return position; }
+                set
+                {
+                    if (value < 0 || value > length) throw new ArgumentOutOfRangeException("value");
+                    position = value;
+                }
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                long remain = length - position;
+                if (remain <= 0 || count <= 0) return 0;
+                int toRead = (int)Math.Min(count, remain);
+                inner.Position = start + position;
+                int got = inner.Read(buffer, offset, toRead);
+                position += got;
+                return got;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                long next;
+                switch (origin)
+                {
+                    case SeekOrigin.Begin: next = offset; break;
+                    case SeekOrigin.Current: next = position + offset; break;
+                    case SeekOrigin.End: next = length + offset; break;
+                    default: throw new ArgumentOutOfRangeException("origin");
+                }
+                if (next < 0 || next > length) throw new IOException("Seek out of bounds.");
+                position = next;
+                return position;
+            }
+
+            public override void Flush() { }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        }
+
+        private struct PeSectionInfo
+        {
+            internal uint VirtualAddress;
+            internal uint SizeOfRawData;
+            internal uint PointerToRawData;
+        }
+
+        private static bool TryRvaToFileOffset(PeSectionInfo[] sections, long fileLength, uint rva, uint needBytes, out long fileOffset)
+        {
+            fileOffset = 0;
+            for (int i = 0; i < sections.Length; i++)
+            {
+                uint va = sections[i].VirtualAddress;
+                uint rawSize = sections[i].SizeOfRawData;
+                if (rva < va) continue;
+                ulong delta = (ulong)rva - va;
+                if (delta >= rawSize || delta + needBytes > rawSize) continue;
+                ulong off = (ulong)sections[i].PointerToRawData + delta;
+                if (off + needBytes > (ulong)fileLength) return false;
+                fileOffset = (long)off;
+                return true;
+            }
+            return false;
+        }
+
+        private static int CodedIndexSize(uint[] rows, int tagBits, params int[] tables)
+        {
+            uint maxRows = 0;
+            for (int i = 0; i < tables.Length; i++)
+            {
+                int t = tables[i];
+                if (t >= 0 && t < rows.Length && rows[t] > maxRows)
+                    maxRows = rows[t];
+            }
+            uint threshold = 1u << (16 - tagBits);
+            return maxRows < threshold ? 2 : 4;
+        }
+
+        // Pure read-only ECMA-335 PE/CLI parser to locate an embedded manifest resource without loading or executing the binary.
+        internal static bool TryLocateEmbeddedResource(Stream peStream, string resourceName, out long dataFileOffset, out long dataLength)
+        {
+            dataFileOffset = 0;
+            dataLength = 0;
+            if (peStream == null || !peStream.CanSeek || !peStream.CanRead || String.IsNullOrEmpty(resourceName)) return false;
+            long fileLen = peStream.Length;
+            if (fileLen < 256 || fileLen > MaxSingleEntryBytes) return false;
+
+            try
+            {
+                peStream.Position = 0;
+                using (var br = new BinaryReader(peStream, Encoding.ASCII, true))
+                {
+                    if (br.ReadUInt16() != 0x5A4D) return false;
+                    peStream.Position = 0x3C;
+                    int peOff = br.ReadInt32();
+                    if (peOff < 0x40 || peOff > fileLen - 248) return false;
+                    peStream.Position = peOff;
+                    if (br.ReadUInt32() != 0x00004550) return false;
+
+                    br.ReadUInt16(); // Machine
+                    ushort numSections = br.ReadUInt16();
+                    if (numSections == 0 || numSections > 96) return false;
+                    peStream.Position = peOff + 20;
+                    ushort sizeOfOpt = br.ReadUInt16();
+                    if (sizeOfOpt < 216) return false;
+
+                    long optStart = peOff + 24L;
+                    long secStart = optStart + sizeOfOpt;
+                    if (secStart + (long)numSections * 40L > fileLen) return false;
+
+                    peStream.Position = optStart;
+                    ushort magic = br.ReadUInt16();
+                    long rvaCountOff, clrDirOff;
+                    if (magic == 0x010B)
+                    {
+                        rvaCountOff = optStart + 92;
+                        clrDirOff = optStart + 208;
+                    }
+                    else if (magic == 0x020B)
+                    {
+                        rvaCountOff = optStart + 108;
+                        clrDirOff = optStart + 224;
+                    }
+                    else return false;
+                    if (clrDirOff + 8 > fileLen) return false;
+
+                    peStream.Position = rvaCountOff;
+                    if (br.ReadUInt32() <= 14) return false;
+                    peStream.Position = clrDirOff;
+                    uint clrRva = br.ReadUInt32();
+                    uint clrSize = br.ReadUInt32();
+                    if (clrRva == 0 || clrSize < 72) return false;
+
+                    var sections = new PeSectionInfo[numSections];
+                    for (int i = 0; i < numSections; i++)
+                    {
+                        peStream.Position = secStart + (long)i * 40L + 12L;
+                        sections[i].VirtualAddress = br.ReadUInt32();
+                        sections[i].SizeOfRawData = br.ReadUInt32();
+                        sections[i].PointerToRawData = br.ReadUInt32();
+                    }
+
+                    long clrOff;
+                    if (!TryRvaToFileOffset(sections, fileLen, clrRva, 72, out clrOff)) return false;
+                    peStream.Position = clrOff;
+                    uint cb = br.ReadUInt32();
+                    if (cb < 72) return false;
+                    peStream.Position = clrOff + 8;
+                    uint metaRva = br.ReadUInt32();
+                    uint metaSize = br.ReadUInt32();
+                    peStream.Position = clrOff + 24;
+                    uint resRva = br.ReadUInt32();
+                    uint resSize = br.ReadUInt32();
+                    if (metaRva == 0 || metaSize < 32 || resRva == 0 || resSize < 8) return false;
+
+                    long metaOff, resOff;
+                    if (!TryRvaToFileOffset(sections, fileLen, metaRva, metaSize, out metaOff)) return false;
+                    if (!TryRvaToFileOffset(sections, fileLen, resRva, resSize, out resOff)) return false;
+                    long metaEnd = metaOff + metaSize;
+
+                    peStream.Position = metaOff;
+                    if (br.ReadUInt32() != 0x424A5342) return false; // "BSJB"
+                    peStream.Position = metaOff + 12;
+                    uint verLen = br.ReadUInt32();
+                    if (verLen > 256 || metaOff + 16L + verLen + 4L > metaEnd) return false;
+                    peStream.Position = metaOff + 16L + verLen + 2L; // skip Flags
+                    ushort streamCount = br.ReadUInt16();
+                    if (streamCount < 2 || streamCount > 64) return false;
+
+                    long tablesOff = -1, tablesSize = 0, stringsOff = -1, stringsSize = 0;
+                    for (int i = 0; i < streamCount; i++)
+                    {
+                        if (peStream.Position + 12 > metaEnd) return false;
+                        uint sOff = br.ReadUInt32();
+                        uint sSize = br.ReadUInt32();
+                        long nameStart = peStream.Position;
+                        var nameBytes = new List<byte>(16);
+                        while (peStream.Position < metaEnd && nameBytes.Count < 32)
+                        {
+                            byte b = br.ReadByte();
+                            if (b == 0) break;
+                            nameBytes.Add(b);
+                        }
+                        int nameRawLen = nameBytes.Count + 1;
+                        long aligned = nameStart + ((nameRawLen + 3) & ~3);
+                        if (aligned > metaEnd || (ulong)sOff + sSize > metaSize) return false;
+                        peStream.Position = aligned;
+                        string sName = Encoding.ASCII.GetString(nameBytes.ToArray());
+                        if (sName == "#~" || sName == "#-") { tablesOff = metaOff + sOff; tablesSize = sSize; }
+                        else if (sName == "#Strings") { stringsOff = metaOff + sOff; stringsSize = sSize; }
+                    }
+                    if (tablesOff < 0 || tablesSize < 24 || stringsOff < 0 || stringsSize < 2) return false;
+                    long tablesEnd = tablesOff + tablesSize;
+                    long stringsEnd = stringsOff + stringsSize;
+
+                    peStream.Position = tablesOff + 6;
+                    byte heapSizes = br.ReadByte();
+                    br.ReadByte(); // Reserved
+                    ulong valid = br.ReadUInt64();
+                    br.ReadUInt64(); // Sorted
+                    if (((valid >> 0x28) & 1UL) == 0) return false; // ManifestResource table missing
+
+                    var rows = new uint[64];
+                    for (int t = 0; t < 64; t++)
+                    {
+                        if (((valid >> t) & 1UL) != 0)
+                        {
+                            if (peStream.Position + 4 > tablesEnd) return false;
+                            rows[t] = br.ReadUInt32();
+                        }
+                    }
+                    if ((heapSizes & 0x40) != 0)
+                    {
+                        if (peStream.Position + 4 > tablesEnd) return false;
+                        br.ReadUInt32();
+                    }
+                    if (rows[0x28] == 0) return false;
+
+                    int sIdx = (heapSizes & 0x01) != 0 ? 4 : 2;
+                    int gIdx = (heapSizes & 0x02) != 0 ? 4 : 2;
+                    int bIdx = (heapSizes & 0x04) != 0 ? 4 : 2;
+                    Func<int, int> tbl = t => rows[t] < 65536 ? 2 : 4;
+
+                    int typeDefOrRef = CodedIndexSize(rows, 2, 0x02, 0x01, 0x1B);
+                    int hasConstant = CodedIndexSize(rows, 2, 0x04, 0x08, 0x17);
+                    int hasCustomAttr = CodedIndexSize(rows, 5, 0x06, 0x04, 0x01, 0x02, 0x08, 0x09, 0x0A, 0x00, 0x0E, 0x17, 0x14, 0x11, 0x1A, 0x1B, 0x20, 0x23, 0x26, 0x27, 0x28, 0x2A, 0x2C, 0x2B);
+                    int hasFieldMarshal = CodedIndexSize(rows, 1, 0x04, 0x08);
+                    int hasDeclSecurity = CodedIndexSize(rows, 2, 0x02, 0x06, 0x20);
+                    int memberRefParent = CodedIndexSize(rows, 3, 0x02, 0x01, 0x1A, 0x06, 0x1B);
+                    int hasSemantics = CodedIndexSize(rows, 1, 0x14, 0x17);
+                    int methodDefOrRef = CodedIndexSize(rows, 1, 0x06, 0x0A);
+                    int memberForwarded = CodedIndexSize(rows, 1, 0x04, 0x06);
+                    int implementation = CodedIndexSize(rows, 2, 0x26, 0x23, 0x27);
+                    int customAttrType = CodedIndexSize(rows, 3, 0x06, 0x0A);
+                    int resolutionScope = CodedIndexSize(rows, 2, 0x00, 0x1A, 0x23, 0x01);
+
+                    int[] rowSizes = new int[0x28];
+                    rowSizes[0x00] = 2 + sIdx + 3 * gIdx;
+                    rowSizes[0x01] = resolutionScope + 2 * sIdx;
+                    rowSizes[0x02] = 4 + 2 * sIdx + typeDefOrRef + tbl(0x04) + tbl(0x06);
+                    rowSizes[0x03] = tbl(0x04);
+                    rowSizes[0x04] = 2 + sIdx + bIdx;
+                    rowSizes[0x05] = tbl(0x06);
+                    rowSizes[0x06] = 8 + sIdx + bIdx + tbl(0x08);
+                    rowSizes[0x07] = tbl(0x08);
+                    rowSizes[0x08] = 4 + sIdx;
+                    rowSizes[0x09] = tbl(0x02) + typeDefOrRef;
+                    rowSizes[0x0A] = memberRefParent + sIdx + bIdx;
+                    rowSizes[0x0B] = 2 + hasConstant + bIdx;
+                    rowSizes[0x0C] = hasCustomAttr + customAttrType + bIdx;
+                    rowSizes[0x0D] = hasFieldMarshal + bIdx;
+                    rowSizes[0x0E] = 2 + hasDeclSecurity + bIdx;
+                    rowSizes[0x0F] = 6 + tbl(0x02);
+                    rowSizes[0x10] = 4 + tbl(0x04);
+                    rowSizes[0x11] = bIdx;
+                    rowSizes[0x12] = tbl(0x02) + tbl(0x14);
+                    rowSizes[0x13] = tbl(0x14);
+                    rowSizes[0x14] = 2 + sIdx + typeDefOrRef;
+                    rowSizes[0x15] = tbl(0x02) + tbl(0x17);
+                    rowSizes[0x16] = tbl(0x17);
+                    rowSizes[0x17] = 2 + sIdx + bIdx;
+                    rowSizes[0x18] = 2 + tbl(0x06) + hasSemantics;
+                    rowSizes[0x19] = tbl(0x02) + 2 * methodDefOrRef;
+                    rowSizes[0x1A] = sIdx;
+                    rowSizes[0x1B] = bIdx;
+                    rowSizes[0x1C] = 2 + memberForwarded + sIdx + tbl(0x1A);
+                    rowSizes[0x1D] = 4 + tbl(0x04);
+                    rowSizes[0x1E] = 8;
+                    rowSizes[0x1F] = 4;
+                    rowSizes[0x20] = 16 + bIdx + 2 * sIdx;
+                    rowSizes[0x21] = 4;
+                    rowSizes[0x22] = 12;
+                    rowSizes[0x23] = 12 + 2 * bIdx + 2 * sIdx;
+                    rowSizes[0x24] = 4 + tbl(0x23);
+                    rowSizes[0x25] = 12 + tbl(0x23);
+                    rowSizes[0x26] = 4 + sIdx + bIdx;
+                    rowSizes[0x27] = 8 + 2 * sIdx + implementation;
+
+                    ulong skipBytes = 0;
+                    for (int t = 0; t < 0x28; t++)
+                    {
+                        if (((valid >> t) & 1UL) != 0)
+                            skipBytes += (ulong)rows[t] * (ulong)rowSizes[t];
+                    }
+                    int mrRowSize = 8 + sIdx + implementation;
+                    ulong mrTotalBytes = (ulong)rows[0x28] * (ulong)mrRowSize;
+                    if ((ulong)peStream.Position + skipBytes + mrTotalBytes > (ulong)tablesEnd) return false;
+                    peStream.Position += (long)skipBytes;
+
+                    for (uint r = 0; r < rows[0x28]; r++)
+                    {
+                        uint resEntryOff = br.ReadUInt32();
+                        br.ReadUInt32(); // Flags
+                        uint nameIdx = sIdx == 4 ? br.ReadUInt32() : br.ReadUInt16();
+                        uint impl = implementation == 4 ? br.ReadUInt32() : br.ReadUInt16();
+                        long nextRowPos = peStream.Position;
+
+                        if (impl == 0 && nameIdx < stringsSize)
+                        {
+                            peStream.Position = stringsOff + nameIdx;
+                            var strBuf = new List<byte>(64);
+                            while (peStream.Position < stringsEnd && strBuf.Count < 256)
+                            {
+                                byte b = br.ReadByte();
+                                if (b == 0) break;
+                                strBuf.Add(b);
+                            }
+                            string foundName = Encoding.UTF8.GetString(strBuf.ToArray());
+                            if (String.Equals(foundName, resourceName, StringComparison.Ordinal))
+                            {
+                                if ((ulong)resEntryOff + 4UL > resSize) return false;
+                                peStream.Position = resOff + resEntryOff;
+                                uint len = br.ReadUInt32();
+                                if (len == 0 || len > MaxSingleEntryBytes || (ulong)resEntryOff + 4UL + len > resSize)
+                                    return false;
+                                dataFileOffset = resOff + resEntryOff + 4L;
+                                dataLength = len;
+                                return true;
+                            }
+                        }
+                        peStream.Position = nextRowPos;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void CheckSetupExeLayout(FileStream exeStream)
+        {
+            long zipOff, zipLen;
+            if (!TryLocateEmbeddedResource(exeStream, EmbeddedZipResourceName, out zipOff, out zipLen))
+                throw new InvalidDataException("单文件安装程序缺少有效的内置程序包资源。");
+            using (var bounded = new BoundedSubStream(exeStream, zipOff, zipLen))
+            {
+                CheckLayout(bounded);
+            }
+        }
+
+        private void ExtractEmbeddedZipFromSetupExe(string setupExePath, string zipTargetPath, CancellationToken token)
+        {
+            if (!IsValidDotNetPe(setupExePath))
+                throw new InvalidDataException("下载的安装程序不是有效的可执行文件。");
+            Version outerVer = ReadBinaryReleaseVersion(setupExePath);
+            if (outerVer == null || outerVer != Version)
+                throw new InvalidDataException("下载的安装程序版本号与目标正式版不匹配。");
+
+            using (var exeStream = new FileStream(setupExePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                long zipOff, zipLen;
+                if (!TryLocateEmbeddedResource(exeStream, EmbeddedZipResourceName, out zipOff, out zipLen))
+                    throw new InvalidDataException("单文件安装程序缺少有效的内置程序包资源。");
+
+                using (var bounded = new BoundedSubStream(exeStream, zipOff, zipLen))
+                {
+                    CheckLayout(bounded);
+                }
+
+                exeStream.Position = zipOff;
+                using (var outFile = new FileStream(zipTargetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
+                {
+                    byte[] buffer = new byte[65536];
+                    long remaining = zipLen;
+                    while (remaining > 0)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        int chunk = (int)Math.Min(buffer.Length, remaining);
+                        int read = exeStream.Read(buffer, 0, chunk);
+                        if (read <= 0) throw new InvalidDataException("内置程序包读取不完整。");
+                        outFile.Write(buffer, 0, read);
+                        remaining -= read;
+                    }
+                }
+            }
         }
 
         // Preserve the Windows Internet-zone mark on file systems with alternate streams.
@@ -346,7 +769,14 @@ namespace AHU.CampusNetwork.Tray
                         temp = candidate;
                         await CopyVerified(client, archive, file, progress, token).ConfigureAwait(false);
                         token.ThrowIfCancellationRequested();
-                        CheckLayout(file);
+                        if (IsSetupExe) CheckSetupExeLayout(file);
+                        else CheckLayout(file);
+                    }
+                    if (IsSetupExe)
+                    {
+                        Version outerVer = ReadBinaryReleaseVersion(temp);
+                        if (outerVer == null || outerVer != Version)
+                            throw new InvalidDataException("安装程序版本号与目标正式版不匹配。");
                     }
                     token.ThrowIfCancellationRequested();
                     MarkInternetFile(temp);
@@ -799,7 +1229,7 @@ namespace AHU.CampusNetwork.Tray
                 throw new InvalidDataException(TempRootTooLongMessage);
             }
 
-            string packageFolderName = Path.GetFileNameWithoutExtension(Name);
+            string packageFolderName = PackageFolderName;
             int maxRequiredRelLen = 0;
             for (int i = 0; i < RequiredUpgradeRelatives.Length; i++)
             {
@@ -853,7 +1283,7 @@ namespace AHU.CampusNetwork.Tray
                     await VerifyManifest(client, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
 
-                    string zipTarget = Path.Combine(stageBase, Name);
+                    string zipTarget = Path.Combine(stageBase, packageFolderName + ".zip");
                     string candidate = Path.Combine(stageBase, ".ahu-" + Guid.NewGuid().ToString("N") + ".part");
                     IProgress<long> byteProgress = progress == null ? null : new SyncProgress<long>(count =>
                     {
@@ -875,11 +1305,20 @@ namespace AHU.CampusNetwork.Tray
                             token.ThrowIfCancellationRequested();
                             if (progress != null)
                                 progress.Report(new UpgradeProgress { Stage = UpgradeStage.VerifyingPackage, BytesReceived = archive.Size, TotalBytes = archive.Size });
-                            CheckLayout(file);
+                            if (!IsSetupExe) CheckLayout(file);
                         }
                         token.ThrowIfCancellationRequested();
-                        File.Move(tempPart, zipTarget);
-                        tempPart = null;
+                        if (IsSetupExe)
+                        {
+                            ExtractEmbeddedZipFromSetupExe(tempPart, zipTarget, token);
+                            try { File.Delete(tempPart); } catch { }
+                            tempPart = null;
+                        }
+                        else
+                        {
+                            File.Move(tempPart, zipTarget);
+                            tempPart = null;
+                        }
 
                         if (progress != null)
                             progress.Report(new UpgradeProgress { Stage = UpgradeStage.ExtractingAndValidating, BytesReceived = archive.Size, TotalBytes = archive.Size });

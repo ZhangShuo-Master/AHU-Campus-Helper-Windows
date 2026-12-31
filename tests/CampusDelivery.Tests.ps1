@@ -2441,7 +2441,7 @@ try {
             # =========================================================================
             $mockUninstReg = ([IO.File]::ReadAllText((Join-Path $s3MockDir 'uninstall-registry.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).AHUCampusHelper
             Assert-Equal 'Windows Installed Apps entry owned by migrated custom root' $true (Test-CampusUninstallRegistryOwned -Entry $mockUninstReg -RootPath $migTargetRoot)
-            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.23' '1.0.23' ([string]$mockUninstReg.DisplayVersion)
+            Assert-Equal 'Windows Installed Apps DisplayVersion 1.0.24' '1.0.24' ([string]$mockUninstReg.DisplayVersion)
             Assert-Equal 'Windows Installed Apps InstallLocation exact' $migTargetRoot ([string]$mockUninstReg.InstallLocation)
             Assert-Equal 'Windows Installed Apps DisplayIcon points to CampusTray.exe,0' ((Join-Path $migTargetRoot 'Tray\CampusTray.exe') + ',0') ([string]$mockUninstReg.DisplayIcon)
             Assert-Equal 'Windows Installed Apps UninstallString uses direct GUI CampusSetup.exe' ('"' + (Join-Path $migTargetRoot 'CampusSetup.exe') + '" -Uninstall -InstallRoot "' + $migTargetRoot + '"') ([string]$mockUninstReg.UninstallString)
@@ -5523,11 +5523,11 @@ public sealed class RealWv2Seeder4K : Form {
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($s5Dst))
             Copy-Item -LiteralPath (Join-Path $repoRoot $s5Rel) -Destination $s5Dst -Force
         }
-        $pkgOut5 = & (Join-Path $s5RepoCopy 'Package-Release.ps1') -Version '1.0.23' -OutputDirectory $s5OutDir | Select-Object -Last 1
+        $pkgOut5 = & (Join-Path $s5RepoCopy 'Package-Release.ps1') -Version '1.0.24' -OutputDirectory $s5OutDir | Select-Object -Last 1
         Assert-Equal 'S5A ZIP asset exists' $true ([IO.File]::Exists($pkgOut5.ZipPath))
         Assert-Equal 'S5A ZIP sha256 file exists' $true ([IO.File]::Exists($pkgOut5.Sha256Path))
         Assert-Equal 'S5A single-file Setup.exe exists' $true ([IO.File]::Exists($pkgOut5.SetupExePath))
-        Assert-Equal 'S5A single-file Setup.exe filename matches convention' 'AHU-Campus-Helper-Windows-v1.0.23-Setup.exe' ([string]$pkgOut5.SetupExeFileName)
+        Assert-Equal 'S5A single-file Setup.exe filename matches convention' 'AHU-Campus-Helper-Windows-v1.0.24-Setup.exe' ([string]$pkgOut5.SetupExeFileName)
         Assert-Equal 'S5A single-file Setup.exe sha256 file exists' $true ([IO.File]::Exists($pkgOut5.SetupExeSha256Path))
         $setupShaExpected = (Get-FileHash -LiteralPath $pkgOut5.SetupExePath -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $pkgOut5.SetupExeFileName
         Assert-Equal 'S5A single-file Setup.exe sha256 file matches actual hash' $setupShaExpected ([IO.File]::ReadAllText($pkgOut5.SetupExeSha256Path).Trim())
@@ -5551,7 +5551,7 @@ public sealed class RealWv2Seeder4K : Form {
         $null = $s5SelfP.WaitForExit(30000)
         Assert-Equal 'S5A Setup.exe -BootstrapSelfTest exits 0' 0 $s5SelfP.ExitCode
         $s5SelfObj = [IO.File]::ReadAllText($s5SelfRep, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        Assert-Equal 'S5A bootstrap releaseVersion is 1.0.23' '1.0.23' ([string]$s5SelfObj.releaseVersion)
+        Assert-Equal 'S5A bootstrap releaseVersion is 1.0.24' '1.0.24' ([string]$s5SelfObj.releaseVersion)
         Assert-Equal 'S5A bootstrap embeddedSha256 matches ZIP hash' ([string]$pkgOut5.Sha256) ([string]$s5SelfObj.embeddedSha256)
         Assert-Equal 'S5A bootstrap inner WPF SelfTest passed' 0 ([int]$s5SelfObj.innerExitCode)
         Assert-Equal 'S5A bootstrap inner WPF has uninstall switch button' $true ([bool]$s5SelfObj.innerReport.hasUninstallSwitchButton)

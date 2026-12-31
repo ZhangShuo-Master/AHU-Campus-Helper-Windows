@@ -163,7 +163,7 @@ pwsh.exe -NoProfile -NonInteractive -File .\Test-All.ps1 -IncludePowerShell7
 **打包正式发布产物**（同时输出单文件安装程序 `dist\AHU-Campus-Helper-Windows-v<版本>-Setup.exe` 与离线包 `dist\AHU-Campus-Helper-Windows-v<版本>.zip` 及各自 `.sha256`）：
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1 -Version 1.0.23
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Package-Release.ps1 -Version 1.0.24
 ```
 
 **维护者发布要求（供普通用户下载与应用内一键升级核验）**：

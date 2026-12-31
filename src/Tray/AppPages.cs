@@ -2644,7 +2644,7 @@ namespace AHU.CampusNetwork.Tray
                 downloadBtn.IsEnabled = true;
                 downloadBtn.Style = ThemeSystem.SecondaryButtonStyle;
                 downloadBtn.Content = "仅下载安装包";
-                transferText.Text = "安装包 " + FormatBytes(info.Package.Size) + " · 升级前严格核验发布者 ID、SHA-256" +
+                transferText.Text = (info.Package.IsSetupExe ? "单文件安装程序 " : "安装包 ") + FormatBytes(info.Package.Size) + " · 升级前严格核验发布者 ID、SHA-256" +
                     (info.Package.Signed ? "、发布签名与包结构" : "与包结构") + "，失败自动无损回滚。";
             }
             else
@@ -2823,8 +2823,10 @@ namespace AHU.CampusNetwork.Tray
             try
             {
                 savedFilePath = await Task.Run(() => pkg.Download(folder, report, attempt.Token));
-                transferText.Text = "安装包校验通过并已保存，请完整解压后运行“安装.cmd”升级：\n" + savedFilePath;
-                if (notifyToast != null) notifyToast("离线安装包已校验并保存完成");
+                transferText.Text = (pkg.IsSetupExe
+                    ? "安装程序校验通过并已保存，可直接双击运行完成安装或升级：\n"
+                    : "安装包校验通过并已保存，请完整解压后运行“安装.cmd”升级：\n") + savedFilePath;
+                if (notifyToast != null) notifyToast(pkg.IsSetupExe ? "单文件安装程序已校验并保存完成" : "离线安装包已校验并保存完成");
             }
             catch (OperationCanceledException) { transferText.Text = "已取消下载。"; }
             catch (Exception) { transferText.Text = "下载或校验未完成，请检查网络或更换保存目录后重试。"; }

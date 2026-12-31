@@ -41,7 +41,16 @@ internal static partial class ReleaseUpdatesTests
                     var release = await Task.Run(() => ReleaseUpdates.Fetch());
                     if (release.Package == null) throw new Exception("Live release has no trusted package");
                     var path = await release.Package.Download(args[0], null, CancellationToken.None);
-                    Console.WriteLine("GitHub verified: {0} ({1} bytes)", Path.GetFileName(path), new FileInfo(path).Length);
+                    Console.WriteLine("GitHub verified [{0}]: {1} ({2} bytes)", release.Package.Kind, Path.GetFileName(path), new FileInfo(path).Length);
+                    if (release.Package.IsSetupExe)
+                    {
+                        string liveStageRoot = Directory.CreateDirectory(Path.Combine(args[0], "live-stage")).FullName;
+                        var staged = await release.Package.DownloadAndStage(new Version(0, 0, 1), null, CancellationToken.None, null, liveStageRoot);
+                        if (staged == null || staged.BinaryVersion != release.Number || !File.Exists(staged.SetupExePath))
+                            throw new Exception("Live Setup.exe DownloadAndStage failed");
+                        ReleasePackage.TryCleanupStageDirectory(staged.StageBase, liveStageRoot);
+                        Console.WriteLine("GitHub Setup.exe staging verified: v{0}", staged.BinaryVersion);
+                    }
                 }
                 result = 0;
             }

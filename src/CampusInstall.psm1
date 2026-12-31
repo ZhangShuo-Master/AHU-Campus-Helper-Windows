@@ -78,7 +78,7 @@ function Get-CampusAppVersion {
             }
         } catch { }
     }
-    return '1.0.23'
+    return '1.0.24'
 }
 
 function Get-CampusDedicatedFolderName {

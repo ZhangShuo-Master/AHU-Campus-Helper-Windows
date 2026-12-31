@@ -458,7 +458,7 @@ namespace AHU.CampusNetwork.Tray
                 download.IsEnabled = true;
                 download.Style = UiTheme.SecondaryButtonStyle;
                 download.Content = "仅下载安装包";
-                transfer.Text = "安装包  " + Bytes(release.Package.Size) + "    ·    升级前核对发布账号、SHA-256" +
+                transfer.Text = (release.Package.IsSetupExe ? "单文件安装程序  " : "安装包  ") + Bytes(release.Package.Size) + "    ·    升级前核对发布账号、SHA-256" +
                     (release.Package.Signed ? "、发布签名与新包版本。" : "与新包版本（此客户端未配置签名公钥）。");
             }
             else
@@ -710,7 +710,7 @@ namespace AHU.CampusNetwork.Tray
                 saved = await Task.Run(() => package.Download(folder, report, attempt.Token, handler));
                 status.Text = "安装包已保存 · v" + release.Number;
                 transfer.Text = (package.Signed ? "发布账号、签名和 SHA-256 已核验。" : "已核对 GitHub 账号和 SHA-256，未验证独立签名。") +
-                    "请完整解压后运行“安装.cmd”按向导升级。\n" + saved;
+                    (package.IsSetupExe ? "请直接双击该安装程序按向导升级。\n" : "请完整解压后运行“安装.cmd”按向导升级。\n") + saved;
                 skip.Visibility = later.Visibility = Visibility.Collapsed;
             }
             catch (OperationCanceledException) { transfer.Text = "已取消下载。"; }
